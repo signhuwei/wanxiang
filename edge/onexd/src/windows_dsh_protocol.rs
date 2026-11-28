@@ -1,4 +1,4 @@
-//! Preserve the Windows user's `dsh://` handler for the original DeepSeek GUI.
+//! Preserve Windows protocol handlers while a managed vendor GUI runs.
 
 use std::ffi::OsString;
 use std::io;
@@ -15,63 +15,92 @@ use winreg::transaction::Transaction;
 use winreg::types::{FromRegValue, ToRegValue};
 use winreg::{RegKey, RegValue};
 
-const DSH_KEY: &str = r"Software\Classes\dsh";
 const OPEN_COMMAND: &str = r"shell\open\command";
 const PATHS: [&str; 4] = ["", "shell", r"shell\open", OPEN_COMMAND];
 const URL_PROTOCOL: &str = "URL Protocol";
-const RECOVERY_KEY: &str = r"Software\OneX\DeepSeekProtocolRecoveryV1";
 const RECOVERY_VALUES: [&str; 3] = ["Protocol", "Description", "Command"];
 
-pub(crate) struct DshProtocolGuard {
+#[derive(Clone, Copy)]
+pub(crate) enum Protocol {
+    DeepSeek,
+    WorkBuddy,
+}
+
+impl Protocol {
+    fn registration(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::DeepSeek => (
+                r"Software\Classes\dsh",
+                r"Software\OneX\DeepSeekProtocolRecoveryV1",
+                r"Local\OneX-DeepSeek-DshProtocol-v1",
+            ),
+            Self::WorkBuddy => (
+                r"Software\Classes\workbuddy",
+                r"Software\OneX\WorkBuddyProtocolRecoveryV1",
+                r"Local\OneX-WorkBuddyProtocol-v1",
+            ),
+        }
+    }
+}
+
+pub(crate) struct ProtocolGuard {
+    protocol: Protocol,
     pending: bool,
     _exclusive: OwnedHandle,
 }
 
-impl DshProtocolGuard {
-    pub(crate) fn acquire(executable: &Path) -> Result<Self> {
-        let exclusive = exclusive_launch()?.context("another managed DeepSeek Desktop launch owns the dsh protocol")?;
+impl ProtocolGuard {
+    pub(crate) fn acquire(protocol: Protocol, executable: &Path) -> Result<Self> {
+        let (base, journal, mutex) = protocol.registration();
+        let exclusive = exclusive_launch(mutex)?.context("another managed launch owns the vendor protocol")?;
         let hive = RegKey::predef(HKEY_CURRENT_USER);
-        restore_and_notify(&hive)?;
-        let executable = executable.canonicalize().context("resolve the managed DeepSeek executable")?;
-        let backup = Snapshot::read(&hive, DSH_KEY)?;
-        backup.record(&hive, RECOVERY_KEY, &executable)?;
-        Ok(Self { pending: true, _exclusive: exclusive })
+        restore_and_notify(&hive, base, journal)?;
+        let executable = executable.canonicalize().context("resolve the managed desktop executable")?;
+        let backup = Snapshot::read(&hive, base)?;
+        backup.record(&hive, journal, &executable)?;
+        Ok(Self { protocol, pending: true, _exclusive: exclusive })
     }
 
     /// Call after the GUI and its children have stopped writing the registration.
     pub(crate) fn restore(&mut self) -> Result<()> {
         if self.pending {
-            restore_and_notify(&RegKey::predef(HKEY_CURRENT_USER))?;
+            let (base, journal, _) = self.protocol.registration();
+            restore_and_notify(&RegKey::predef(HKEY_CURRENT_USER), base, journal)?;
             self.pending = false;
         }
         Ok(())
     }
 }
 
-impl Drop for DshProtocolGuard {
+impl Drop for ProtocolGuard {
     fn drop(&mut self) {
         if let Err(error) = self.restore() {
-            tracing::warn!(%error, "could not restore the dsh protocol registration");
+            tracing::warn!(%error, "could not restore the desktop protocol registration");
         }
     }
 }
 
-/// Repair a registration left by an interrupted daemon. A live guard owns its own cleanup.
+/// Repair registrations left by an interrupted daemon. A live guard owns its own cleanup.
 pub fn recover() -> Result<()> {
-    let Some(_exclusive) = exclusive_launch()? else { return Ok(()) };
-    restore_and_notify(&RegKey::predef(HKEY_CURRENT_USER))
+    for protocol in [Protocol::DeepSeek, Protocol::WorkBuddy] {
+        let (base, journal, mutex) = protocol.registration();
+        if let Some(_exclusive) = exclusive_launch(mutex)? {
+            restore_and_notify(&RegKey::predef(HKEY_CURRENT_USER), base, journal)?;
+        }
+    }
+    Ok(())
 }
 
-fn restore_and_notify(hive: &RegKey) -> Result<()> {
-    if restore_record(hive, DSH_KEY, RECOVERY_KEY)? {
+fn restore_and_notify(hive: &RegKey, base: &str, journal: &str) -> Result<()> {
+    if restore_record(hive, base, journal)? {
         // Invalidate any association data cached while the original GUI was running.
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null()) };
     }
     Ok(())
 }
 
-fn exclusive_launch() -> Result<Option<OwnedHandle>> {
-    let name: Vec<u16> = "Local\\OneX-DeepSeek-DshProtocol-v1".encode_utf16().chain([0]).collect();
+fn exclusive_launch(name: &str) -> Result<Option<OwnedHandle>> {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // The name stays live while the guard holds the handle. No thread owns the mutex.
     let raw = unsafe {
         SetLastError(ERROR_SUCCESS);
@@ -79,7 +108,7 @@ fn exclusive_launch() -> Result<Option<OwnedHandle>> {
     };
     let status = unsafe { GetLastError() };
     if raw.is_null() {
-        return Err(io::Error::from_raw_os_error(status as i32)).context("reserve the dsh protocol registration");
+        return Err(io::Error::from_raw_os_error(status as i32)).context("reserve the desktop protocol registration");
     }
     let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
     if status == ERROR_ALREADY_EXISTS {
@@ -112,11 +141,11 @@ impl Snapshot {
     }
 
     fn record(&self, hive: &RegKey, path: &str, executable: &Path) -> Result<()> {
-        let transaction = Transaction::new().context("begin dsh recovery backup")?;
+        let transaction = Transaction::new().context("begin desktop protocol recovery backup")?;
         {
             let (journal, disposition) = hive.create_subkey_transacted(path, &transaction)?;
             if disposition != REG_CREATED_NEW_KEY {
-                bail!("a dsh recovery backup already exists");
+                bail!("a desktop protocol recovery backup already exists");
             }
             journal.set_value("Executable", &executable.as_os_str())?;
             let keys =
@@ -128,7 +157,7 @@ impl Snapshot {
                 }
             }
         }
-        transaction.commit().context("commit dsh recovery backup")
+        transaction.commit().context("commit desktop protocol recovery backup")
     }
 
     fn restore(&self, hive: &RegKey, base: &str, executable: &Path) -> Result<bool> {
@@ -141,7 +170,7 @@ impl Snapshot {
 
         // Read and edit in the same transaction so the ownership check and empty-key cleanup
         // cannot overwrite changes made by an unrelated program during restoration.
-        let transaction = Transaction::new().context("begin dsh registry restoration")?;
+        let transaction = Transaction::new().context("begin desktop protocol restoration")?;
         let access = KEY_READ | KEY_SET_VALUE;
         {
             let Some(command) = optional(hive.open_subkey_transacted_with_flags(&command_path, &transaction, access))?
@@ -156,7 +185,8 @@ impl Snapshot {
             }
             let root = hive.open_subkey_transacted_with_flags(base, &transaction, access)?;
             restore_value(&root, URL_PROTOCOL, &"".to_reg_value(), self.protocol.as_ref())?;
-            restore_value(&root, "", &"URL:dsh".to_reg_value(), self.description.as_ref())?;
+            let scheme = base.rsplit('\\').next().context("missing vendor protocol scheme")?;
+            restore_value(&root, "", &format!("URL:{scheme}").to_reg_value(), self.description.as_ref())?;
             restore_value(&command, "", &current, self.command.as_ref())?;
         }
 
@@ -172,7 +202,7 @@ impl Snapshot {
                 }
             }
         }
-        transaction.commit().context("commit dsh registry restoration")?;
+        transaction.commit().context("commit desktop protocol restoration")?;
         Ok(true)
     }
 }
@@ -182,7 +212,7 @@ fn restore_record(hive: &RegKey, base: &str, path: &str) -> Result<bool> {
     let executable = PathBuf::from(journal.get_value::<OsString, _>("Executable")?);
     let keys = journal.get_value::<u32, _>("Keys")?;
     if !executable.is_absolute() || keys >= 1 << PATHS.len() {
-        bail!("invalid dsh recovery backup");
+        bail!("invalid desktop protocol recovery backup");
     }
     let [protocol, description, command] = RECOVERY_VALUES;
     let snapshot = Snapshot {
@@ -193,7 +223,7 @@ fn restore_record(hive: &RegKey, base: &str, path: &str) -> Result<bool> {
     };
     drop(journal);
     let restored = snapshot.restore(hive, base, &executable)?;
-    hive.delete_subkey(path).context("clear the resolved dsh recovery backup")?;
+    hive.delete_subkey(path).context("clear the resolved desktop protocol recovery backup")?;
     Ok(restored)
 }
 

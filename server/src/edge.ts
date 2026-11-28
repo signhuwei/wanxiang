@@ -81,7 +81,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
         awaitingConfig = { id: msg.id, revision: msg.revision };
       }
     };
-    const subscription = { tenant: tenantId, agentCache: false, macDesktop: false, windowsDeepseekDesktop: false, codexDesktop: false, claudeDesktop: false, supportsCapabilityContract: false, supportsCapabilityPolicy: false, supportsPolicyRuntime:false,
+    const subscription = { tenant: tenantId, agentCache: false, macDesktop: false, windowsDeepseekDesktop: false, windowsWorkbuddyDesktop: false, codexDesktop: false, claudeDesktop: false, supportsCapabilityContract: false, supportsCapabilityPolicy: false, supportsPolicyRuntime:false,
       desktopToolTargets: {} as DesktopToolTargets, live: canWrite, send };
     const policyCap = () => subscription.supportsCapabilityPolicy && (subscription.supportsPolicyRuntime ||
       !requiresPolicyRuntime(store,readPolicyHot(store.tenant(tenantId),userId)));
@@ -155,6 +155,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
               || (msg.capability_policy_v2 !== undefined && typeof msg.capability_policy_v2 !== 'boolean')
               || (msg.mac_desktop_v1 !== undefined && typeof msg.mac_desktop_v1 !== 'boolean')
               || (msg.windows_deepseek_desktop_v1 !== undefined && typeof msg.windows_deepseek_desktop_v1 !== 'boolean')
+              || (msg.windows_workbuddy_desktop_v1 !== undefined && typeof msg.windows_workbuddy_desktop_v1 !== 'boolean')
               || (msg.codex_desktop_v1 !== undefined && typeof msg.codex_desktop_v1 !== 'boolean')
               || (msg.claude_desktop_v1 !== undefined && typeof msg.claude_desktop_v1 !== 'boolean')
               || (msg.tooth_v1 !== undefined && typeof msg.tooth_v1 !== 'boolean') || desktopToolTargets === null
@@ -167,6 +168,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
             subscription.supportsPolicyRuntime = msg.policy_runtime_v1 === true;
             subscription.macDesktop = msg.mac_desktop_v1 === true;
             subscription.windowsDeepseekDesktop = msg.windows_deepseek_desktop_v1 === true;
+            subscription.windowsWorkbuddyDesktop = msg.windows_workbuddy_desktop_v1 === true;
             subscription.codexDesktop = msg.codex_desktop_v1 === true;
             subscription.claudeDesktop = msg.claude_desktop_v1 === true;
             subscription.desktopToolTargets = msg.tooth_v1 === true ? desktopToolTargets : {};

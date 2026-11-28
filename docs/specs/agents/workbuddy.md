@@ -62,3 +62,11 @@ v2 恢复 S3 固定构建的受管模型菜单与任务创建逻辑。窗口只�
 OneX 已在 Apple Silicon 复核 5.3.8 官方 DMG 的完整字节数、SHA-256、应用标识、Team ID 和 CDHash。可在 `edge` 设置 `ONEX_WORKBUDDY_QA_DMG` 为原包路径、`ONEX_WORKBUDDY_QA_BUNDLE` 为从该包只读挂载的应用路径，运行 `cargo test -p onexd --lib original_workbuddy_container_and_apple_signature_match_manifest -- --ignored`。该测试单独报告原包身份，桌面请求归属和上线资格另按上述实测结果登记。
 
 v2 沿用 S3 的 JSONL 可见消息筛选规则。设备端回归覆盖按原生任务签发凭据、两任务交错、热撤销、部分行续读、重复采集、冷恢复及符号链接拒绝。在 `edge` 目录运行 `cargo test -p onexd --lib workbuddy` 可复验这些路径。
+
+## Windows x64 5.3.8 验收
+
+Windows Edge 从 SHA-256 固定的 NSIS 提取原厂 EXE 和 ASAR，并在启动前核对解包目录摘要。受管窗口使用私有 Windows 用户目录和独立的本地模型凭据。Server 仅向声明 WorkBuddy Windows 能力且获得有效合约的 x64 Edge 下发合格发行。
+
+在 Windows x64 上设置 `ONEX_WORKBUDDY_QA_INSTALLER` 为原厂安装包路径。在当前用户的本地应用目录下准备验收目录，并将 `ONEX_WORKBUDDY_QA_ONEXD` 指向同一提交构建的 `onexd.exe`。调试构建可用 `ONEX_WINDOWS_DEEPSEEK_QA_7ZIP` 指定 OneX 安装器内同版本的 7-Zip 路径。运行 `cargo test -p onexd --lib original_windows_workbuddy_window_and_model_roundtrip -- --ignored --nocapture`。原厂窗口就绪后，用测试账号分别在两个新任务提交 `ONEX-QA-A` 和 `ONEX-QA-B`，核对模型菜单、两条原生会话的可见消息、归属各自会话的费用和租约变化。该测试使用隔离 profile 和回环上游。上线验收还须通过测试租户确认 Server 回流和账本实扣。
+
+5.3.8 的 Windows SaaS 原厂窗口已从该固定制品打开。其 Electron 37.10.3 在打包应用进程中移除 `NODE_OPTIONS` 的 `--require`，实际 GUI 启动的 daemon 未收到适配器。独立启动同一签名 EXE 的 Node 模式虽可加载适配器，仍需厂商支持的入口将它接入原厂 GUI。Windows 制品保持待验收，直至原厂双任务、会话回流和账本结算通过。 [Electron 37.10.3 源码](https://github.com/electron/electron/blob/v37.10.3/shell/common/node_bindings.cc#L400-L454)

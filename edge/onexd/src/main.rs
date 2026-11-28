@@ -81,7 +81,7 @@ async fn main() -> Result<()> {
     let _log_guard = init_logging(&home)?;
     #[cfg(windows)]
     if let Err(error) = onexd::recover_windows_dsh_protocol() {
-        tracing::warn!(%error, "could not recover the previous DeepSeek protocol association");
+        tracing::warn!(%error, "could not recover a previous desktop protocol association");
     }
     if let Err(e) = run(home, started_at).await {
         error!(error = %format!("{e:#}"), "onexd exited with error");

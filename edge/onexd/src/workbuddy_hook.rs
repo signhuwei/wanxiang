@@ -40,7 +40,9 @@ fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
         "invalid native session"
     );
     let projects = policy.config.canonicalize()?.join("projects");
-    let relative = event.transcript_path.strip_prefix(&projects)?;
+    let wire_projects = crate::desktop_launch::path_text(&projects)?;
+    let wire_transcript = crate::desktop_launch::path_text(&event.transcript_path)?;
+    let relative = Path::new(&wire_transcript).strip_prefix(Path::new(&wire_projects))?;
     let mut components = relative.components();
     ensure!(
         matches!(components.next(), Some(Component::Normal(_)))
@@ -51,7 +53,8 @@ fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
     );
     // A first prompt can precede creation of the transcript. Validate each
     // existing component without following links outside the managed profile.
-    for p in [projects.as_path(), event.transcript_path.parent().unwrap(), &event.transcript_path] {
+    let transcript = projects.join(relative);
+    for p in [projects.as_path(), transcript.parent().unwrap(), &transcript] {
         match p.symlink_metadata() {
             Ok(info) => {
                 ensure!(!info.file_type().is_symlink() && p.canonicalize()? == p, "invalid transcript location")
@@ -92,10 +95,13 @@ pub async fn notify(policy_file: &Path) -> Result<()> {
             && origin.fragment().is_none(),
         "invalid hook origin"
     );
+    let canonical_policy = policy_file.canonicalize()?;
+    let canonical_credential = policy.credential.canonicalize()?;
+    let path_text = crate::desktop_launch::path_text;
     ensure!(
-        policy_file.canonicalize()? == policy_file
-            && policy.credential.canonicalize()? == policy.credential
-            && policy.credential.parent() == policy_file.parent(),
+        path_text(&canonical_policy)? == path_text(policy_file)?
+            && path_text(&canonical_credential)? == path_text(&policy.credential)?
+            && canonical_credential.parent() == canonical_policy.parent(),
         "invalid hook credential location"
     );
     let mut input = Vec::new();

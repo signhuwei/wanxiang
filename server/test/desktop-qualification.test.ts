@@ -28,7 +28,14 @@ test('only the accepted Apple Silicon WorkBuddy 5.3.8 image is eligible', () => 
 test('staged native builds retain their exact vendor identity without granting runtime access', () => {
   for (const candidate of builds.filter(row => !row.qualified)) {
     expect(candidate.sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(candidate.cdhash).toMatch(/^[a-f0-9]{40}$/);
+    if (candidate.os === 'win32') {
+      expect(candidate.windows?.executable).toMatch(/\.exe$/);
+      expect(candidate.windows?.executable_sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(candidate.windows?.asar_sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(candidate.windows?.payload_sha256).toMatch(/^[a-f0-9]{64}$/);
+    } else {
+      expect(candidate.cdhash).toMatch(/^[a-f0-9]{40}$/);
+    }
     expect(qualifiedDesktopRelease(candidate)).toBeFalse();
   }
 });

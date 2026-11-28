@@ -199,7 +199,7 @@ S1 起存在的缺陷：续租回 `cutoff` 后，Edge 保留旧租约并重放�
 
 Apple Silicon Edge 在 hello 中声明 `agent_cache: true` 与 `mac_desktop_v1: true`。支持 Claude Desktop 或 Codex Desktop 的 Edge 另行声明相应的 `claude_desktop_v1: true` 或 `codex_desktop_v1: true`。缺少对应能力位时该发行从配置中省略。Server 同时核对设备注册平台、受管缓存、成员有效合约及精确发行资格。Edge 在私有目录验证完整 DMG、Apple 签名、bundle 标识与代码摘要后启动原厂窗口。桌面通过既有下载与启动 IPC 展示准备、下载、验证、启动和运行状态。
 
-Server 为 Windows x64 的 DeepSeek Harness Desktop 接受独立的 `windows_deepseek_desktop_v1` 能力位。下发要求设备声明此能力及 `agent_cache: true`，并通过同样的合约、精确发行资格和完整缓存校验。
+Server 为 Windows x64 的 DeepSeek Harness Desktop 接受独立的 `windows_deepseek_desktop_v1` 能力位。下发要求设备声明此能力及 `agent_cache: true`，并通过同样的合约、精确发行资格和完整缓存校验。WorkBuddy Windows x64 使用独立的 `windows_workbuddy_desktop_v1`，同样要求 Agent 缓存。
 
 原厂 DeepSeek Cordis 适配器使用 `POST /v1/onex/desktop/ready` 标记本机适配器就绪。模型列表来自当前设备获准且有生效费率的 Chat Completions 和 Anthropic Messages 路由。每次模型请求由 `POST /v1/onex/desktop/session` 携带本次私有启动凭据以及 `{native_id,workspace,model,bind_model:true,records:[]}` 换取有效期 60 秒、单次使用的会话模型凭据。凭据同时绑定所选模型和协议。启动目录是默认工作区。适配器从当前私有原生会话的历史头和原生工作区目录核对 SID、会话来源及实际本地目录，新建会话可以选用不同目录。Edge 规范化 `workspace` 并把目录摘要与设备、Agent 和原生 SID 绑定。同一个 SID 的后续请求和记录批次必须匹配绑定目录，转发时仍复核当前模型配置。旧适配器省略 `workspace` 时使用启动目录。上传公开记录时传 `bind_model:false`，以原生序号推进游标。同一原生会话切换模型继续使用同一 OneX 会话编号，每笔费用归属实际使用的模型。撤销启动立即丢弃其待用凭据。
 

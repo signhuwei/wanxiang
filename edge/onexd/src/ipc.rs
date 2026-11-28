@@ -807,8 +807,8 @@ async fn launch(
     let desktop = crate::desktop_bundle::Bundle::manages(agent);
     let Some(protocol) = AgentProtocol::for_agent(agent).filter(|_| {
         let desktop_supported = cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            || (agent == "deepseek-desktop"
-                && ipc.server_url.as_deref().is_some_and(crate::desktop_bundle::windows_deepseek_available));
+            || (matches!(agent, "deepseek-desktop" | "workbuddy")
+                && ipc.server_url.as_deref().is_some_and(crate::desktop_bundle::windows_desktop_available));
         LAUNCHABLE_AGENTS.contains(&agent) && (!desktop || desktop_supported)
     }) else {
         return err("agent_not_allowed", &format!("OneX 暂不支持启动 {agent}"));
@@ -1292,22 +1292,28 @@ async fn start_desktop(
         }
     }
     #[cfg(windows)]
-    let (job, mut protocol) = if request.agent == "deepseek-desktop" {
-        use crate::{windows_desktop_job::DesktopJob, windows_dsh_protocol::DshProtocolGuard};
+    let (job, mut protocol) = {
+        use crate::{windows_desktop_job::DesktopJob, windows_dsh_protocol::{Protocol, ProtocolGuard}};
 
-        match DesktopJob::new()
-            .map_err(anyhow::Error::from)
-            .and_then(|job| DshProtocolGuard::acquire(&launch.program).map(|protocol| (job, protocol)))
-        {
-            Ok((job, protocol)) => (Some(job), Some(protocol)),
+        let isolation = || -> anyhow::Result<_> {
+            let job = DesktopJob::new()?;
+            let protocol = match request.agent {
+                "deepseek-desktop" => Some(Protocol::DeepSeek),
+                "workbuddy" => Some(Protocol::WorkBuddy),
+                _ => None,
+            }
+            .map(|protocol| ProtocolGuard::acquire(protocol, &launch.program))
+            .transpose()?;
+            Ok((job, protocol))
+        };
+        match isolation() {
+            Ok((job, protocol)) => (job, protocol),
             Err(error) => {
                 let _ = crate::launch::finish(&ctx.home, &launch.launch_id);
                 warn!(%error, "could not prepare Windows desktop launch isolation");
-                return err("conflict", "无法准备 DeepSeek 窗口及协议关联保护");
+                return err("conflict", "无法准备原厂桌面窗口的进程隔离");
             }
         }
-    } else {
-        (None, None)
     };
     let workbuddy_capture = if request.agent == "workbuddy" {
         match crate::workbuddy_capture::Capture::new(
@@ -1374,9 +1380,7 @@ async fn start_desktop(
     let spawned: std::io::Result<_> = async {
         let child = command.spawn()?;
         #[cfg(windows)]
-        if let Some(job) = &job
-            && let Err(error) = job.attach(&child)
-        {
+        if let Err(error) = job.attach(&child) {
             let mut child = child;
             let _ = child.kill().await;
             return Err(error);
@@ -1462,15 +1466,13 @@ async fn start_desktop(
         }
         #[cfg(windows)]
         {
-            if let Some(job) = job
-                && let Err(error) = job.stop().await
-            {
+            if let Err(error) = job.stop().await {
                 warn!(%error, "Windows desktop child process cleanup did not finish");
             }
             if let Some(protocol) = protocol.as_mut()
                 && let Err(error) = protocol.restore()
             {
-                warn!(%error, "could not restore the original DeepSeek protocol association");
+                warn!(%error, "could not restore the original desktop protocol association");
             }
         }
         let exited_at = crate::outbox::now_ms();

@@ -278,8 +278,15 @@ const AGENT_LAUNCHERS: &[AgentLauncher] = &[
         #[cfg(target_os = "macos")]
         script: "",
     },
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    AgentLauncher { gui: true, id: "workbuddy", name: "WorkBuddy", vendor: "腾讯", script: "" },
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(windows, target_arch = "x86_64")))]
+    AgentLauncher {
+        gui: true,
+        id: "workbuddy",
+        name: "WorkBuddy",
+        vendor: "腾讯",
+        #[cfg(target_os = "macos")]
+        script: "",
+    },
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     AgentLauncher { gui: true, id: "codex-desktop", name: "Codex Desktop", vendor: "OpenAI", script: "" },
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1626,7 +1633,7 @@ mod tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
-    fn windows_workbench_projects_qualified_deepseek_actions() {
+    fn windows_workbench_projects_supported_desktop_actions() {
         let bridge = Bridge::new(PathBuf::new());
         let inner = Inner { device_id: Some("dev_a".into()), ..Default::default() };
         let mut status = json!({"logged_in": true, "ws": "connected", "device_id": "dev_a", "policy": {},
@@ -1637,10 +1644,13 @@ mod tests {
             {"id": "claude-desktop", "version": "6.28899.6", "status": "cached"}
         ]});
         let agents = bridge.ready_agents(Some(&status), &inner);
-        assert_eq!(agents.len(), 1);
+        assert_eq!(agents.len(), 2);
         assert_eq!(agents[0].id, "deepseek-desktop");
         assert_eq!(agents[0].runtime_kind, "gui");
         assert_eq!(agents[0].actions, ["download"]);
+        assert_eq!(agents[1].id, "workbuddy");
+        assert_eq!(agents[1].runtime_kind, "gui");
+        assert_eq!(agents[1].actions, ["launch"]);
 
         status["managed_agents"][0]["status"] = json!("cached");
         let agents = bridge.ready_agents(Some(&status), &inner);

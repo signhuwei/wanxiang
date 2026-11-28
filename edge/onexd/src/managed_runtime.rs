@@ -73,7 +73,7 @@ fn validate(r: &AgentRelease) -> Result<(), ResolveError> {
         let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"))
             && r.os == "darwin"
             && Bundle::for_release(r).is_some();
-        let windows = crate::desktop_bundle::windows_deepseek_release(r);
+        let windows = crate::desktop_bundle::windows_desktop_release(r);
         if !(desktop && (mac || windows) && is_server_artifact(r)) {
             return Err(ResolveError::BadRelease("unsupported agent"));
         }
@@ -200,10 +200,10 @@ pub(crate) async fn resolve_with_progress(
     progress: impl Fn(ArtifactProgress),
 ) -> Result<PathBuf> {
     let release = select(releases, agent, os, arch)?;
-    if crate::desktop_bundle::windows_deepseek_release(release) {
+    if crate::desktop_bundle::windows_desktop_release(release) {
         anyhow::ensure!(
-            access.is_some_and(|access| crate::desktop_bundle::windows_deepseek_available(access.origin)),
-            "Windows DeepSeek needs the verified OneX extractor"
+            access.is_some_and(|access| crate::desktop_bundle::windows_desktop_available(access.origin)),
+            "Windows desktop bundles need the verified OneX extractor"
         );
     }
     let path = cache_path(home, agent, release);
