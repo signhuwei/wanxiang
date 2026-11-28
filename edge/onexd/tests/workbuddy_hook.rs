@@ -71,5 +71,17 @@ async fn hook_command_only_sends_managed_turn_identity_to_its_local_daemon() {
     event["transcript_path"] = json!(config.join("projects/workspace/other-sid.jsonl"));
     assert!(!hook(&policy, &event).await.status.success());
     assert!(rx.try_recv().is_err());
+
+    // The Windows 5.3.8 GUI supplies the native task before it has a model request ID.
+    let mut windows_policy: Value = serde_json::from_slice(&std::fs::read(&policy).unwrap()).unwrap();
+    windows_policy["nativePromptBilling"] = json!(true);
+    std::fs::write(&policy, windows_policy.to_string()).unwrap();
+    no_generation["hook_event_name"] = json!("UserPromptSubmit");
+    assert!(hook(&policy, &no_generation).await.status.success());
+    assert_eq!(
+        rx.recv().await.unwrap(),
+        json!({"event":"UserPromptSubmit","native_id":"native-sid","generation_id":null,
+            "source":{"project":"workspace","cwd":workspace}})
+    );
     server.abort();
 }

@@ -207,6 +207,8 @@ WorkBuddy 受管窗口创建或恢复任务时，用本次启动的控制凭据�
 
 模型请求可使用 Bearer 或原厂的 `x-api-key`。Edge 依据任务令牌确定 OneX 会话，并在每笔请求前复核当前合约模型、发行和租约。带 `X-Conversation-Request-ID` 时校验已知轮次归属。公开 Hook 使用独立的控制端凭据向 `POST /v1/onex/workbuddy/turn` 登记或结束轮次；使用启动级模型凭据的请求须携带已登记的轮次。任务专用凭据支持原厂未附轮次头的任务内辅助请求。设备退出或该窗口结束时撤销其凭据，上游只接收路由指定的认证。
 
+Windows WorkBuddy 5.3.8 使用原厂命令 Hook 和本次启动的本机模型凭据。`UserPromptSubmit` 在校验私有工作区和记录来源后登记正在运行的任务，即使 Hook 没有提供轮次 ID。模型请求须带对应的原生会话 ID 和本轮请求 ID。Edge 在该任务首笔请求时登记本轮请求 ID，后续请求须与它一致。`Stop` 关闭同一个任务的本轮授权，旧请求 ID 在本次启动内不可重用。原厂生成标题的请求和无法证明归属的请求在转发及占用租约前拒绝。GUI 配置仅含本次启动的本机凭据，上游认证仍由 Edge 重建。
+
 Hook 根据原厂 `transcript_path` 取得私有 profile 内项目目录的单段名称，使用核对过的工作区绝对路径。Edge 按设备和 profile 记住 SID、项目目录和工作区，核对 `projects/<project>/<SID>.jsonl` 逐行的原生 SID 与工作区。仅回流普通用户或助手已经完成的可见正文。退出及冷重开仍使用同一来源索引，完整行的字节偏移和事件原子提交，同一行只计入一次。回流记录与该原生任务的模型费用共用同一个 OneX 会话编号。
 
 Codex Desktop 使用公开 App Server 的 thread 和 turn ID。私有启动控制端将 `{session:{thread_id,turn_id},started}` POST 到 `/v1/onex/desktop/codex-turn`。原生 Responses 请求携带模型凭据和 `x-codex-turn-metadata`，注册映射、真实线程 ID、轮次 ID 和本次分配的模型须一致。冷恢复使用同一原生 thread 派生 OneX 会话编号。归属冲突或发行从合约中移除时，请求在占用租约前被拒绝。

@@ -79,6 +79,9 @@ async fn openai_request(rt: Arc<Router>, headers: HeaderMap, body: Bytes, wire: 
         rt.session_for(&headers)
     };
     let Ok(mut binding) = binding else {
+        if crate::router::local_bearer(&headers).is_some_and(|token| rt.state.workbuddy_turns.is_native_model_bearer(token)) {
+            return err_before_headers(StatusCode::FORBIDDEN, "unbound_native_task", "本次模型请求没有可核对的 WorkBuddy 任务。");
+        }
         return err_before_headers(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",

@@ -17,6 +17,8 @@ struct Policy {
     #[serde(rename = "privateHome")]
     private_home: PathBuf,
     credential: PathBuf,
+    #[serde(default, rename = "nativePromptBilling")]
+    native_prompt_billing: bool,
 }
 
 #[derive(Deserialize)]
@@ -29,9 +31,11 @@ struct Event {
 }
 
 fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
-    // The signed 5.3.8 client can omit its optional turn evidence. The sidecar
-    // still proves its task with the dedicated model credential on each request.
-    let Some(generation_id) = event.generation_id else { return Ok(None) };
+    // Windows 5.3.8 reports the native session on UserPromptSubmit, while its
+    // model request ID is assigned later.
+    if !policy.native_prompt_billing && event.generation_id.is_none() {
+        return Ok(None);
+    }
     let sid = &event.session_id;
     ensure!(
         !sid.is_empty()
@@ -78,7 +82,12 @@ fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
         ensure!(matches!(event.hook_event_name, HookEvent::Stop), "missing workspace");
         None
     };
-    Ok(Some(Change { native_id: event.session_id, generation_id, event: event.hook_event_name, source }))
+    Ok(Some(Change {
+        native_id: event.session_id,
+        generation_id: event.generation_id,
+        event: event.hook_event_name,
+        source,
+    }))
 }
 
 pub async fn notify(policy_file: &Path) -> Result<()> {

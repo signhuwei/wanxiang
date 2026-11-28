@@ -69,4 +69,6 @@ Windows Edge 从 SHA-256 固定的 NSIS 提取原厂 EXE 和 ASAR，并在启动
 
 在 Windows x64 上设置 `ONEX_WORKBUDDY_QA_INSTALLER` 为原厂安装包路径。在当前用户的本地应用目录下准备验收目录，并将 `ONEX_WORKBUDDY_QA_ONEXD` 指向同一提交构建的 `onexd.exe`。调试构建可用 `ONEX_WINDOWS_DEEPSEEK_QA_7ZIP` 指定 OneX 安装器内同版本的 7-Zip 路径。运行 `cargo test -p onexd --lib original_windows_workbuddy_window_and_model_roundtrip -- --ignored --nocapture`。原厂窗口就绪后，用测试账号分别在两个新任务提交 `ONEX-QA-A` 和 `ONEX-QA-B`，核对模型菜单、两条原生会话的可见消息、归属各自会话的费用和租约变化。该测试使用隔离 profile 和回环上游。上线验收还须通过测试租户确认 Server 回流和账本实扣。
 
-5.3.8 的 Windows SaaS 原厂窗口已从该固定制品打开。其 Electron 37.10.3 在打包应用进程中移除 `NODE_OPTIONS` 的 `--require`，实际 GUI 启动的 daemon 未收到适配器。独立启动同一签名 EXE 的 Node 模式虽可加载适配器，仍需厂商支持的入口将它接入原厂 GUI。Windows 制品保持待验收，直至原厂双任务、会话回流和账本结算通过。 [Electron 37.10.3 源码](https://github.com/electron/electron/blob/v37.10.3/shell/common/node_bindings.cc#L400-L454)
+Windows SaaS 5.3.8 通过原厂自定义模型和命令 Hook 接入本机 Router。隔离窗口的实测中，原厂先用独立的会话 ID 发出 `conversation_topic` 标题请求，然后才用任务自己的会话 ID 发出主请求。提交 Hook 只提供原生会话，结束 Hook 的 `generation_id` 对应模型消息 ID。拒绝未登记的标题请求后，原厂窗口仍能显示主回复。
+
+Windows Edge 据提交 Hook 登记的私有会话和首笔模型请求所携带的轮次 ID 归属用量。标题请求、缺少登记的请求和旧轮次重放在转发前拒绝。Windows 发行仍须核对原厂模型菜单权限、双任务回流和 Server 结算，才能启用生产发行。

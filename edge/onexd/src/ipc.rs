@@ -1336,7 +1336,10 @@ async fn start_desktop(
         None
     };
     if let Some(bearer) = request.model_bearer
-        && !ipc.state.workbuddy_turns.start(request.token, bearer, request.owner, &release.id, request.model)
+        && !ipc.state.workbuddy_turns.start(
+            request.token, bearer, request.owner, &release.id, request.model,
+            crate::workbuddy_turns::ModelBinding::desktop(),
+        )
     {
         let _ = crate::launch::finish(&ctx.home, &launch.launch_id);
         return err("conflict", "桌面会话凭据已被占用，请重试");
