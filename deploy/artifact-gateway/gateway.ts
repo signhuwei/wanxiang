@@ -10,7 +10,7 @@ const downloadPath = [
   /^\/v1\/agent-artifacts\/[a-f0-9]{64}$/,
   /^\/v1\/platform\/agent-releases\/[A-Za-z0-9_-]{1,128}\/runtime$/,
 ];
-const authorizationTimeoutMs = 5_000;
+const authorizationTimeoutMs = 15_000;
 const responseHeaders = [
   'accept-ranges', 'cache-control', 'content-disposition', 'content-encoding', 'content-length',
   'content-range', 'content-type', 'etag', 'www-authenticate', 'x-content-type-options',
