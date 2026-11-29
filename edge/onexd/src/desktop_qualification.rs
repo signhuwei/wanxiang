@@ -1012,12 +1012,273 @@ async fn stop_original_windows_desktop(child: &mut tokio::process::Child) -> any
     Ok(())
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "opens original WorkBuddy Windows GUI; set ONEX_WORKBUDDY_QA_INSTALLER and use a test WorkBuddy login"]
+async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Result<()> {
+    use crate::{
+        desktop_bundle::{Bundle, windows},
+        windows_desktop_job::DesktopJob,
+        windows_dsh_protocol::{Protocol, ProtocolGuard},
+        workbuddy_capture::Capture,
+    };
+    use anyhow::{Context, ensure};
+
+    let installer = std::path::PathBuf::from(
+        std::env::var_os("ONEX_WORKBUDDY_QA_INSTALLER").context("set ONEX_WORKBUDDY_QA_INSTALLER")?,
+    )
+    .canonicalize()?;
+    let installer = std::path::PathBuf::from(desktop_launch::path_text(&installer)?);
+    let mut release = fixture_release("workbuddy");
+    let candidate = Bundle::builds()
+        .iter()
+        .find(|bundle| bundle.agent == release.agent && bundle.os == "win32" && bundle.arch == "x64")
+        .context("missing WorkBuddy Windows candidate")?;
+    release.version = candidate.version.into();
+    release.os = candidate.os.into();
+    release.arch = candidate.arch.into();
+    release.sha256 = candidate.sha256.into();
+    release.size = candidate.size;
+    let payload = candidate.windows_payload().context("missing Windows payload")?;
+    let root = tempfile::Builder::new()
+        .prefix("onex workbuddy qa ")
+        .tempdir_in(installer.parent().context("missing WorkBuddy installer directory")?)?;
+    let cache = root.path().join("image");
+    std::fs::create_dir(&cache)?;
+    let archive = cache.join("vendor.exe");
+    ensure!(std::fs::copy(installer, &archive)? == release.size, "wrong WorkBuddy installer size");
+    let (state, addr, mut usage) = router_fixture(&release, None).await?;
+    let entry = windows::install(&archive, &release.sha256, payload, &format!("http://{addr}"))?;
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let token = crate::id::token();
+    let model_token = crate::id::token();
+    let request = desktop_launch::Request {
+        owner: "qa-device",
+        home: root.path(),
+        agent: "workbuddy",
+        entry: &entry,
+        cwd: &workspace,
+        token: &token,
+        model_bearer: Some(&model_token),
+        router: &addr,
+        model: "onex-qa",
+        deepseek_models: &[],
+        tools: &[],
+    };
+    let prepared = desktop_launch::prepare(&request, None)?;
+    let launch = &prepared.launch;
+    let outbox = Arc::new(Outbox::open(&root.path().join("outbox.sqlite"))?);
+    let capture = Arc::new(Capture::new(
+        &launch.config_dir,
+        &launch.cwd,
+        request.owner,
+        &release.version,
+        request.model,
+        &token,
+        outbox.clone(),
+    )?);
+    state.desktop_sessions.start(
+        token.clone(),
+        request.owner.into(),
+        release.agent,
+        release.version,
+        release.id.clone(),
+        request.model.into(),
+        prepared.workspace.clone(),
+        outbox.clone(),
+    );
+    state.desktop_sessions.attach_workbuddy_capture(&token, capture.clone());
+    ensure!(state.workbuddy_turns.start(
+        &token,
+        &model_token,
+        request.owner,
+        &release.id,
+        request.model,
+        crate::workbuddy_turns::ModelBinding::NativePrompt,
+    ));
+    let mut protocol = ProtocolGuard::acquire(Protocol::WorkBuddy, &launch.program)?;
+    let job = DesktopJob::new()?;
+    let stderr = root.path().join("workbuddy-stderr.log");
+    let mut child = tokio::process::Command::new(&launch.program)
+        .args(&launch.args)
+        .current_dir(desktop_launch::path_text(&launch.cwd)?)
+        .env_clear()
+        .envs(&launch.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&stderr)?)
+        .kill_on_drop(true)
+        .spawn()?;
+    job.attach(&child)?;
+    println!("WorkBuddy QA window process={}; root={}", child.id().unwrap(), root.path().display());
+    let stop = tokio_util::sync::CancellationToken::new();
+    let capture_task = tokio::spawn(capture.run(stop.clone()));
+    let result = async {
+        println!("Use the WorkBuddy test account and submit ONEX-QA-A and ONEX-QA-B in two tasks.");
+        let mut sessions = std::collections::BTreeSet::new();
+        let mut total = 0;
+        for prompt in ["ONEX-QA-A", "ONEX-QA-B"] {
+            tokio::time::timeout(Duration::from_secs(240), async {
+                loop {
+                    while let Ok(record) = usage.try_recv() {
+                        ensure!(record.cost_milli == 7, "unexpected WorkBuddy charge");
+                        let session = record.session_id.context("unbound WorkBuddy usage")?;
+                        sessions.insert(session);
+                        total += record.cost_milli;
+                    }
+                    let rows = outbox.pending(0, 200)?;
+                    for row in rows
+                        .iter()
+                        .filter(|r| r.item["kind"] == "user_message" && r.item["payload"]["content"] == prompt)
+                    {
+                        let sid = row.item["session_id"].as_str().context("missing native session")?;
+                        if sessions.contains(sid)
+                            && rows.iter().any(|r| {
+                                r.item["session_id"] == sid
+                                    && r.item["kind"] == "assistant_message"
+                                    && r.item["payload"]["content"] == "verified reply"
+                            })
+                        {
+                            return Ok::<_, anyhow::Error>(sid.to_owned());
+                        }
+                    }
+                    ensure!(child.try_wait()?.is_none(), "WorkBuddy quit before recording {prompt}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            })
+            .await
+            .with_context(|| format!("timed out waiting for native prompt {prompt}, reply, and usage"))??;
+            println!("WorkBuddy captured and metered {prompt}.");
+        }
+        ensure!(state.desktop_sessions.is_ready(&token), "WorkBuddy never registered a verified Hook");
+        ensure!(sessions.len() == 2, "two native tasks must have distinct billing sessions");
+        ensure!(
+            total == 14 && state.lease.snapshot().used_milli == total,
+            "only two registered WorkBuddy requests must be billed"
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let stopped = job.stop().await;
+    protocol.restore()?;
+    stop.cancel();
+    capture_task.await?;
+    state.desktop_sessions.stop(&token);
+    state.workbuddy_turns.stop(&token);
+    stopped?;
+    result
+}
+
+#[tokio::test]
+async fn windows_workbuddy_bills_only_active_native_prompts() -> anyhow::Result<()> {
+    use crate::workbuddy_turns::ModelBinding;
+    let release = fixture_release("workbuddy");
+    let (state, addr, mut usage) = router_fixture(&release, None).await?;
+    let root = tempfile::tempdir()?;
+    let config = root.path().join("config");
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&config)?;
+    std::fs::create_dir(&workspace)?;
+    let workspace = crate::desktop_launch::path_text(&workspace.canonicalize()?)?;
+    let outbox = Arc::new(Outbox::open(&root.path().join("events.sqlite"))?);
+    let control = "windows-hook";
+    let bearer = "windows-model";
+    let device = "windows-device";
+    let capture = Arc::new(crate::workbuddy_capture::Capture::new(
+        &config,
+        std::path::Path::new(&workspace),
+        device,
+        &release.version,
+        "onex-qa",
+        control,
+        outbox.clone(),
+    )?);
+    state.desktop_sessions.start(
+        control.into(),
+        device.into(),
+        release.agent,
+        release.version,
+        release.id.clone(),
+        "onex-qa".into(),
+        "workspace".into(),
+        outbox,
+    );
+    state.desktop_sessions.attach_workbuddy_capture(control, capture);
+    assert!(state.workbuddy_turns.start(control, bearer, device, &release.id, "onex-qa", ModelBinding::NativePrompt));
+
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let call = |sid: &str, turn: &str| {
+        http.post(format!("http://{addr}/v1/chat/completions"))
+            .header("x-api-key", bearer)
+            .header("x-conversation-id", sid)
+            .header("x-conversation-request-id", turn)
+            .json(&json!({"model":"onex-qa","stream":true,"messages":[{"role":"user","content":"fixture"}]}))
+    };
+    let hook = |token: &str, sid: &str, event: &str| {
+        http.post(format!("http://{addr}/v1/onex/workbuddy/turn"))
+            .bearer_auth(token)
+            .json(&json!({"native_id":sid,"event":event,"source":{"project":"fixture","cwd":workspace}}))
+    };
+    assert_eq!(call("title-sandbox", "title-turn").send().await?.status(), 403);
+    assert_eq!(call("task-a", "turn-a").send().await?.status(), 403);
+    assert_eq!(hook(bearer, "task-a", "UserPromptSubmit").send().await?.status(), 403);
+    assert_eq!(state.lease.snapshot().used_milli, 0);
+    for sid in ["task-a", "task-b"] {
+        hook(control, sid, "UserPromptSubmit").send().await?.error_for_status()?;
+    }
+    assert!(state.desktop_sessions.is_ready(control));
+    assert_eq!(
+        call("task-a", "title-turn").header("x-agent-purpose", "conversation_topic").send().await?.status(),
+        403
+    );
+    assert_eq!(state.lease.snapshot().used_milli, 0);
+    for (sid, turn) in [("task-a", "turn-a"), ("task-b", "turn-b"), ("task-a", "turn-a")] {
+        let reply = call(sid, turn).send().await?.error_for_status()?;
+        assert!(reply.text().await?.contains("verified reply"));
+        let record = tokio::time::timeout(Duration::from_secs(5), usage.recv()).await?.unwrap();
+        assert_eq!(record.session_id, Some(crate::native_capture::session_id(device, "workbuddy", sid)));
+        assert_eq!(record.cost_milli, 7);
+    }
+    for (sid, turn) in [("task-a", "turn-b"), ("task-b", "turn-a"), ("title-sandbox", "title-turn")] {
+        assert_eq!(call(sid, turn).send().await?.status(), 403);
+    }
+    assert_eq!(call("task-a", "turn-a").header("x-conversation-id", "task-b").send().await?.status(), 403);
+    assert_eq!(state.lease.snapshot().used_milli, 21);
+    hook(control, "task-a", "Stop").send().await?.error_for_status()?;
+    assert_eq!(call("task-a", "turn-a").send().await?.status(), 403);
+    hook(control, "task-a", "UserPromptSubmit").send().await?.error_for_status()?;
+    assert_eq!(call("task-a", "turn-a").send().await?.status(), 403);
+    assert_eq!(call("task-a", "turn-c").send().await?.status(), 200);
+    let record = tokio::time::timeout(Duration::from_secs(5), usage.recv()).await?.unwrap();
+    assert_eq!(record.session_id, Some(crate::native_capture::session_id(device, "workbuddy", "task-a")));
+    // A sidecar can disappear without sending Stop. A fresh verified submit
+    // for the same task must discard the former model request ID.
+    hook(control, "task-a", "UserPromptSubmit").send().await?.error_for_status()?;
+    assert_eq!(call("task-a", "turn-c").send().await?.status(), 403);
+    assert_eq!(state.lease.snapshot().used_milli, 28);
+    call("task-a", "turn-d").send().await?.error_for_status()?.text().await?;
+    let record = tokio::time::timeout(Duration::from_secs(5), usage.recv()).await?.unwrap();
+    assert_eq!(record.session_id, Some(crate::native_capture::session_id(device, "workbuddy", "task-a")));
+    state.workbuddy_turns.stop(control);
+    assert_eq!(call("task-b", "turn-b").send().await?.status(), 401);
+    assert_eq!(state.lease.snapshot().used_milli, 35);
+    Ok(())
+}
+
 #[tokio::test]
 async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -> anyhow::Result<()> {
     let release = fixture_release("workbuddy");
     let (state, addr, mut usage) = router_fixture(&release, None).await?;
     state.config.write().unwrap().routes[0].model = "wire-model".into();
-    assert!(state.workbuddy_turns.start("control", "model", "device", &release.id, "wire-model"));
+    assert!(state.workbuddy_turns.start(
+        "control",
+        "model",
+        "device",
+        &release.id,
+        "wire-model",
+        crate::workbuddy_turns::ModelBinding::Sidecar,
+    ));
     let root = tempfile::tempdir()?;
     let config = root.path().join("config");
     let project = config.join("projects/fixture");
@@ -1049,11 +1310,12 @@ async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -
     let a = "0198a1b2c3d47e5f8a9b0c1d2e3f4a5b";
     let b = "0198a1b2c3d47e5f8a9b0c1d2e3f4a5c";
     let client = reqwest::Client::builder().no_proxy().build()?;
+    let native_workspace = crate::desktop_launch::path_text(&workspace)?;
     let callback = |key: &str, sid: &str, generation: &str, event: &str| {
         client
             .post(format!("http://{addr}/v1/onex/workbuddy/turn"))
             .bearer_auth(key)
-            .json(&json!({"native_id":sid,"generation_id":generation,"event":event,"source":{"project":"fixture","cwd":workspace}}))
+            .json(&json!({"native_id":sid,"generation_id":generation,"event":event,"source":{"project":"fixture","cwd":native_workspace}}))
     };
     assert!(!callback("model", "task-a", a, "UserPromptSubmit").send().await?.status().is_success());
     let missing_source = client
@@ -1065,7 +1327,7 @@ async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -
     assert_eq!(missing_source.status(), 422);
     for (sid, generation) in [("task-a", a), ("task-b", b)] {
         callback("control", sid, generation, "UserPromptSubmit").send().await?.error_for_status()?;
-        let row = json!({"type":"message","sessionId":sid,"cwd":workspace,"role":"user","content":[{"type":"input_text","text":sid}]});
+        let row = json!({"type":"message","sessionId":sid,"cwd":native_workspace,"role":"user","content":[{"type":"input_text","text":sid}]});
         std::fs::write(project.join(format!("{sid}.jsonl")), format!("{row}\n"))?;
     }
     assert!(state.desktop_sessions.is_ready("control"));
@@ -1084,7 +1346,6 @@ async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -
         assert_eq!(record.cost_milli, 7);
     }
     assert_eq!(state.lease.snapshot().used_milli, 21);
-    #[cfg(unix)]
     {
         let stop = tokio_util::sync::CancellationToken::new();
         stop.cancel();
@@ -1143,7 +1404,7 @@ async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -
         client
             .post(format!("http://{addr}/v1/onex/workbuddy/session"))
             .bearer_auth(token)
-            .json(&json!({"native_id":sid,"source":{"project":"fixture","cwd":workspace}}))
+            .json(&json!({"native_id":sid,"source":{"project":"fixture","cwd":native_workspace}}))
     };
     assert_eq!(bind("model", "task-a").send().await?.status(), 403);
     let mut keys = Vec::new();

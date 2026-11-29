@@ -173,8 +173,9 @@ function prepareTask(create, policy, modelTokenFor) {
 
 function install(policyFile, entry) {
   const policy = JSON.parse(fs.readFileSync(policyFile, 'utf8'))
-  const expected = path.join(policy.bundle, 'Contents/Resources/app.asar/main/daemon-app-server-entry.js')
-  if (entry !== expected || fs.realpathSync(policy.bundle) !== policy.bundle ||
+  const resources = process.platform === 'win32' ? 'resources' : 'Contents/Resources'
+  const expected = path.join(policy.bundle, resources, 'app.asar', 'main', 'daemon-app-server-entry.js')
+  if (path.normalize(entry) !== expected || fs.realpathSync(policy.bundle) !== policy.bundle ||
       path.dirname(policyFile) !== __dirname || path.dirname(policy.credential) !== __dirname ||
       (policy.skills && policy.skills !== path.join(fs.realpathSync(__dirname), 'managed-tools', 'skills')) ||
       (policy.mcp && policy.mcp !== path.join(__dirname, 'managed-mcp.json')) ||
@@ -227,7 +228,8 @@ function install(policyFile, entry) {
 }
 
 const entry = process.argv[1]
-if (process.env.ONEX_WORKBUDDY_POLICY && entry?.endsWith('/Contents/Resources/app.asar/main/daemon-app-server-entry.js')) {
+if (process.env.ONEX_WORKBUDDY_POLICY && entry &&
+    path.basename(entry) === 'daemon-app-server-entry.js') {
   install(process.env.ONEX_WORKBUDDY_POLICY, entry)
 }
 module.exports = {restrictModelAccess, prepareTask}

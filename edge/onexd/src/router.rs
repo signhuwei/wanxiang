@@ -593,7 +593,12 @@ impl Router {
                 if ids.next().is_some() {
                     return None;
                 }
-                self.state.workbuddy_turns.resolve(token, generation)
+                let mut sessions = h.get_all("x-conversation-id").iter();
+                let native = sessions.next().and_then(|value| value.to_str().ok()).filter(|_| {
+                    sessions.next().is_none()
+                        && !h.get_all("x-agent-purpose").iter().any(|value| value == "conversation_topic")
+                });
+                self.state.workbuddy_turns.resolve(token, generation, native)
             })
             .map(Some)
             .ok_or(())
@@ -799,7 +804,7 @@ fn scoped_desktop_route<'a>(routes: &'a [Route], model: &str, protocol_allowed: 
     })
 }
 
-fn local_bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn local_bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("x-api-key")
         .and_then(|value| value.to_str().ok())

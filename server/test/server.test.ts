@@ -2040,6 +2040,7 @@ test('the qualified DeepSeek NSIS release reaches only authorized Windows x64 Ed
     { features: { agent_cache: true }, allowed: false },
     { features: { mac_desktop_v1: true, agent_cache: true }, allowed: false },
     { features: { windows_deepseek_desktop_v1: true }, allowed: false },
+    { features: { windows_workbuddy_desktop_v1: true, agent_cache: true }, allowed: false },
     { features: { windows_deepseek_desktop_v1: true, agent_cache: true }, allowed: true },
   ]) {
     const edge = connect(f, winDevice.device_token);

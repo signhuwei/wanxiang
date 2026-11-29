@@ -1,4 +1,4 @@
-//! Extract a qualified DeepSeek vendor bundle without running the vendor installer.
+//! Extract a qualified Windows vendor bundle without running the vendor installer.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -72,7 +72,7 @@ pub(super) fn extractor(_server: &str) -> Result<Extractor> {
     {
         return Extractor::open(path.into()).context("invalid Windows DeepSeek QA extractor");
     }
-    packaged.context("the packaged Windows DeepSeek extractor did not verify")
+    packaged.context("the packaged Windows desktop extractor did not verify")
 }
 
 #[cfg(debug_assertions)]
@@ -166,8 +166,8 @@ fn verify_payload(bundle: &Path, vendor: WindowsBundle) -> Result<()> {
             verified_asar = crate::capture::hex(&digest) == vendor.asar_sha256;
         }
     }
-    ensure!(verified_executable && verified_asar, "the DeepSeek executable or ASAR did not verify");
-    ensure!(crate::capture::hex(&payload.finalize()) == vendor.payload_sha256, "the DeepSeek payload did not verify");
+    ensure!(verified_executable && verified_asar, "the Windows desktop executable or ASAR did not verify");
+    ensure!(crate::capture::hex(&payload.finalize()) == vendor.payload_sha256, "the Windows desktop payload did not verify");
     Ok(())
 }
 

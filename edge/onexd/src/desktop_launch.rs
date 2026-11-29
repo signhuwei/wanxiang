@@ -81,12 +81,24 @@ pub(crate) fn prepare(
     let profile = profile_root.join(owner).join(&hash);
     #[cfg(windows)]
     let profile = profile_root.join(crate::capture::hex(&Sha256::digest(format!("{owner}:{hash}"))));
+    #[cfg(all(test, windows))]
+    let qa_profile = (request.agent == "workbuddy")
+        .then(|| std::env::var_os("ONEX_WORKBUDDY_QA_PROFILE"))
+        .flatten()
+        .map(PathBuf::from);
+    #[cfg(all(test, windows))]
+    let profile = qa_profile.clone().unwrap_or(profile);
     let home = profile.join("home");
     let data = profile.join("electron");
-    // WorkBuddy discovers its own sidecar under TMPDIR. A fresh namespace per
-    // launch prevents reuse of the previous launch's model and Hook credentials.
+    // Keep the WorkBuddy daemon and CLI sidecar endpoints scoped to this launch.
     let runtime = if request.agent == "workbuddy" {
-        Some(tempfile::Builder::new().prefix("onex-wb-").tempdir_in("/private/tmp")?)
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("onex-wb-");
+        #[cfg(windows)]
+        let dir = builder.tempdir()?;
+        #[cfg(not(windows))]
+        let dir = builder.tempdir_in("/private/tmp")?;
+        Some(dir)
     } else {
         None
     };
@@ -128,7 +140,10 @@ pub(crate) fn prepare(
             }
             "workbuddy" => {
                 let config = profile.join("config");
+                #[cfg(all(test, windows))]
+                let config = qa_profile.as_ref().map_or(config, |profile| profile.join("cfg"));
                 launch::private_dir(&config)?;
+                #[cfg(not(windows))]
                 tools.link_skills(&config)?;
                 let mcp = tools.write_mcp(&run)?;
                 let model_bearer = request.model_bearer.context("WorkBuddy requires a separate model credential")?;
@@ -137,13 +152,29 @@ pub(crate) fn prepare(
                     "invalid WorkBuddy model credential"
                 );
                 let entry = request.entry.canonicalize()?;
-                let app = entry.ancestors().nth(3).context("missing WorkBuddy application bundle")?;
-                anyhow::ensure!(app.join("Contents/MacOS/Electron") == entry, "invalid WorkBuddy desktop executable");
-                let adapter = run.join("workbuddy.cjs");
-                launch::write_private(&adapter, include_bytes!("desktop_adapters/workbuddy.cjs"))?;
+                #[cfg(windows)]
+                {
+                    windows_desktop_environment(&mut env, &home, &tmp)?;
+                    env.insert("WORKBUDDY_DEEPLINK_SCHEMES".into(), "workbuddy".into());
+                    env.insert("WORKBUDDY_UPDATE_URL".into(), origin.clone());
+                    anyhow::ensure!(
+                        entry.file_name().is_some_and(|name| name == "WorkBuddy.exe"),
+                        "invalid WorkBuddy desktop executable"
+                    );
+                }
+                #[cfg(not(windows))]
+                let app = {
+                    let app = entry.ancestors().nth(3).context("missing WorkBuddy application bundle")?;
+                    anyhow::ensure!(
+                        app.join("Contents/MacOS/Electron") == entry,
+                        "invalid WorkBuddy desktop executable"
+                    );
+                    app
+                };
+                let api_key = if cfg!(windows) { model_bearer } else { "${ONEX_WORKBUDDY_SESSION_MODEL_TOKEN}" };
                 let models = json!({
                     "models":[{ "id":request.model, "name":request.model, "vendor":"Custom",
-                        "url":format!("{origin}/v1/chat/completions"), "apiKey":"${ONEX_WORKBUDDY_SESSION_MODEL_TOKEN}", "supportsToolCall":true }],
+                        "url":format!("{origin}/v1/chat/completions"), "apiKey":api_key, "supportsToolCall":true }],
                     "availableModels":[request.model]
                 });
                 // Project model overrides win over the user-level allowlist in CodeBuddy.
@@ -153,17 +184,31 @@ pub(crate) fn prepare(
                     _ => bail!("the workspace contains a WorkBuddy project model override"),
                 }
                 let helper = std::env::current_exe().context("find the installed OneX Hook command")?;
+                #[cfg(test)]
+                let helper = std::env::var_os("ONEX_WORKBUDDY_QA_ONEXD").map(PathBuf::from).unwrap_or(helper);
                 let policy = run.join("workbuddy-policy.json");
                 let credential = run.join("desktop.token");
                 launch::write_private(&credential, request.token.as_bytes())?;
-                launch::write_private(
-                    &policy,
-                    &serde_json::to_vec(&json!({
-                        "origin":origin, "workspace":workspace, "config":path_text(&config)?, "bundle":path_text(app)?, "model":request.model,
+                let policy_json = json!({
+                        "origin":origin, "workspace":workspace, "config":path_text(&config)?, "model":request.model,
+                        "nativePromptBilling":cfg!(windows),
                         "privateHome":path_text(&home.canonicalize()?)?, "credential":path_text(&credential)?,
                         "skills":path_text(&tools.skills)?, "mcp":path_text(&mcp)?
-                    }))?,
-                )?;
+                });
+                #[cfg(not(windows))]
+                let policy_json = {
+                    let mut policy_json = policy_json;
+                    policy_json["bundle"] = json!(path_text(app)?);
+                    policy_json
+                };
+                launch::write_private(&policy, &serde_json::to_vec(&policy_json)?)?;
+                #[cfg(windows)]
+                let quote = |path: &Path| -> Result<String> {
+                    let path = path_text(path)?;
+                    anyhow::ensure!(!path.contains(['"', '%', '!', '\r', '\n']), "invalid WorkBuddy Hook path");
+                    Ok(format!("\"{}\"", path.replace('\\', "/")))
+                };
+                #[cfg(not(windows))]
                 let quote =
                     |path: &Path| -> Result<String> { Ok(format!("'{}'", path_text(path)?.replace('\'', "'\\''"))) };
                 let command = format!("{} workbuddy-hook {}", quote(&helper)?, quote(&policy)?);
@@ -187,9 +232,14 @@ pub(crate) fn prepare(
                 env.insert("CODEBUDDY_CONFIG_DIR".into(), path_text(&config)?);
                 env.insert("WORKBUDDY_USER_DATA_DIR".into(), path_text(&data)?);
                 env.insert("WORKBUDDY_CLI_PREWARM_POOL_SIZE".into(), "0".into());
-                env.insert("ONEX_WORKBUDDY_POLICY".into(), path_text(&policy)?);
-                let adapter = path_text(&adapter)?.replace('\\', "\\\\").replace('"', "\\\"");
-                env.insert("NODE_OPTIONS".into(), format!("--require=\"{adapter}\""));
+                #[cfg(not(windows))]
+                {
+                    env.insert("ONEX_WORKBUDDY_POLICY".into(), path_text(&policy)?);
+                    let adapter = run.join("workbuddy.cjs");
+                    launch::write_private(&adapter, include_bytes!("desktop_adapters/workbuddy.cjs"))?;
+                    let adapter = path_text(&adapter)?.replace('\\', "\\\\").replace('"', "\\\"");
+                    env.insert("NODE_OPTIONS".into(), format!("--require=\"{adapter}\""));
+                }
                 args.push("--no-proxy-server".into());
                 config
             }
@@ -198,7 +248,7 @@ pub(crate) fn prepare(
                     deepseek_model_config(&origin, request.model, request.deepseek_models)?;
                 #[cfg(windows)]
                 {
-                    windows_deepseek_environment(&mut env, &home, &tmp)?;
+                    windows_desktop_environment(&mut env, &home, &tmp)?;
                     args.push("--no-proxy-server".into());
                 }
                 let root = profile.join("dsh");
@@ -404,7 +454,7 @@ mod deepseek_model_tests {
 }
 
 #[cfg(windows)]
-fn windows_deepseek_environment(
+fn windows_desktop_environment(
     env: &mut std::collections::BTreeMap<String, String>,
     home: &Path,
     tmp: &Path,

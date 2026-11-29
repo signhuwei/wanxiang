@@ -328,6 +328,7 @@ async fn handshake(
     rx: &mut Rx,
 ) -> Result<Welcome> {
     let hello_id = id::new("msg");
+    let windows_desktop = crate::desktop_bundle::windows_desktop_available(&opts.url);
     send(
         tx,
         &Msg::Hello(Hello {
@@ -336,11 +337,12 @@ async fn handshake(
             capability_policy_v2: true,
             policy_runtime_v1: true,
             mac_desktop_v1: cfg!(all(target_os = "macos", target_arch = "aarch64")),
-            windows_deepseek_desktop_v1: crate::desktop_bundle::windows_deepseek_available(&opts.url),
+            windows_deepseek_desktop_v1: windows_desktop,
+            windows_workbuddy_desktop_v1: windows_desktop,
             codex_desktop_v1: cfg!(all(target_os = "macos", target_arch = "aarch64")),
             claude_desktop_v1: cfg!(all(target_os = "macos", target_arch = "aarch64")),
             tooth_v1: true,
-            desktop_tool_targets: crate::tools::desktop_targets(crate::desktop_bundle::windows_deepseek_available(&opts.url)),
+            desktop_tool_targets: crate::tools::desktop_targets(windows_desktop),
             id: hello_id.clone(),
             edge_version: opts.edge_version.clone(),
             os: onex_core::ipc::os_name().into(),

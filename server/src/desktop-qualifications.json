@@ -43,6 +43,21 @@
     "qualified": true
   },
   {
+    "agent": "workbuddy",
+    "version": "5.3.8",
+    "os": "win32",
+    "arch": "x64",
+    "size": 407285928,
+    "sha256": "c111bc3f54a0e53fa04924313ae660125eebffafcd5ac7722da7c3c03402cb7a",
+    "windows": {
+      "executable": "WorkBuddy.exe",
+      "executable_sha256": "2087ed674b142bce377cf6f8692bc4068a141f9c76f50c941811599e9a8692bc",
+      "asar_sha256": "75b9e8559217ce4e0ad2526550a17365231a8ab4eeb86ddfa7c76ec6c4297a00",
+      "payload_sha256": "87742f2d8f590303428b5a7921047ad9682c3ff5a37ba3d048b504bf4570f710"
+    },
+    "qualified": false
+  },
+  {
     "agent": "claude-desktop",
     "os": "darwin",
     "arch": "arm64",

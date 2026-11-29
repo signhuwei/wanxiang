@@ -17,6 +17,8 @@ struct Policy {
     #[serde(rename = "privateHome")]
     private_home: PathBuf,
     credential: PathBuf,
+    #[serde(default, rename = "nativePromptBilling")]
+    native_prompt_billing: bool,
 }
 
 #[derive(Deserialize)]
@@ -29,9 +31,11 @@ struct Event {
 }
 
 fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
-    // The signed 5.3.8 client can omit its optional turn evidence. The sidecar
-    // still proves its task with the dedicated model credential on each request.
-    let Some(generation_id) = event.generation_id else { return Ok(None) };
+    // Windows 5.3.8 reports the native session on UserPromptSubmit, while its
+    // model request ID is assigned later.
+    if !policy.native_prompt_billing && event.generation_id.is_none() {
+        return Ok(None);
+    }
     let sid = &event.session_id;
     ensure!(
         !sid.is_empty()
@@ -40,7 +44,9 @@ fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
         "invalid native session"
     );
     let projects = policy.config.canonicalize()?.join("projects");
-    let relative = event.transcript_path.strip_prefix(&projects)?;
+    let wire_projects = crate::desktop_launch::path_text(&projects)?;
+    let wire_transcript = crate::desktop_launch::path_text(&event.transcript_path)?;
+    let relative = Path::new(&wire_transcript).strip_prefix(Path::new(&wire_projects))?;
     let mut components = relative.components();
     ensure!(
         matches!(components.next(), Some(Component::Normal(_)))
@@ -51,7 +57,8 @@ fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
     );
     // A first prompt can precede creation of the transcript. Validate each
     // existing component without following links outside the managed profile.
-    for p in [projects.as_path(), event.transcript_path.parent().unwrap(), &event.transcript_path] {
+    let transcript = projects.join(relative);
+    for p in [projects.as_path(), transcript.parent().unwrap(), &transcript] {
         match p.symlink_metadata() {
             Ok(info) => {
                 ensure!(!info.file_type().is_symlink() && p.canonicalize()? == p, "invalid transcript location")
@@ -75,7 +82,12 @@ fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
         ensure!(matches!(event.hook_event_name, HookEvent::Stop), "missing workspace");
         None
     };
-    Ok(Some(Change { native_id: event.session_id, generation_id, event: event.hook_event_name, source }))
+    Ok(Some(Change {
+        native_id: event.session_id,
+        generation_id: event.generation_id,
+        event: event.hook_event_name,
+        source,
+    }))
 }
 
 pub async fn notify(policy_file: &Path) -> Result<()> {
@@ -92,10 +104,17 @@ pub async fn notify(policy_file: &Path) -> Result<()> {
             && origin.fragment().is_none(),
         "invalid hook origin"
     );
+    let canonical_policy = policy_file.canonicalize()?;
+    let canonical_credential = policy.credential.canonicalize()?;
+    let path_text = crate::desktop_launch::path_text;
+    let policy_path = path_text(policy_file)?;
+    // WorkBuddy invokes the Windows hook through Bash with a slash-separated path.
+    #[cfg(windows)]
+    let policy_path = policy_path.replace('/', "\\");
     ensure!(
-        policy_file.canonicalize()? == policy_file
-            && policy.credential.canonicalize()? == policy.credential
-            && policy.credential.parent() == policy_file.parent(),
+        path_text(&canonical_policy)? == policy_path
+            && path_text(&canonical_credential)? == path_text(&policy.credential)?
+            && canonical_credential.parent() == canonical_policy.parent(),
         "invalid hook credential location"
     );
     let mut input = Vec::new();

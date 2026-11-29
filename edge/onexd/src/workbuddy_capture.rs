@@ -116,6 +116,15 @@ impl Capture {
     }
 
     pub(crate) fn register(&self, id: &str, source: Source) -> Result<()> {
+        #[cfg(windows)]
+        let source = {
+            let canonical = source.cwd.canonicalize()?;
+            ensure!(
+                crate::desktop_launch::path_text(&canonical)? == crate::desktop_launch::path_text(&source.cwd)?,
+                "WorkBuddy source is not canonical"
+            );
+            Source { cwd: canonical, ..source }
+        };
         ensure!(self.accepts(id, &source), "WorkBuddy source outside the private launch");
         let transcript = self.config.join("projects").join(&source.project).join(format!("{id}.jsonl"));
         let previous_size = match transcript.metadata() {
@@ -165,7 +174,7 @@ impl Capture {
             .context("invalid WorkBuddy transcript file")?;
         ensure!(file_path.canonicalize()? == file_path, "WorkBuddy source moved while opening");
         let meta = file.metadata()?;
-        let identity = file_identity(&meta);
+        let identity = file_identity(&file)?;
         let session = native_capture::session_id(&self.device, "workbuddy", id);
         let key = format!("workbuddy-transcript:{session}");
         let mut previous = self.store.cursor(&key)?;
@@ -266,14 +275,16 @@ impl Capture {
 }
 
 #[cfg(unix)]
-fn file_identity(meta: &fs::Metadata) -> String {
+fn file_identity(file: &fs::File) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
-    format!("{}:{}", meta.dev(), meta.ino())
+    let meta = file.metadata()?;
+    Ok(format!("{}:{}", meta.dev(), meta.ino()))
 }
-// WorkBuddy native qualification currently requires macOS. The regular-file check fails closed on other targets.
-#[cfg(not(unix))]
-fn file_identity(_: &fs::Metadata) -> String {
-    String::new()
+
+#[cfg(windows)]
+fn file_identity(file: &fs::File) -> Result<String> {
+    let info = capture::windows_file_info(file)?;
+    Ok(format!("{}:{}:{}", info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
 }
 
 fn anchor(file: &mut fs::File, end: u64) -> Result<String> {
@@ -286,9 +297,15 @@ fn anchor(file: &mut fs::File, end: u64) -> Result<String> {
 
 fn visible(line: &[u8], id: &str, cwd: &Path) -> Option<(&'static str, Value, Option<i64>)> {
     let row = serde_json::from_slice::<Value>(line).ok()?;
+    let native_cwd = Path::new(row["cwd"].as_str()?);
+    #[cfg(windows)]
+    let matches_cwd =
+        crate::desktop_launch::path_text(native_cwd).ok()? == crate::desktop_launch::path_text(cwd).ok()?;
+    #[cfg(not(windows))]
+    let matches_cwd = native_cwd == cwd;
     if row["type"] != "message"
         || row["sessionId"] != id
-        || row["cwd"].as_str().map(Path::new) != Some(cwd)
+        || !matches_cwd
         || !(row["isSidechain"].is_null() || row["isSidechain"] == false)
         || !(row["isMeta"].is_null() || row["isMeta"] == false)
     {

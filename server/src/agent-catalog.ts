@@ -50,9 +50,9 @@ export const releaseIdentity = ['id', 'agent', 'version', 'os', 'arch', 'sha256'
 export type AgentPin = { id: string; agent: string; version: string; os: string; arch: string; sha256: string; size: number };
 export type AgentRelease = AgentPin & { url: string; status: string; revision: number };
 export type AgentPolicy = { allowed_agents_json: string; agent_release_pins_json: string; release_ids_json?: string | null; lease_budget_milli: number };
-export type DesktopCapabilities = { macDesktop?: boolean; windowsDeepseekDesktop?: boolean; codexDesktop?: boolean; claudeDesktop?: boolean };
+export type DesktopCapabilities = { macDesktop?: boolean; windowsDeepseekDesktop?: boolean; windowsWorkbuddyDesktop?: boolean; codexDesktop?: boolean; claudeDesktop?: boolean };
 export const allDesktopCapabilities: DesktopCapabilities = {
-  macDesktop: true, windowsDeepseekDesktop: true, codexDesktop: true, claudeDesktop: true,
+  macDesktop: true, windowsDeepseekDesktop: true, windowsWorkbuddyDesktop: true, codexDesktop: true, claudeDesktop: true,
 };
 
 export function artifactPath(dataDir: string, sha256: string) {
@@ -92,7 +92,10 @@ export function hasPinnedAgentTarget(policy: AgentPolicy | null, os: string, arc
 
 function supportsDesktopRelease(release: AgentRelease, desktop: DesktopCapabilities) {
   if (release.os === 'win32') {
-    return release.arch === 'x64' && release.agent === 'deepseek-desktop' && desktop.windowsDeepseekDesktop;
+    return release.arch === 'x64' && (
+      (release.agent === 'deepseek-desktop' && desktop.windowsDeepseekDesktop)
+      || (release.agent === 'workbuddy' && desktop.windowsWorkbuddyDesktop)
+    );
   }
   return release.os === 'darwin' && desktop.macDesktop;
 }

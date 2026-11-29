@@ -97,10 +97,12 @@ impl Bundle {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
-    fn windows_deepseek(self) -> Option<WindowsBundle> {
+    fn windows_payload(self) -> Option<WindowsBundle> {
         match self.payload {
             DesktopPayload::Windows { windows }
-                if self.agent == "deepseek-desktop" && self.os == "win32" && self.arch == "x64" =>
+                if matches!(self.agent, "deepseek-desktop" | "workbuddy")
+                    && self.os == "win32"
+                    && self.arch == "x64" =>
             {
                 Some(windows)
             }
@@ -232,7 +234,7 @@ pub(crate) async fn executable(release: &AgentRelease, image: PathBuf, server: O
     let bundle = Bundle::for_release(release).ok_or_else(|| anyhow::anyhow!("desktop release not approved"))?;
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        let vendor = bundle.windows_deepseek().ok_or_else(|| anyhow::anyhow!("unsupported Windows desktop release"))?;
+        let vendor = bundle.windows_payload().ok_or_else(|| anyhow::anyhow!("unsupported Windows desktop release"))?;
         let server = server.unwrap_or_default().to_owned();
         tokio::task::spawn_blocking(move || windows::install(&image, bundle.sha256, vendor, &server)).await?
     }
@@ -248,9 +250,9 @@ pub(crate) async fn executable(release: &AgentRelease, image: PathBuf, server: O
     }
 }
 
-pub(crate) fn windows_deepseek_release(release: &AgentRelease) -> bool {
+pub(crate) fn windows_desktop_release(release: &AgentRelease) -> bool {
     #[cfg(all(windows, target_arch = "x86_64"))]
-    return Bundle::for_release(release).and_then(Bundle::windows_deepseek).is_some();
+    return Bundle::for_release(release).and_then(Bundle::windows_payload).is_some();
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let _ = release;
@@ -258,7 +260,7 @@ pub(crate) fn windows_deepseek_release(release: &AgentRelease) -> bool {
     }
 }
 
-pub(crate) fn windows_deepseek_available(server: &str) -> bool {
+pub(crate) fn windows_desktop_available(server: &str) -> bool {
     #[cfg(all(windows, target_arch = "x86_64"))]
     return windows::extractor(server).is_ok();
     #[cfg(not(all(windows, target_arch = "x86_64")))]

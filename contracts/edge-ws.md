@@ -201,13 +201,15 @@ S1 起存在的缺陷：续租回 `cutoff` 后，Edge 保留旧租约并重放�
 
 Apple Silicon Edge 在 hello 中声明 `agent_cache: true` 与 `mac_desktop_v1: true`。支持 Claude Desktop 或 Codex Desktop 的 Edge 另行声明相应的 `claude_desktop_v1: true` 或 `codex_desktop_v1: true`。缺少对应能力位时该发行从配置中省略。Server 同时核对设备注册平台、受管缓存、成员有效合约及精确发行资格。Edge 在私有目录验证完整 DMG、Apple 签名、bundle 标识与代码摘要后启动原厂窗口。桌面通过既有下载与启动 IPC 展示准备、下载、验证、启动和运行状态。
 
-Server 为 Windows x64 的 DeepSeek Harness Desktop 接受独立的 `windows_deepseek_desktop_v1` 能力位。下发要求设备声明此能力及 `agent_cache: true`，并通过同样的合约、精确发行资格和完整缓存校验。
+Server 为 Windows x64 的 DeepSeek Harness Desktop 接受独立的 `windows_deepseek_desktop_v1` 能力位。下发要求设备声明此能力及 `agent_cache: true`，并通过同样的合约、精确发行资格和完整缓存校验。WorkBuddy Windows x64 使用独立的 `windows_workbuddy_desktop_v1`，同样要求 Agent 缓存。
 
 原厂 DeepSeek Cordis 适配器使用 `POST /v1/onex/desktop/ready` 标记本机适配器就绪。模型列表来自当前设备获准且有生效费率的 Chat Completions 和 Anthropic Messages 路由。每次模型请求由 `POST /v1/onex/desktop/session` 携带本次私有启动凭据以及 `{native_id,workspace,model,bind_model:true,records:[]}` 换取有效期 60 秒、单次使用的会话模型凭据。凭据同时绑定所选模型和协议。启动目录是默认工作区。适配器从当前私有原生会话的历史头和原生工作区目录核对 SID、会话来源及实际本地目录，新建会话可以选用不同目录。Edge 规范化 `workspace` 并把目录摘要与设备、Agent 和原生 SID 绑定。同一个 SID 的后续请求和记录批次必须匹配绑定目录，转发时仍复核当前模型配置。旧适配器省略 `workspace` 时使用启动目录。上传公开记录时传 `bind_model:false`，以原生序号推进游标。同一原生会话切换模型继续使用同一 OneX 会话编号，每笔费用归属实际使用的模型。撤销启动立即丢弃其待用凭据。
 
 WorkBuddy 受管窗口创建或恢复任务时，用本次启动的控制凭据向本机 `POST /v1/onex/workbuddy/session` 提交 `{native_id,source:{project,cwd}}`。Edge 校验签名发行对应的私有 profile 和记录来源后返回 `{model_token}`。令牌只属于本次启动的该原生任务，供任务自己的模型客户端使用。原厂窗口的模型列表来自合约授予且原厂允许的模型，自定义模型的新增、编辑及删除由受管策略禁用。
 
 模型请求可使用 Bearer 或原厂的 `x-api-key`。Edge 依据任务令牌确定 OneX 会话，并在每笔请求前复核当前合约模型、发行和租约。带 `X-Conversation-Request-ID` 时校验已知轮次归属。公开 Hook 使用独立的控制端凭据向 `POST /v1/onex/workbuddy/turn` 登记或结束轮次；使用启动级模型凭据的请求须携带已登记的轮次。任务专用凭据支持原厂未附轮次头的任务内辅助请求。设备退出或该窗口结束时撤销其凭据，上游只接收路由指定的认证。
+
+Windows WorkBuddy 5.3.8 使用原厂命令 Hook 和本次启动的本机模型凭据。`UserPromptSubmit` 在校验私有工作区和记录来源后登记正在运行的任务，即使 Hook 没有提供轮次 ID。模型请求须带对应的原生会话 ID 和本轮请求 ID。Edge 在该任务首笔请求时登记本轮请求 ID，后续请求须与它一致。`Stop` 关闭同一个任务的本轮授权，旧请求 ID 在本次启动内不可重用。原厂生成标题的请求和无法证明归属的请求在转发及占用租约前拒绝。GUI 配置仅含本次启动的本机凭据，上游认证仍由 Edge 重建。
 
 Hook 根据原厂 `transcript_path` 取得私有 profile 内项目目录的单段名称，使用核对过的工作区绝对路径。Edge 按设备和 profile 记住 SID、项目目录和工作区，核对 `projects/<project>/<SID>.jsonl` 逐行的原生 SID 与工作区。仅回流普通用户或助手已经完成的可见正文。退出及冷重开仍使用同一来源索引，完整行的字节偏移和事件原子提交，同一行只计入一次。回流记录与该原生任务的模型费用共用同一个 OneX 会话编号。
 
