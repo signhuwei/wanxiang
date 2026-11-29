@@ -27,6 +27,7 @@ services:
     restart: unless-stopped
     network_mode: host
     user: "0:0"
+    working_dir: /
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
