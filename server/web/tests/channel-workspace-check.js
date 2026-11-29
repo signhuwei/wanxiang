@@ -107,7 +107,7 @@ try {
   }
 
   await link('能力管理').click()
-  await call('/model-test-quotas/' + tenant.userId, { expected_revision: 0, limit_milli: 100, reason: '隔离浏览器样例' })
+  await call('/model-test-quotas/' + tenant.userId, { expected_revision: 0, limit_milli: 250, reason: '隔离浏览器样例' })
   const reviewed = []
   const signedName = '跨渠道样例 M'
   let modelId, providerToRotate
@@ -145,6 +145,7 @@ try {
       assert(test.charged_milli > 0)
       await text('实扣 ' + (test.charged_milli / 1000) + ' 粒橡皮').waitFor()
       assert.equal((await call('/model-test-quotas')).items.find(row => row.self).spent_milli, test.charged_milli)
+      await page.getByText(/图片实测的输入、缓存和输出合计最多计量 65536 个 Token/).waitFor()
       await label('输入类型').selectOption('image')
       await label('实测输入计费（粒橡皮/百万 Token）').fill('2')
       await label('实测输出计费（粒橡皮/百万 Token）').fill('3')
@@ -152,6 +153,7 @@ try {
       const imageTest = await submit('执行一次模型实测', '/model-tests', 202)
       assert.equal(imageTest.input_kind, 'image')
       assert.equal(imageTest.status, 'succeeded')
+      assert.equal(imageTest.reserved_milli, 197)
       await button('返回渠道').click()
       await directory.getByText('图片实测 通过', { exact: true }).waitFor()
     }

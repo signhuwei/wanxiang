@@ -14,14 +14,11 @@ const testPath = '/v1/platform/probe-jobs/:job_id/model-tests';
 const timeoutMs = 15_000;
 const interruptedMs = timeoutMs + 5000;
 const maxInput = 256;
-const maxImageInput = 2048;
 const maxOutput = 16;
 const maxImageOutput = 256;
-const testLimits = {
-  text: { input: maxInput, output: maxOutput },
-  image: { input: maxImageInput, output: maxImageOutput },
-};
+const maxImageUsage = 65_536;
 const maxReserve = 1_000;
+const maxImageReserve = 10_000;
 const prompt = 'Reply OK.';
 const imagePrompt = 'Read the six characters in the image. Reply with only those characters.';
 const imageAnswer = 'X7D4Q9';
@@ -120,11 +117,15 @@ function existingTariff(db: Reader, target: Target, at: number): Tariff | null {
   return active ? { ...active, source: 'legacy_rate', source_reference: active.model_id } : null;
 }
 
-function reserveFor(tariff: Tariff, { input: inputLimit, output: outputLimit }: (typeof testLimits)[InputKind]) {
-  const input = Math.max(tariff.input_milli_per_mtok, tariff.cache_read_milli_per_mtok, tariff.cache_write_milli_per_mtok);
-  const amount = Math.max(1, salesCostMilli({ input_tokens: inputLimit, output_tokens: outputLimit, cache_read_tokens: 0,
-    cache_write_tokens: 0 }, { ...tariff, input_milli_per_mtok: input }));
-  if (amount > maxReserve) throw conflict('model_test_cost_limit_exceeded');
+function reserveFor(tariff: Tariff, inputKind: InputKind) {
+  const inputRate = Math.max(tariff.input_milli_per_mtok, tariff.cache_read_milli_per_mtok, tariff.cache_write_milli_per_mtok);
+  const image = inputKind === 'image';
+  // A shared metering budget has to cover any mix of input, output and cache usage.
+  const amount = Math.max(1, salesCostMilli({
+    input_tokens: image ? maxImageUsage : maxInput, output_tokens: image ? 0 : maxOutput,
+    cache_read_tokens: 0, cache_write_tokens: 0,
+  }, { ...tariff, input_milli_per_mtok: image ? Math.max(inputRate, tariff.output_milli_per_mtok) : inputRate }));
+  if (amount > (image ? maxImageReserve : maxReserve)) throw conflict('model_test_cost_limit_exceeded');
   return amount;
 }
 
@@ -134,7 +135,7 @@ function requestFor(target: Target, secret: string, mode: TestMode, inputKind: I
   const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json' });
   headers.set(target.auth === 'bearer' ? 'Authorization' : 'x-api-key', target.auth === 'bearer' ? 'Bearer ' + secret : secret);
   const testImage = inputKind === 'image';
-  const outputLimit = testLimits[inputKind].output;
+  const outputLimit = testImage ? maxImageOutput : maxOutput;
   const chatContent = testImage ? [{ type: 'text', text: imagePrompt }, { type: 'image_url', image_url: { url: imageUrl } }] : prompt;
   const common = { model: target.raw_model, stream: false };
   if (target.protocol === 'anthropic') {
@@ -219,8 +220,8 @@ async function execute(target: Target, tariff: Tariff, mode: TestMode, inputKind
     const usage = measured(data, target.protocol);
     if (!usage) return pending('usage_unavailable');
     const input = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
-    const limits = testLimits[inputKind];
-    if (!Number.isSafeInteger(input) || input > limits.input || usage.output_tokens > limits.output) return pending('usage_outside_limit', usage);
+    const exceedsLimit = inputKind === 'image' ? input + usage.output_tokens > maxImageUsage : input > maxInput || usage.output_tokens > maxOutput;
+    if (!Number.isSafeInteger(input) || exceedsLimit) return pending('usage_outside_limit', usage);
     const cost = salesCostMilli(usage, tariff);
     if (cost > reserved) return pending('cost_outside_reservation', usage);
     if (typeof data.model === 'string' && data.model !== target.raw_model) {
@@ -335,7 +336,8 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
       }
     }
     return c.json({ ...page.page(records, count, actions), requires_tariff, blocked_reason, output_token_limit: maxOutput, test_modes,
-      input_kinds: test_modes.length ? ['text', 'image'] : [], image_output_token_limit: maxImageOutput });
+      input_kinds: test_modes.length ? ['text', 'image'] : [], image_output_token_limit: maxImageOutput,
+      image_usage_token_limit: maxImageUsage });
   });
 
   app.post(testPath, async c => {
@@ -368,7 +370,7 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
       if (mode === noThinking && target.protocol !== 'openai_chat') throw conflict('model_test_mode_unsupported');
       const tariff = custom ?? existingTariff(db, target, at);
       if (!tariff) throw conflict('model_test_price_required');
-      const amount = reserveFor(tariff, testLimits[inputKind]);
+      const amount = reserveFor(tariff, inputKind);
       const quota = db.get<Quota>(`SELECT ${quotaColumns} ${quotaJoin} WHERE a.user_id=?`, [period, actor])!;
       if (quota.revision === 0) throw conflict('model_test_quota_required');
       if (quota.limit_milli - quota.reserved_milli - quota.spent_milli < amount) throw conflict('model_test_quota_exhausted');

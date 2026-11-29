@@ -291,8 +291,9 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
       try { return await api.post(path, payload, { ...options, signal }) }
       catch (error) { throw Error(modelTestReasons[error.detail?.reason] ?? error.message) }
     }, done() { void load() } })
-    const imageLimit = data.image_output_token_limit ? '，图片最多生成 ' + data.image_output_token_limit + ' 个 Token' : ''
-    pane.body.prepend(el('p', 'muted', '文本实测最多生成 ' + data.output_token_limit + ' 个 Token' + imageLimit +
+    const imageLimit = data.image_output_token_limit ? '，图片请求的生成上限为 ' + data.image_output_token_limit + ' 个 Token' : ''
+    const imageUsage = data.image_usage_token_limit ? '，图片实测的输入、缓存和输出合计最多计量 ' + data.image_usage_token_limit + ' 个 Token' : ''
+    pane.body.prepend(el('p', 'muted', '文本实测最多生成 ' + data.output_token_limit + ' 个 Token' + imageLimit + imageUsage +
       '。实际用量计入当前管理员橡皮配额。'))
     if (data.blocked_reason) pane.body.append(el('p', 'notice', modelTestReasons[data.blocked_reason] ?? jobReasons[data.blocked_reason] ?? data.blocked_reason))
     if (writable && !data.requires_tariff && hasAction(data, 'run_model_test')) pane.body.append(el('p', 'muted', '本次使用此渠道原始型号已登记的生效费率。'))

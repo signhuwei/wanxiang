@@ -548,7 +548,7 @@ const routingPaths = {
   [channelJobPath + '/model-tests']: {
     get: routingList(modelTest, [channelJobId, ...routingPagination, { name: 'catalog_item_id', in: 'query', schema: routingId }], actions,
       { requires_tariff: boolean, blocked_reason: nullableText, output_token_limit: revision, test_modes: listItems(testMode),
-        input_kinds: listItems(testInputKind), image_output_token_limit: revision }),
+        input_kinds: listItems(testInputKind), image_output_token_limit: revision, image_usage_token_limit: revision }),
     post: { security: bearer, parameters: [channelJobId, ...contractIdempotency],
       requestBody: requestBody(object({ catalog_item_id: routingId, test_tariff: object(testTariff), test_mode: testMode, input_kind: testInputKind }, ['catalog_item_id'])),
       responses: { 202: response('已记录平台管理员的限额推理实测', modelTest), ...status } }

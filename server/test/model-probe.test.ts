@@ -25,7 +25,8 @@ test('channel inference tests reserve, charge and replay under one administrator
   let arrived = () => {};
   let release = () => {};
   let status = 200;
-  let mode: 'text' | 'no_text' | 'no_usage' | 'too_many_tokens' | 'model_mismatch' | 'wrong_image_answer' = 'text';
+  let mode: 'text' | 'no_text' | 'no_usage' | 'too_many_tokens' | 'model_mismatch' | 'wrong_image_answer'
+    | 'image_usage_at_limit' | 'image_usage_over_limit' = 'text';
   let now = Date.parse('2026-11-24T14:00:00Z');
 
   const relay = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
@@ -64,7 +65,10 @@ test('channel inference tests reserve, charge and replay under one administrator
     if (blocked) await blocked;
     if (status !== 200) return Response.json({ error: secret }, { status });
     const output = mode === 'no_text' && !noThinking ? '' : image && mode !== 'wrong_image_answer' ? 'X7D4Q9' : 'OK';
-    const tokens = mode === 'too_many_tokens' ? 400 : 10;
+    const tokens = mode === 'too_many_tokens' ? 400
+      : mode === 'image_usage_at_limit' ? 65_169
+        : mode === 'image_usage_over_limit' ? 65_170 : 10;
+    const outputTokens = mode === 'image_usage_at_limit' || mode === 'image_usage_over_limit' ? 367 : 3;
     let body;
     if (path === '/v1/messages') body = {
       content: [{ type: 'text', text: output }],
@@ -76,7 +80,7 @@ test('channel inference tests reserve, charge and replay under one administrator
     };
     else body = {
       choices: [{ message: { content: output } }],
-      usage: { prompt_tokens: tokens, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 2 } },
+      usage: { prompt_tokens: tokens, completion_tokens: outputTokens, prompt_tokens_details: { cached_tokens: 2 } },
     };
     return Response.json(mode === 'no_usage' ? { ...body, usage: null }
       : mode === 'model_mismatch' ? { ...body, model: 'other/model-001' } : body);
@@ -221,12 +225,15 @@ test('channel inference tests reserve, charge and replay under one administrator
     expect(noThinkingCalls).toBe(1);
 
     mode = 'text';
+    await api('/model-test-quotas/' + secondId, { ...budget, expected_revision: 1, limit_milli: 20_000 });
     const imageTariff = { input_milli_per_mtok: 120_000, output_milli_per_mtok: 120_000, source_reference: 'fixture image tariff' };
     for (const protocol of ['openai_chat', 'openai_responses', 'anthropic']) {
       const source = await api('/providers', { name: 'Image ' + protocol, protocol, base_url: upstream + '/v1', secret }, 201);
       const target = await discover(source);
       const imagePayload = { catalog_item_id: target.item, input_kind: 'image', test_tariff: imageTariff };
-      expect(await api(target.path + '?catalog_item_id=' + target.item, undefined, 200, second)).toMatchObject({ input_kinds: ['text', 'image'] });
+      expect(await api(target.path + '?catalog_item_id=' + target.item, undefined, 200, second)).toMatchObject({
+        input_kinds: ['text', 'image'], image_output_token_limit: 256, image_usage_token_limit: 65_536,
+      });
       const key = 'image-' + protocol;
       const verified = await api(target.path, imagePayload, 202, second, key);
       expect(verified).toMatchObject({ status: 'succeeded', input_kind: 'image' });
@@ -236,7 +243,17 @@ test('channel inference tests reserve, charge and replay under one administrator
       expect(await api(target.path, imagePayload, 202, second)).toMatchObject({ status: 'failed', input_kind: 'image', reason_code: 'image_answer_unverified' });
       mode = 'text';
     }
-    expect(calls).toBe(15);
+    const imagePayload = { catalog_item_id: renewed.item, input_kind: 'image', test_tariff: imageTariff };
+    mode = 'image_usage_at_limit';
+    expect(await api(renewed.path, imagePayload, 202, second)).toMatchObject({
+      status: 'succeeded', reserved_milli: 7865, charged_milli: 7865,
+      usage: { input_tokens: 65_167, cache_read_tokens: 2, output_tokens: 367 },
+    });
+    mode = 'image_usage_over_limit';
+    expect(await api(renewed.path, imagePayload, 202, second)).toMatchObject({
+      status: 'pending_reconciliation', reason_code: 'usage_outside_limit', reserved_milli: 7865, charged_milli: null,
+    });
+    expect(calls).toBe(17);
   } finally {
     release();
     await app?.close();
