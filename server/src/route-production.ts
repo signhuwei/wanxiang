@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { hasArtifact } from './agent-catalog';
+import { availableAgentArtifact } from './agent-catalog';
 import { readHead, readSignature } from './policy-data';
 import { decryptProviderSecret } from './provider-secret';
 import type { RoutingProjectionInputs } from './route-projection';
@@ -52,7 +52,7 @@ export function productionRouting(store: Store, dataDir: string, key: Uint8Array
       if (!Array.isArray(releaseIds) || !Array.isArray(models) || !Array.isArray(agents) || !agents.includes('codex')) return [];
       const releases = store.system.all<{ id: string; agent: string; os: string; arch: string; sha256: string; size: number }>(`SELECT id,agent,os,arch,sha256,size FROM agent_releases
         WHERE status='active' AND agent='codex' AND id IN (SELECT value FROM json_each(?)) ORDER BY id`, [JSON.stringify(releaseIds)]);
-      const ready = releases.filter(release => hasArtifact(dataDir, release));
+      const ready = releases.filter(release => availableAgentArtifact(store, dataDir, release));
       return readSignedPools(db, signature.revision).flatMap(pool => {
         if (pool.mode !== 'pinned' || !models.includes(pool.model_id)) return [];
         return ready.map(release => ({ binding_id: `bnd_${digest([pool.model_id, release.id])}`, binding_revision: signature.revision,

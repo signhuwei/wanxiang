@@ -34,7 +34,7 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   const releaseById = (id: string) => store.system.get<AgentRelease>('SELECT * FROM agent_releases WHERE id = ?', [id]);
   const pinSummary = (pin: AgentPin) => {
     const row = releaseById(pin.id);
-    const available = !!(row && row.status === 'active' && matchesPin(row, pin) && hasReleaseArtifacts(opts.dataDir, row));
+    const available = !!(row && row.status === 'active' && matchesPin(row, pin) && hasReleaseArtifacts(store, opts.dataDir, row));
     return { ...pin, available };
   };
   const contractView = ({ allowed_agents_json, allowed_models_json, agent_release_pins_json, visibility_json, quota_distribution, ...row }: Contract, role: string) => ({
@@ -287,7 +287,7 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
     const rows = store.system.all<AgentPin>(`SELECT id, agent, version, os, arch, sha256, size FROM agent_releases
       WHERE status = 'active' AND instr(lower(agent || ' ' || version || ' ' || os || ' ' || arch), lower(?)) > 0
       ORDER BY agent, os, arch, version, id`, [p.query]).filter(row => (!allowedAgents || allowedAgents.includes(row.agent))
-        && (!requiresDesktopQualification(row.agent) || qualifiedDesktopRelease(row)) && hasReleaseArtifacts(opts.dataDir, row));
+        && (!requiresDesktopQualification(row.agent) || qualifiedDesktopRelease(row)) && hasReleaseArtifacts(store, opts.dataDir, row));
     return c.json(p.page(rows.slice(p.offset, p.offset + p.limit), rows.length));
   });
 

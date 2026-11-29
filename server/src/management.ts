@@ -1,10 +1,10 @@
-import type { Context } from 'hono';
+import type { Context, Hono } from 'hono';
 import { ApiError, field, invalid } from './api';
 import { authenticate } from './auth';
 import type { Store } from './store';
 
 export type ManagementOptions = { codeSecret: string; now: () => number; masterKey?: Uint8Array; dataDir: string;
-  onConfigChange?: (tenantId?: string) => void; onBalanceChange?: (tenantId: string) => void };
+  onConfigChange?: (tenantId?: string) => void; onBalanceChange?: (tenantId: string) => void; artifactAuthorizer?: Hono };
 
 export function tenantActor(store: Store, c: Context, at: number) {
   const session = authenticate(store, c, at);

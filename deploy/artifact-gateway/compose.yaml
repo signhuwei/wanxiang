@@ -1,0 +1,58 @@
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.6
+    restart: unless-stopped
+    user: "0:0"
+    ports:
+      - "127.0.0.1:19000:9000"
+    environment:
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${ONEX_ARTIFACT_RUSTFS_ADMIN_ACCESS_KEY:?set the RustFS admin access key}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        RUSTFS_SECRET_KEY=$$(cat /run/secrets/rustfs_admin)
+        test -n "$$RUSTFS_SECRET_KEY"
+        export RUSTFS_SECRET_KEY
+        exec rustfs /data
+    volumes:
+      - artifact-data:/data
+    secrets:
+      - rustfs_admin
+
+  gateway:
+    image: oven/bun:1.4.5-slim
+    restart: unless-stopped
+    network_mode: host
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["bun", "--no-env-file", "/app/gateway.ts"]
+    environment:
+      ONEX_ARTIFACT_MAC_ORIGIN: ${ONEX_ARTIFACT_MAC_ORIGIN:?set the private Mac origin}
+      ONEX_ARTIFACT_GATEWAY_SECRET_FILE: /run/secrets/artifact_gateway
+      ONEX_ARTIFACT_S3_ENDPOINT: http://127.0.0.1:19000
+      ONEX_ARTIFACT_PUBLIC_S3_ENDPOINT: ${ONEX_ARTIFACT_PUBLIC_S3_ENDPOINT:-}
+      ONEX_ARTIFACT_S3_BUCKET: ${ONEX_ARTIFACT_S3_BUCKET:-onex-artifacts}
+      ONEX_ARTIFACT_S3_REGION: ${ONEX_ARTIFACT_S3_REGION:-us-east-1}
+      ONEX_ARTIFACT_S3_ACCESS_KEY: ${ONEX_ARTIFACT_S3_ACCESS_KEY:?set the gateway read-only access key}
+      ONEX_ARTIFACT_S3_SECRET_FILE: /run/secrets/rustfs_reader
+    volumes:
+      - ./gateway.ts:/app/gateway.ts:ro
+    secrets:
+      - artifact_gateway
+      - rustfs_reader
+
+volumes:
+  artifact-data:
+
+secrets:
+  artifact_gateway:
+    file: ${ONEX_ARTIFACT_GATEWAY_SECRET_FILE:?set the shared gateway secret file}
+  rustfs_admin:
+    file: ${ONEX_ARTIFACT_RUSTFS_ADMIN_SECRET_FILE:?set the RustFS admin secret file}
+  rustfs_reader:
+    file: ${ONEX_ARTIFACT_S3_SECRET_FILE:?set the gateway read-only secret file}

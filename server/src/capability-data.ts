@@ -49,7 +49,7 @@ export function validatePins(store: Store, dataDir: string, ids: string[], allow
     if (saved && allowed.includes(saved.agent)) return saved;
     const release = store.system.get<AgentRelease>('SELECT * FROM agent_releases WHERE id = ?', [id]);
     if (!release || !allowed.includes(release.agent) || (requiresDesktopQualification(release.agent) && !qualifiedDesktopRelease(release))
-      || release.status !== 'active' || !hasReleaseArtifacts(dataDir, release)) {
+      || release.status !== 'active' || !hasReleaseArtifacts(store, dataDir, release)) {
       throw new ApiError('invalid', { fields: ['agent_release_ids'], reason: 'artifact_unavailable', release_id: id });
     }
     return Object.fromEntries(releaseIdentity.map(key => [key, release[key]])) as AgentPin;

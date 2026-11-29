@@ -74,3 +74,11 @@ WorkBuddy、DeepSeek Harness Desktop、Claude Desktop 和 Codex Desktop 的原�
 
 
 Claude Desktop 6.28899.6 发行还依赖固定的 Code 引擎 2.1.330。发行详情的 `runtime` 提供引擎原包的 `size`、`sha256` 和 `artifact_cached`。WebUI 根据 `upload_runtime` 展示上传表单。Server 校验原始 `.tar.zst` 字节数、SHA-256、权限及发行修订后提交缓存，写入平台审计。DMG 与引擎均就绪后可启用。设备端的每次下载均按当前成员有效合约、操作系统和架构重新核对发行权限，签发变更后立即生效。
+
+## 云端制品交付
+
+平台「运维管理 → 制品下载」按类型保存 `local` 或 `cloud`，并可按类型与 SHA-256 覆盖或恢复继承。公开的 OneX 手动安装包另可选择 `redirect`。交付模式初始为 `local`。已选云端交付且云端对象已校验入库时，云端网关可从 `sha256/<sha256>` 读取。未入库的制品可继续从已校验的本机副本下载。
+
+平台管理员使用 `GET /v1/platform/artifact-delivery` 查默认设置，使用 `PUT /v1/platform/artifact-delivery/{kind}` 保存。`GET/PUT /v1/platform/artifact-delivery/{kind}/{sha256}` 读取或保存单个制品设置。`kind` 为 `agent`、`agent_runtime`、`tool`、`desktop` 或 `desktop_update`。写入携带 `{mode,revision}`，单个制品用 `mode: null` 恢复继承。
+
+云端网关逐次请求 OneX 鉴权，保留受管客户端的原地址、响应状态和续传语义。公开手动安装包启用签名重定向时，网关可在 GET 请求返回 `307`。断点请求仍可由网关同源读取。部署与回退见[云端制品网关操作说明](../deploy/artifact-gateway/README.md)。

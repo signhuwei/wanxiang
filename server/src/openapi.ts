@@ -1,4 +1,5 @@
 import pkg from '../package.json';
+import { artifactDeliveryKinds, artifactDeliveryModes } from './artifact-delivery';
 import { personalLoginTokenPattern } from './credentials';
 import { INPUT_MULTIPLIER_BASIS } from './input-multiplier';
 import { observedAgents } from './observe';
@@ -61,6 +62,14 @@ const providers = { id: text, name: text, protocol: { type: 'string', enum: ['an
 const releases = { id: text, agent: text, version: text, os: text, arch: text, url: text, sha256: text, size: sequence, status: text };
 const commitId = { ...text, pattern: commitPattern.source };
 const releaseDigest = { ...text, pattern: digestPattern.source };
+const artifactDeliveryKind = { ...text, enum: artifactDeliveryKinds };
+const artifactDeliveryMode = { ...text, enum: artifactDeliveryModes,
+  description: '仅手动下载安装包的 desktop 类型支持 redirect。' };
+const artifactDeliveryDefault = object({ kind: artifactDeliveryKind, mode: artifactDeliveryMode, revision });
+const artifactDeliveryKindPath = { name: 'kind', in: 'path', required: true, schema: artifactDeliveryKind };
+const artifactDeliveryDigestPath = { name: 'sha256', in: 'path', required: true, schema: releaseDigest };
+const artifactDeliveryOverrideMode = { anyOf: [artifactDeliveryMode, { type: 'null' }], description: 'null 表示继承类型默认方式。' };
+const artifactDeliveryOverride = object({ kind: artifactDeliveryKind, sha256: releaseDigest, mode: artifactDeliveryOverrideMode, revision: sequence });
 const releaseSize = { type: 'integer', minimum: 1, maximum: MAX_RELEASE_BYTES };
 const commitPath = { name: 'commit', in: 'path', required: true, schema: commitId };
 const releaseManifestFields = { commit: commitId, sha256: releaseDigest, size: releaseSize,
@@ -931,6 +940,17 @@ export const openapi = {
       }, actions: { ...actions, enum: [['read', 'update'], ['read', 'update', 'preview_input_multiplier']],
         description: '仅启用的模型可预览倍率。' },
     }),
+    '/v1/platform/artifact-delivery': { get: { ...detailOf(object({
+      defaults: { type: 'array', items: artifactDeliveryDefault }, actions,
+    }), false), summary: '查看各类制品的默认交付方式' } },
+    '/v1/platform/artifact-delivery/{kind}': { put: { ...write(object({ mode: artifactDeliveryMode, revision }), artifactDeliveryDefault, 'update'),
+      parameters: [artifactDeliveryKindPath, ...headers], summary: '更新制品类型的默认交付方式' } },
+    '/v1/platform/artifact-delivery/{kind}/{sha256}': {
+      get: { ...detailOf(artifactDeliveryOverride, false), parameters: [artifactDeliveryKindPath, artifactDeliveryDigestPath],
+        summary: '查看指定制品摘要的交付方式覆盖' },
+      put: { ...write(object({ mode: artifactDeliveryOverrideMode, revision: sequence }), artifactDeliveryOverride, 'update'),
+        parameters: [artifactDeliveryKindPath, artifactDeliveryDigestPath, ...headers], summary: '更新指定制品摘要的交付方式覆盖' },
+    },
     ...platformPaths('/v1/platform/agent-releases', releases, ['agent', 'version', 'os', 'arch', 'url', 'sha256', 'size'], {},
       releaseSupply),
     '/v1/platform/agent-releases/{id}': {

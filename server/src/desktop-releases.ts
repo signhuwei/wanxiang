@@ -1,7 +1,5 @@
 // contracts/desktop-releases.md：Desktop 安装包的平台管理端发布流程，和员工无登录下载入口。
-// 安装包原始字节不进对象存储（那是诊断日志专用，见 object-storage.ts），而是落在 dataDir 下的私有
-// 持久目录；上传完成并校验通过前，草稿的 size/sha256/artifact_path 都不改，失败或中断也不能让旧草稿
-// 的已验证状态松动（见下面 putArtifact 的临时文件 + 原子改名）。
+// 上传先落在 dataDir 下的私有目录。校验通过并原子提交前，草稿的 size/sha256/artifact_path 保持原值。
 import { mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -9,6 +7,7 @@ import type { Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
+import { artifactDownloadRoute } from './artifact-delivery';
 import { iso } from './credentials';
 import { desktopUpdateKind } from './desktop-update-signature';
 import { receiveArtifact } from './artifact-upload';
@@ -314,34 +313,21 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
     if (!row) throw new ApiError('not_found');
     return c.json(updateView(row));
   });
-  app.get('/v1/desktop-releases/:id/update-download', async (c) => {
+  artifactDownloadRoute(app, store, opts, '/v1/desktop-releases/:id/update-download', c => {
     const id = field(c.req.param('id'), 'id');
     const row = store.system.get<PublishedUpdate>(`${publishedUpdates} AND r.id = ?`, [id]);
     if (!row) throw new ApiError('not_found');
-    const file = Bun.file(row.artifact_path);
-    const stat = await file.stat().catch(() => null);
-    if (!stat || stat.size !== row.size) throw new ApiError('not_found');
-    return new Response(file, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(row.size),
-      'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+    return { kind: 'desktop_update', path: row.artifact_path, sha256: row.sha256, size: row.size,
+      content_type: 'application/octet-stream' };
   });
-  app.get('/v1/desktop-releases/:id/download', async (c) => {
+  artifactDownloadRoute(app, store, opts, '/v1/desktop-releases/:id/download', c => {
     const id = field(c.req.param('id'), 'id');
-    const row = store.system.get<ReleaseRow & { artifact_path: string | null }>(
+    const row = store.system.get<ReleaseRow>(
       "SELECT * FROM desktop_releases WHERE id = ? AND status = 'published'", [id]);
-    if (!row || !row.artifact_path || row.size === null) throw new ApiError('not_found');
-    const file = Bun.file(row.artifact_path);
-    // Refuse rather than serve a wrong byte count if the file on disk ever drifted from the record
-    // (e.g. hand-edited data dir) — a caller must never receive a shorter or longer download than the
-    // size and sha256 it was told to expect.
-    const stat = await file.stat().catch(() => null);
-    if (!stat || stat.size !== row.size) throw new ApiError('not_found');
+    if (!row || row.sha256 === null || row.size === null) throw new ApiError('not_found');
     const filename = row.os === 'darwin' ? `OneX-${row.version}-${row.arch}.pkg` : `OneX-${row.version}-${row.arch}.exe`;
-    // A raw Response bypasses c.header()'s buffering, so every header this download needs (including
-    // the no-store/nosniff pair the public list route sets via c.header()) is set here directly.
-    return new Response(file, { status: 200, headers: {
-      'content-type': row.os === 'darwin' ? 'application/x-xar' : 'application/x-msdownload',
-      'content-length': String(row.size), 'content-disposition': `attachment; filename="${filename}"`,
-      'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+    return { kind: 'desktop', path: row.artifact_path, sha256: row.sha256, size: row.size, filename,
+      content_type: row.os === 'darwin' ? 'application/x-xar' : 'application/x-msdownload' };
   });
 
   // GET /download：员工落地页，静态文件由 server/web 的开发线提供；这里只负责同源路由，和

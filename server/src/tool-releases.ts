@@ -1,9 +1,10 @@
-import { lstatSync, mkdirSync, renameSync } from 'node:fs';
+import { mkdirSync, renameSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
+import { artifactDownloadRoute, hasDeliveryArtifact } from './artifact-delivery';
 import { receiveArtifact } from './artifact-upload';
 import { bearer, hash, iso } from './credentials';
 import { enumField, expectRevision, pagination, platformActor, type ManagementOptions } from './management';
@@ -107,10 +108,9 @@ function artifactPath(dataDir: string, sha256: string) {
   return join(dataDir, 'tool-artifacts', sha256);
 }
 
-export function hasToolArtifact(dataDir: string, row: Pick<ToolRelease, 'sha256' | 'size'>): row is { sha256: string; size: number } {
+function hasToolArtifact(store: Store, dataDir: string, row: Pick<ToolRelease, 'sha256' | 'size'>): row is { sha256: string; size: number } {
   if (!row.sha256 || !/^[0-9a-f]{64}$/.test(row.sha256) || !row.size || row.size > maxWireBytes) return false;
-  const stat = lstatSync(artifactPath(dataDir, row.sha256), { throwIfNoEntry: false });
-  return !!stat?.isFile() && stat.size === row.size;
+  return hasDeliveryArtifact(store, { kind: 'tool', sha256: row.sha256, size: row.size, path: artifactPath(dataDir, row.sha256) });
 }
 
 function releaseMetadata(row: ToolRelease) {
@@ -119,8 +119,8 @@ function releaseMetadata(row: ToolRelease) {
     ...(row.delivery && { delivery: row.delivery }) };
 }
 
-export function toolReleaseView(row: ToolRelease, dataDir: string, endpoint?: string) {
-  const artifact_cached = hasToolArtifact(dataDir, row);
+function toolReleaseView(store: Store, row: ToolRelease, dataDir: string, endpoint?: string) {
+  const artifact_cached = hasToolArtifact(store, dataDir, row);
   const actions = ['read'];
   if (row.status === 'draft') {
     if (row.kind !== 'http_search' && row.sha256 === null) actions.push('upload');
@@ -155,7 +155,7 @@ export function allowedToolReleases(store: Store, dataDir: string, policy: ToolP
     else if (!isToolReleaseId(row.id)) onUnavailable?.(row.id, 'tool_release_unavailable');
     else if (!targets.length || (os !== undefined && row.kind !== 'skill' && (row.os !== platform || row.arch !== arch))) {
       onUnavailable?.(row.id, 'tool_platform_mismatch');
-    } else if (!hasToolArtifact(dataDir, row)) onUnavailable?.(row.id, 'tool_artifact_missing');
+    } else if (!hasToolArtifact(store, dataDir, row)) onUnavailable?.(row.id, 'tool_artifact_missing');
     else releases.push({ ...releaseMetadata(row), kind: row.kind, agents: targets, sha256: row.sha256, size: row.size });
   }
   return releases;
@@ -302,7 +302,7 @@ function requireUploadable(row: ToolRelease, revision: string | undefined) {
 export function toolReleaseRoutes(app: Hono, store: Store, opts: ManagementOptions, runSearch?: RunSearch) {
   const endpoint = (row: ToolRelease) => row.kind === 'http_search'
     ? store.system.get<{ endpoint: string }>('SELECT endpoint FROM tool_search_targets WHERE release_id=?', [row.id])?.endpoint : undefined;
-  const view = (row: ToolRelease) => toolReleaseView(row, opts.dataDir, endpoint(row));
+  const view = (row: ToolRelease) => toolReleaseView(store, row, opts.dataDir, endpoint(row));
   const directory = join(opts.dataDir, 'tool-artifacts');
   app.get('/v1/platform/tool-targets', c => {
     platformActor(store, c, opts.now());
@@ -340,7 +340,7 @@ export function toolReleaseRoutes(app: Hono, store: Store, opts: ManagementOptio
           [row.id, target.endpoint, encryptProviderSecret(opts.masterKey, row.id, target.secret)]);
       }
       audit(sql, actor, 'create', row, at);
-      return op.complete(sql, { status: 201, payload: toolReleaseView(row, opts.dataDir, target?.endpoint) });
+      return op.complete(sql, { status: 201, payload: toolReleaseView(store, row, opts.dataDir, target?.endpoint) });
     });
   });
 
@@ -392,7 +392,7 @@ export function toolReleaseRoutes(app: Hono, store: Store, opts: ManagementOptio
         if (cached) return { response: cached, changed: false };
         const row = requireRelease(sql, id);
         expectRevision(body.revision, row.revision);
-        const configured = row.kind === 'http_search' ? !!endpoint(row) : hasToolArtifact(opts.dataDir, row);
+        const configured = row.kind === 'http_search' ? !!endpoint(row) : hasToolArtifact(store, opts.dataDir, row);
         if (row.status === 'disabled' || (action === 'publish' && (row.status !== 'draft' || !configured))) {
           throw new ApiError('conflict', { revision: row.revision });
         }
@@ -408,7 +408,7 @@ export function toolReleaseRoutes(app: Hono, store: Store, opts: ManagementOptio
   app.post(`${base}/:id/publish`, changeStatus('publish', 'published'));
   app.post(`${base}/:id/disable`, changeStatus('disable', 'disabled'));
 
-  app.get('/v1/edge/tool-artifacts/:id', async (c) => {
+  artifactDownloadRoute(app, store, opts, '/v1/edge/tool-artifacts/:id', async c => {
     const token = bearer(c.req.header('Authorization'));
     if (!token) throw new ApiError('unauthenticated');
     const tokenHash = hash(token);
@@ -421,10 +421,8 @@ export function toolReleaseRoutes(app: Hono, store: Store, opts: ManagementOptio
     const policy = readPolicyHot(db, device.user_id);
     const row = allowedToolReleases(store, opts.dataDir, policy, device.os, device.arch).find(tool => tool.id === c.req.param('id'));
     if (!row) throw new ApiError('not_found');
-    return new Response(Bun.file(artifactPath(opts.dataDir, row.sha256)), { headers: {
-      'cache-control': 'no-store', 'content-type': 'application/json', 'content-length': String(row.size),
-      'content-disposition': 'attachment; filename="onex-tool.json"', 'x-content-type-options': 'nosniff',
-    } });
+    return { kind: 'tool', sha256: row.sha256, size: row.size, path: artifactPath(opts.dataDir, row.sha256),
+      filename: 'onex-tool.json', content_type: 'application/json' };
   });
   toolSearchRoutes(app, store, opts, runSearch);
 }

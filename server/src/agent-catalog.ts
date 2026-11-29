@@ -1,6 +1,7 @@
 import desktopBuilds from './desktop-qualifications.json';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import { hasDeliveryArtifact } from './artifact-delivery';
 import type { Store } from './store';
 
 const CLI_ARTIFACT_MAX_BYTES = 512 * 1024 * 1024;
@@ -64,9 +65,15 @@ export function hasArtifact(dataDir: string, release: Pick<AgentPin, 'agent' | '
   return !!(meta?.isFile() && meta.size === release.size);
 }
 
-export function hasReleaseArtifacts(dataDir: string, release: ReleaseIdentity) {
+export function availableAgentArtifact(store: Store, dataDir: string, release: Pick<AgentPin, 'agent' | 'sha256' | 'size'>, kind: 'agent' | 'agent_runtime' = 'agent') {
+  return agentDigest.test(release.sha256) && release.size > 0 && release.size <= agentArtifactMaxBytes(release.agent)
+    && hasDeliveryArtifact(store, { ...release, kind, path: artifactPath(dataDir, release.sha256) });
+}
+
+export function hasReleaseArtifacts(store: Store, dataDir: string, release: ReleaseIdentity) {
   const runtime = runtimeArtifact(release);
-  return hasArtifact(dataDir, release) && (!runtime || hasArtifact(dataDir, { ...runtime, agent: release.agent }));
+  return availableAgentArtifact(store, dataDir, release)
+    && (!runtime || availableAgentArtifact(store, dataDir, { ...runtime, agent: release.agent }, 'agent_runtime'));
 }
 
 export function agentTarget(release: Pick<AgentPin, 'agent' | 'os' | 'arch'>) {
@@ -105,7 +112,7 @@ export function allowedAgentReleases(store: Store, dataDir: string, policy: Agen
     if (exact && !exact.has(row.id)) return false;
     const pin = pins.get(agentTarget(row));
     if (pin && !matchesPin(row, pin)) return false;
-    return (requireCache || pin || exact) ? hasReleaseArtifacts(dataDir, row) : true;
+    return (requireCache || pin || exact) ? hasReleaseArtifacts(store, dataDir, row) : true;
   });
 }
 

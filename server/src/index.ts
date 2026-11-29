@@ -1,4 +1,5 @@
 import { randomToken } from './credentials';
+import { artifactGatewaySecret } from './artifact-delivery';
 import { RustfsObjectStorage } from './object-storage';
 import { MemoryPresence, ValkeyPresence } from './presence';
 import { createServer } from './server';
@@ -8,6 +9,7 @@ import { DOCKER_RELEASE_FORMAT } from './release-package';
 
 const env = process.env;
 const dev = env.NODE_ENV !== 'production';
+const dataDir = env.ONEX_DATA_DIR ?? '.local';
 const releaseFormat = env.ONEX_RELEASE_FORMAT || undefined;
 if (releaseFormat !== undefined && releaseFormat !== DOCKER_RELEASE_FORMAT) throw new Error('Invalid ONEX_RELEASE_FORMAT');
 function integer(name: string, fallback: number, min: number, max: number) {
@@ -36,10 +38,11 @@ try {
   if (presence instanceof ValkeyPresence) await presence.connect();
   else console.warn('OneX: development-only in-memory presence; set ONEX_VALKEY_URL for Valkey');
   const app = await createServer({
-    dataDir: env.ONEX_DATA_DIR ?? '.local', hostname: env.ONEX_HOST ?? '127.0.0.1',
+    dataDir, hostname: env.ONEX_HOST ?? '127.0.0.1',
     port: integer('ONEX_PORT', 3000, 0, 65_535), tenantCacheSize: integer('ONEX_TENANT_CACHE_SIZE', 16, 1, 1_000),
     heartbeatMs: 15_000, commit: env.ONEX_COMMIT ?? 'unknown', codeSecret, masterKey, presence, objectStorage,
     routePoolDevices: configuredRoutePoolDevices(env.ONEX_ROUTE_POOL_DEVICES),
+    artifactGatewaySecret: artifactGatewaySecret(dataDir, env.ONEX_ARTIFACT_GATEWAY_SECRET_FILE),
     releaseRuntime: env.ONEX_RELEASE_PUBLIC_KEY && env.ONEX_RELEASE_HEARTBEAT
       ? { publicKeyPath: env.ONEX_RELEASE_PUBLIC_KEY, heartbeatPath: env.ONEX_RELEASE_HEARTBEAT, format: releaseFormat } : undefined,
     releaseMaintenanceFile: releaseFormat === DOCKER_RELEASE_FORMAT ? env.ONEX_RELEASE_MAINTENANCE_FILE : undefined,

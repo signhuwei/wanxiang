@@ -7,6 +7,7 @@ import { ulid } from 'ulid';
 import pkg from '../package.json';
 import { ApiError } from './api';
 import { agentArtifactRoutes, AGENT_ARTIFACT_DOWNLOAD_PATH, AGENT_ARTIFACT_UPLOAD_PATH } from './agent-artifacts';
+import { artifactDeliveryRoutes } from './artifact-delivery';
 import { authRoutes } from './auth';
 import { billingRoutes } from './billing';
 import { capabilityRoutes } from './capability-contracts';
@@ -61,6 +62,7 @@ type Options = {
   objectStorage?: ObjectStorage;
   releaseRuntime?: ReleaseRuntime;
   releaseMaintenanceFile?: string;
+  artifactGatewaySecret?: string;
   /** Fixtures can supply their own grants and synthetic credential versions. */
   routingProjection?: RoutingProjectionInputs;
   routePoolDevices?: readonly RoutePoolDevice[];
@@ -73,7 +75,7 @@ export async function createServer(opts: Options) {
   if (opts.routePoolDevices?.length && (!opts.masterKey || opts.routingProjection)) {
     throw new Error('Production route execution requires the master key and its standard projection inputs');
   }
-  const store = new Store(opts.dataDir, opts.tenantCacheSize);
+  const store = new Store(opts.dataDir, opts.tenantCacheSize, !!opts.artifactGatewaySecret);
   const now = opts.now ?? Date.now;
   let closeStatistics: (() => void) | undefined;
   let closeReleases: (() => void) | undefined;
@@ -148,14 +150,16 @@ export async function createServer(opts: Options) {
     upstreamRoutes(app,store,management);
     commerceRoutes(app,store,management);
     policyDiscountRoutes(app, store, management);
-    agentArtifactRoutes(app, store, management);
-    toolReleaseRoutes(app, store, management);
+    const artifactAuthorizer = artifactDeliveryRoutes(app, store, management, opts.artifactGatewaySecret);
+    const artifactManagement = { ...management, artifactAuthorizer };
+    agentArtifactRoutes(app, store, artifactManagement);
+    toolReleaseRoutes(app, store, artifactManagement);
     billingRoutes(app, store, management);
     const observation = observationRoutes(app, store, now);
     closeStatistics = statisticsRoutes(app, store, { ...opts, now, pending });
     const diag = diagRoutes(app, store, management, opts.objectStorage);
     deviceRoutes(app, store, management, diag);
-    desktopReleaseRoutes(app, store, management);
+    desktopReleaseRoutes(app, store, artifactManagement);
     closeReleases = serverReleaseRoutes(app, store, management);
     const edge = edgeGateway(app, store, opts.presence, now, opts.heartbeatMs, config, pending, observation.publish, diag, projection);
     authRoutes(app, store, { ...management, onDeviceTokenRotated: edge.invalidateDeviceToken });

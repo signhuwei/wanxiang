@@ -1,6 +1,6 @@
 import type { SQLQueryBindings } from 'bun:sqlite';
 import type { Context, Hono } from 'hono';
-import { agentArtifactMaxBytes, DESKTOP_AGENT_PART_BYTES, artifactFormat, hasArtifact, hasReleaseArtifacts, runtimeArtifact, managedAgents, officialArtifactSource, qualifiedDesktopRelease, releaseIdentity, requiresDesktopQualification } from './agent-catalog';
+import { agentArtifactMaxBytes, DESKTOP_AGENT_PART_BYTES, artifactFormat, availableAgentArtifact, hasReleaseArtifacts, runtimeArtifact, managedAgents, officialArtifactSource, qualifiedDesktopRelease, releaseIdentity, requiresDesktopQualification } from './agent-catalog';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import type { platformCreateActions } from './actions';
@@ -133,9 +133,9 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
     project: (row) => {
       const release = { agent: String(row.agent), version: String(row.version), os: String(row.os),
         arch: String(row.arch), size: Number(row.size), sha256: String(row.sha256) };
-      const artifact_cached = hasArtifact(opts.dataDir, release);
+      const artifact_cached = availableAgentArtifact(store, opts.dataDir, release);
       const companion = runtimeArtifact(release);
-      const runtime = companion && { ...companion, artifact_cached: hasArtifact(opts.dataDir, { ...companion, agent: release.agent }) };
+      const runtime = companion && { ...companion, artifact_cached: availableAgentArtifact(store, opts.dataDir, { ...companion, agent: release.agent }, 'agent_runtime') };
       const desktop = requiresDesktopQualification(release.agent);
       const qualification_required = desktop && !qualifiedDesktopRelease(release);
       return { ...row, artifact_cached, runtime, qualification_required, part_bytes: desktop ? DESKTOP_AGENT_PART_BYTES : null,
@@ -163,7 +163,7 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
       }
       if (!row && sql.get('SELECT 1 FROM agent_releases WHERE agent = ? AND version = ? AND os = ? AND arch = ?',
         [next.agent, next.version, next.os, next.arch])) throw new ApiError('conflict', { reason: 'release_exists' });
-      if ((row?.status === 'disabled' || requiresDesktopQualification(next.agent)) && next.status === 'active' && !hasReleaseArtifacts(opts.dataDir, next)) {
+      if ((row?.status === 'disabled' || requiresDesktopQualification(next.agent)) && next.status === 'active' && !hasReleaseArtifacts(store, opts.dataDir, next)) {
         throw new ApiError('conflict', { reason: 'artifact_unavailable' });
       }
       return next;
