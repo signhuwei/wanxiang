@@ -315,7 +315,7 @@ mod tests {
             router_addr: "127.0.0.1:1",
             local_token: "token",
             model: "one-model",
-            program: Path::new("/unused/codex"),
+            program: &home.join("unused-codex"),
             cwd,
             client_env: &Default::default(),
         })

@@ -1642,8 +1642,9 @@ mod issue_tests {
                 .env("ONEX_TEST_ISSUE_PROXY_CHILD", "1")
                 .env("HTTP_PROXY", &proxy)
                 .env("http_proxy", &proxy)
-                .env_remove("NO_PROXY")
                 .env_remove("no_proxy")
+                // Avoid inheriting Windows proxy exclusions for the loopback fixture.
+                .env("NO_PROXY", "proxy-fixture.invalid")
                 .kill_on_drop(true)
                 .output();
             let output = tokio::time::timeout(std::time::Duration::from_secs(15), child).await.unwrap().unwrap();
