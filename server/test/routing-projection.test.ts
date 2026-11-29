@@ -102,7 +102,7 @@ test('pinned v6 projects only A, follow v7 projects A/B with the signed 4× rate
   expect(config.policy).toMatchObject({ abi: 2, tenant_id: f.tenantId, device_id: 'dev_lin', user_id: f.userId, platform_revision: 1, secrets: [] });
   expect(config.agents).toEqual([{ ...fixture.wire.config.agents[0], sha256: '0'.repeat(64) }]);
   const routeFields = ({ base_url: _b, valid_until: _v, availability: _a, ...rest }: any) => rest;
-  expect(config.routes.map(routeFields)).toEqual(fixture.wire.config.routes.map(routeFields));
+  expect(config.routes.map(routeFields)).toEqual(fixture.wire.config.routes.map(route => ({ ...routeFields(route), maker_id: 'deepseek' })));
   // The generation basis never strips fields from the persisted frame.
   expect(config.routes.map((route: any) => [route.valid_until, route.availability])).toEqual([
     [minutes(10), { state: 'eligible', observed_at: minutes(-60), valid_until: minutes(10) }],

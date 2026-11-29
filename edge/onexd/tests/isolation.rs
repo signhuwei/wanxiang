@@ -179,6 +179,7 @@ async fn env() -> Env {
             upstream_model: None,
             auth: UpstreamAuth::XApiKey,
             proxy: None,
+            maker_id: None,
             input_capabilities: None,
         }],
         rates: vec![Rate {

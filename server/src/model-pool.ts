@@ -77,7 +77,7 @@ export function headRevision(sql: Reader, modelId: string) {
   return sql.get<{ pool_revision: number }>('SELECT pool_revision FROM model_pool_heads WHERE model_id = ?', [modelId])?.pool_revision ?? 0;
 }
 function currentIdentity(sql: Reader, modelId: string) {
-  return sql.get<{ identity_revision: number; capability_floor_json: string }>(`SELECT i.identity_revision, i.capability_floor_json
+  return sql.get<{ identity_revision: number; capability_floor_json: string; maker_id: string }>(`SELECT i.identity_revision, i.capability_floor_json, i.maker_id
     FROM models m JOIN model_identity_revisions i ON i.model_id = m.id AND i.identity_revision = m.current_identity_revision
     WHERE m.id = ?`, [modelId]) ?? null;
 }

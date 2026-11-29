@@ -165,6 +165,7 @@ async fn router_fixture(
             upstream_model: Some("wire-model".into()),
             auth: UpstreamAuth::Bearer,
             proxy: None,
+            maker_id: None,
             input_capabilities: images.then(|| onex_core::ws::InputCapabilities {
                 modalities: vec![onex_core::ws::InputModality::Text, onex_core::ws::InputModality::Image],
                 valid_until: None,

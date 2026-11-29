@@ -199,6 +199,7 @@ fn route(model: &str) -> onex_core::ws::Route {
         upstream_model: None,
         auth: onex_core::ws::UpstreamAuth::Bearer,
         proxy: None,
+        maker_id: None,
         input_capabilities: None,
     }
 }

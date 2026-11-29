@@ -1247,13 +1247,15 @@ pub(crate) fn deepseek_model_choices(config: &crate::state::ConfigSnapshot) -> V
             [AgentProtocol::Chat, AgentProtocol::Messages].into_iter().find_map(|api| {
                 let route = api.select_agent_route(config, name, Some("deepseek-desktop"))?;
                 crate::pricing::pick_rate(&config.rates, &route.model_id, now)?;
-                Some(DeepSeekModel::new(
+                let mut model = DeepSeekModel::new(
                     name.to_owned(),
                     api,
                     crate::desktop_sessions::accepts_images(route),
                     config.model_limits.get(&route.model_id),
                     policy_max_output,
-                ))
+                );
+                model.maker_id.clone_from(&route.maker_id);
+                Some(model)
             })
         })
         .collect()

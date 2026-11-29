@@ -327,6 +327,9 @@ pub struct Route {
     /// `"none"` 直连，URL 用指定代理；不填时遵从环境变量代理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
+    /// Reviewed manufacturer of the signed model, independent of its upstream provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker_id: Option<String>,
     /// Reviewed input modes for this exact route. Missing or expired means text only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_capabilities: Option<InputCapabilities>,

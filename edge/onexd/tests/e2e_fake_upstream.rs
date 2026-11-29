@@ -44,6 +44,7 @@ async fn anthropic_client_through_chat_fake_upstream() {
             upstream_model: None,
             auth: UpstreamAuth::Bearer,
             proxy: None,
+            maker_id: None,
             input_capabilities: None,
         }],
         rates: vec![Rate {

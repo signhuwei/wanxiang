@@ -1849,6 +1849,7 @@ mod tests {
             upstream_model: None,
             auth: UpstreamAuth::XApiKey,
             proxy: None,
+            maker_id: None,
             input_capabilities: None,
         }
     }

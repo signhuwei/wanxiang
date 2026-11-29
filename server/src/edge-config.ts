@@ -22,7 +22,7 @@ type Subscription = DesktopCapabilities & { tenant: string; agentCache: boolean;
   desktopToolTargets?: DesktopToolTargets; live: () => boolean; send: (value: Record<string, unknown>) => void };
 type RouteRow = { model_id: string; route_model: string | null; upstream_model: string; provider_id: string; protocol: string;
   base_url: string; auth: string | null; proxy: string | null; name: string;
-  context_window: number; max_output_tokens: number | null;
+  context_window: number; max_output_tokens: number | null; maker_id: string | null;
   input_milli_per_mtok: number; output_milli_per_mtok: number; cache_read_milli_per_mtok: number;
   cache_write_milli_per_mtok: number; effective_from: string };
 type Participant = { user_id: string; os: string; arch: string; public_key: string | null };
@@ -70,9 +70,10 @@ export function effectiveModelConfig(store: Store, contract: { allowed_models_js
   const allowed = contract && contract.lease_budget_milli > 0 ? contract.allowed_models_json : '[]';
   const at = iso(now);
   const rows = store.system.all<RouteRow>(`SELECT m.id AS model_id, m.route_model, m.upstream_name AS upstream_model,
-    m.display_name AS name, m.context_window, m.max_output_tokens, p.id AS provider_id, p.protocol, p.base_url, p.auth, p.proxy,
+    m.display_name AS name, m.context_window, m.max_output_tokens, identity.maker_id, p.id AS provider_id, p.protocol, p.base_url, p.auth, p.proxy,
     r.input_milli_per_mtok, r.output_milli_per_mtok, r.cache_read_milli_per_mtok, r.cache_write_milli_per_mtok, r.effective_from
     FROM models m JOIN providers p ON p.id = m.provider_id
+    LEFT JOIN model_identity_revisions identity ON identity.model_id = m.id AND identity.identity_revision = m.current_identity_revision
     JOIN rates r ON r.model_id = m.id AND r.effective_from = (
       SELECT max(r2.effective_from) FROM rates r2 WHERE r2.model_id = m.id AND r2.effective_from <= ?
     ) WHERE m.status = 'active' AND p.status = 'active' AND p.protocol IN ('anthropic', 'openai_chat', 'openai_responses')
@@ -82,7 +83,8 @@ export function effectiveModelConfig(store: Store, contract: { allowed_models_js
     const auth = row.auth ?? (protocol === 'anthropic' ? 'x_api_key' : 'bearer');
     const inputCapabilities = legacyInputCapabilities(store.system, row, at);
     return { model_id, model: route_model ?? upstream_model, upstream_model, provider_id, protocol, base_url,
-      auth, ...(proxy && { proxy }), ...(inputCapabilities && { input_capabilities: inputCapabilities }) };
+      auth, ...(proxy && { proxy }), ...(row.maker_id && { maker_id: row.maker_id }),
+      ...(inputCapabilities && { input_capabilities: inputCapabilities }) };
   });
   const rates = commerceRates(store, contract, rows.map(({ model_id, input_milli_per_mtok, output_milli_per_mtok, cache_read_milli_per_mtok,
     cache_write_milli_per_mtok, effective_from }) =>
@@ -165,7 +167,7 @@ export function configPublisher(store: Store, dataDir: string, now: () => number
               routeSecrets.set(upstream.id,{provider_id:upstream.id,...encryptEdgeSecret(participant.public_key,upstream.id,upstream.secret)});
               candidates.push({priority:upstream.priority, route:{model_id:route.model_id, model:route.model, provider_id:upstream.id,
                 protocol:upstream.protocol, auth:upstream.protocol === 'anthropic'?'x_api_key':'bearer',
-                upstream_model:upstream.upstream_name,base_url:upstream.base_url}});
+                upstream_model:upstream.upstream_name,base_url:upstream.base_url, ...(route.maker_id && {maker_id:route.maker_id})}});
             } finally { upstream.secret.fill(0); }
           }
         }

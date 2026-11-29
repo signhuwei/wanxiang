@@ -60,7 +60,8 @@ function visibleMessage(event, offset) {
 export async function apply(ctx, config) {
   const bearer = readFileSync(config.credential, 'utf8').trim()
   if (!bearer || !/^http:\/\/127\.0\.0\.1:\d+$/.test(config.origin)) throw new Error('Missing OneX session adapter')
-  const models = new Map(config.models.map(model => [model.id, model]))
+  const modelKey = (provider, id) => JSON.stringify([provider, id])
+  const models = new Map(config.models.map(model => [modelKey(model.provider, model.id), model]))
   const { isAgentLoopRequest } = await ctx.loader.import('@deepseek-ai/dsh-llm')
   const workspace = directoryPath(config.workspace)
   if (!workspace) throw new Error('OneX workspace is unavailable')
@@ -103,8 +104,8 @@ export async function apply(ctx, config) {
 
   ctx.on('llm/stream', (options, next) => (async function* () {
     const id = options.sessionId
-    const selected = models.get(options.model)
-    if (!isAgentLoopRequest(options) || !id || !selected || options.provider !== selected.provider) {
+    const selected = models.get(modelKey(options.provider, options.model))
+    if (!isAgentLoopRequest(options) || !id || !selected) {
       throw new Error('OneX requires an approved model and a native workspace session')
     }
     const stat = await ctx.sessionPersistence.stat(id)

@@ -15,6 +15,7 @@ pub(crate) struct DeepSeekModel {
     pub(crate) name: String,
     pub(crate) api: AgentProtocol,
     pub(crate) image_input: bool,
+    pub(crate) maker_id: Option<String>,
     context_window: u64,
     max_output_tokens: u64,
 }
@@ -31,7 +32,7 @@ impl DeepSeekModel {
         let model_max_output = limits.and_then(|limits| limits.max_output_tokens).map(|max| max.get());
         let max_output_tokens =
             [model_max_output, policy_max_output].into_iter().flatten().min().unwrap_or(4096).min(context_window);
-        Self { name, api, image_input, context_window, max_output_tokens }
+        Self { name, api, image_input, maker_id: None, context_window, max_output_tokens }
     }
 }
 
@@ -286,15 +287,17 @@ fn deepseek_model_config(
     let mut providers = serde_json::Map::new();
     let mut permissions = Vec::with_capacity(models.len());
     let mut default_provider = None;
-    // Keep the installed Chat provider ID for saved sessions. The native
-    // Anthropic SDK appends /v1/messages, while the OpenAI client appends /chat/completions.
-    for (protocol, provider, label, api, path) in [
-        (AgentProtocol::Chat, "onex", "OneX", "openai-completions", "/v1"),
-        (AgentProtocol::Messages, "onex-anthropic", "OneX · Anthropic", "anthropic-messages", ""),
+    // Include legacy Chat entries because saved Harness sessions store provider and model IDs.
+    // The native Anthropic SDK appends /v1/messages. The Chat SDK appends /chat/completions.
+    for (protocol, maker, provider, label, api, path) in [
+        (AgentProtocol::Chat, None, "onex", "OneX", "openai-completions", "/v1"),
+        (AgentProtocol::Messages, None, "onex-anthropic", "OneX · Anthropic", "anthropic-messages", ""),
+        (AgentProtocol::Chat, Some("google"), "onex-google", "OneX · Google", "openai-completions", "/v1"),
+        (AgentProtocol::Chat, Some("openai"), "onex-openai", "OneX · OpenAI", "openai-completions", "/v1"),
     ] {
         let native_models: Vec<_> = models
             .iter()
-            .filter(|model| model.api == protocol)
+            .filter(|model| model.api == protocol && maker.is_none_or(|id| model.maker_id.as_deref() == Some(id)))
             .map(|model| {
                 if model.name == default_model {
                     default_provider = Some(provider);
@@ -349,6 +352,29 @@ mod deepseek_model_tests {
             "onex-anthropic"
         );
         assert!(deepseek_model_config("http://127.0.0.1:1234", "unknown", &models).is_err());
+    }
+
+    #[test]
+    fn deepseek_profile_groups_reviewed_manufacturers_and_keeps_saved_model_routes() {
+        let mut google = DeepSeekModel::new("gemini".into(), AgentProtocol::Chat, true, None, None);
+        google.maker_id = Some("google".into());
+        let mut openai = DeepSeekModel::new("gpt".into(), AgentProtocol::Chat, true, None, None);
+        openai.maker_id = Some("openai".into());
+        let unclassified = DeepSeekModel::new("local".into(), AgentProtocol::Chat, false, None, None);
+        let models = [google, openai, unclassified];
+        let (providers, permissions, selected) =
+            deepseek_model_config("http://127.0.0.1:1234", "gemini", &models).unwrap();
+        assert_eq!(selected, "onex-google");
+        assert_eq!(providers["onex-google"]["displayName"], "OneX · Google");
+        assert_eq!(providers["onex-openai"]["displayName"], "OneX · OpenAI");
+        assert_eq!(providers["onex-google"]["models"][0]["id"], "gemini");
+        assert_eq!(providers["onex-openai"]["models"][0]["id"], "gpt");
+        assert_eq!(providers["onex"]["models"].as_array().unwrap().len(), 3);
+        for provider in ["onex", "onex-google"] {
+            assert!(permissions.as_array().unwrap().contains(&json!({
+                "provider": provider, "id": "gemini", "imageInput": true
+            })));
+        }
     }
 
     #[test]

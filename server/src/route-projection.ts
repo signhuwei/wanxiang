@@ -179,6 +179,7 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
         deployment_revision: member.deployment_revision, pool_revision: poolRevision, provider_id: row.provider_id, protocol: row.protocol,
         base_url: row.base_url, upstream_model: row.upstream_model, auth: row.auth_adapter, priority: member.priority,
         features: assessment.capabilities, max_context_tokens: row.context_tokens, max_output_tokens: row.max_output_tokens,
+        ...(identity?.maker_id && { maker_id: identity.maker_id }),
         ...(assessment.inputCapabilities && { input_capabilities: assessment.inputCapabilities }),
         valid_until: evidence.valid_until, availability: { state: 'eligible', observed_at: evidence.observed_at, valid_until: evidence.valid_until },
         credential_ref: { credential_id: ref.credential_id, credential_version: ref.credential_version } });

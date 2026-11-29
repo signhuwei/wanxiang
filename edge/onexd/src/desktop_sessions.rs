@@ -937,6 +937,7 @@ mod tests {
                     upstream_model: Some(model.into()),
                     auth,
                     proxy: None,
+                    maker_id: None,
                     input_capabilities: None,
                 });
                 config.rates.push(Rate {
@@ -1344,6 +1345,7 @@ mod tests {
                 upstream_model: Some(model.into()),
                 auth: UpstreamAuth::XApiKey,
                 proxy: None,
+                maker_id: None,
                 input_capabilities: None,
             });
             cfg.rates.push(Rate {

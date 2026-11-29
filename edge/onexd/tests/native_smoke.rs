@@ -152,6 +152,7 @@ async fn local_installed_agent_receipt() {
             upstream_model: None,
             auth: UpstreamAuth::Bearer,
             proxy: None,
+            maker_id: None,
             input_capabilities: None,
         }],
         rates: vec![Rate {
