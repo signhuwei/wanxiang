@@ -1,11 +1,12 @@
+import { timingSafeEqual } from 'node:crypto';
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import { readContract } from './capability-data';
-import { hmac, iso } from './credentials';
+import { hash, hmac, iso } from './credentials';
 import { enumField, expectRevision, pagination, platformActor, tenantActor, type ManagementOptions } from './management';
 import { readHead, refreshPolicyForOrganization } from './policy-data';
-import { assertOrganizationAliases, loginKey, memberLoginKeys, organizationAliases, organizationFields,
+import { assertOrganizationAliases, loginKey, memberLoginKeys, organizationAliases, organizationFields, organizationLoginId,
   organizationProfile, personFields, registrationPassword, type RegistrationPerson } from './registration-fields';
 import { indexMember, type Store, type Transaction } from './store';
 import { hashLoginPassword, passwordLoginLimiter } from './tenant-passwords';
@@ -16,19 +17,40 @@ type RequestRow = {
   status: 'pending' | 'approved' | 'rejected'; revision: number; created_at: string;
   decided_at: string | null; decided_by: string | null; decision_note: string | null;
 };
+type Invitation = {
+  id: string; login_id: string; login_key: string; created_by: string;
+  registration_id: string | null; claim_fingerprint: string | null;
+};
 type Reader = Pick<Transaction, 'get' | 'all'>;
 const requestPath = '/v1/tenant-registrations';
 const platformPath = '/v1/platform/tenant-registrations';
+const invitationPath = '/v1/tenant-registration-invitations';
+const invitationCredential = /^[A-Za-z0-9_-]{43}$/;
+const visibleRegistration = `(status <> 'pending' OR id NOT IN (
+  SELECT registration_id FROM tenant_registration_invitations WHERE registration_id IS NOT NULL))`;
 
 function object(value: unknown, key: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid(key);
   return value as Record<string, unknown>;
 }
 
-function request(sql: Reader, id: string) {
-  const row = sql.get<RequestRow>('SELECT * FROM tenant_registrations WHERE id=?', [id]);
+function request(sql: Reader, id: string, visibleOnly = false) {
+  const row = sql.get<RequestRow>('SELECT * FROM tenant_registrations WHERE id=?' + (visibleOnly ? ' AND '+visibleRegistration : ''), [id]);
   if (!row) throw new ApiError('not_found');
   return row;
+}
+
+function createRegistration(sql: Transaction, organization: ReturnType<typeof organizationFields>, owner: RegistrationPerson,
+  digest: string, at: string) {
+  const id = 'reg_'+ulid();
+  sql.run(`INSERT INTO tenant_registrations(id,tenant_id,owner_user_id,organization_name,login_id,
+    organization_json,owner_json,password_hash,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+    [id,'ten_'+ulid(),'usr_'+ulid(),organization.name,organization.login_id,
+      JSON.stringify(organizationProfile(organization)),JSON.stringify(owner),digest,'pending',at]);
+  for (const key of organizationAliases(organization.name,organization.login_id)) {
+    sql.run('INSERT INTO tenant_registration_names VALUES(?,?)',[key,id]);
+  }
+  return request(sql,id);
 }
 
 function operator(sql: Reader, user: string) {
@@ -78,8 +100,27 @@ function audit(sql: Transaction, table: 'audit' | 'platform_audit', actor: strin
     ['aud_'+ulid(),actor,action,target,JSON.stringify(detail),at]);
 }
 
+function prepareOwner(store: Store, row: RequestRow) {
+  // The private tenant DB is inaccessible until the system transaction publishes it.
+  return store.tenant(row.tenant_id,true).write(sql => sql.run(
+    "INSERT INTO members(user_id,role,status) VALUES(?,'owner','active') ON CONFLICT(user_id) DO NOTHING",[row.owner_user_id]));
+}
+
+function publishTenant(sql: Transaction, row: RequestRow, at: string) {
+  if (!row.password_hash) throw new Error('Missing pending registration password digest');
+  const person: RegistrationPerson = JSON.parse(row.owner_json);
+  insertPerson(sql,row.owner_user_id,person,at);
+  sql.run(`INSERT INTO tenants(id,name,short_name,short_name_key,owner_user_id,status,db_file,created_at)
+    VALUES(?,?,?,?,?,'active',?,?)`,[row.tenant_id,row.organization_name,row.login_id,row.login_id.toLowerCase(),
+    row.owner_user_id,`tenant-${row.tenant_id}.sqlite`,at]);
+  sql.run('INSERT INTO tenant_organization_profiles VALUES(?,?,1)',[row.tenant_id,row.organization_json]);
+  registerPassword(sql,row.tenant_id,row.owner_user_id,person,row.password_hash);
+  indexMember(sql,row.tenant_id,{user_id:row.owner_user_id,role:'owner',status:'active'});
+}
+
 export function registrationRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   const limit = passwordLoginLimiter();
+  const invitationLimit = passwordLoginLimiter();
   const pending = new Map<string, Promise<unknown>>();
   async function serialize<T>(key: string, run: () => Promise<T>): Promise<T> {
     while (pending.has(key)) await pending.get(key)!.catch(() => {});
@@ -109,12 +150,7 @@ export function registrationRoutes(app: Hono, store: Store, opts: ManagementOpti
         const existing = op.read(sql);
         if (existing) return existing;
         assertOrganizationAliases(sql,aliases);
-        const id = 'reg_'+ulid();
-        sql.run(`INSERT INTO tenant_registrations(id,tenant_id,owner_user_id,organization_name,login_id,
-          organization_json,owner_json,password_hash,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-          [id,'ten_'+ulid(),'usr_'+ulid(),organization.name,organization.login_id,
-            JSON.stringify(organizationProfile(organization)),JSON.stringify(owner),digest,'pending',iso(at)]);
-        for (const key of aliases) sql.run('INSERT INTO tenant_registration_names VALUES(?,?)',[key,id]);
+        const { id } = createRegistration(sql,organization,owner,digest,iso(at));
         return op.complete(sql,{status:202,payload:{id,status:'pending'}});
       });
     } finally { release(); }
@@ -124,7 +160,7 @@ export function registrationRoutes(app: Hono, store: Store, opts: ManagementOpti
 
 
   app.get(requestPath+'/:id/status', c => {
-    const row = request(store.system,field(c.req.param('id'),'id',48));
+    const row = request(store.system,field(c.req.param('id'),'id',48),true);
     return c.json({ id:row.id,status:row.status,...(row.status==='approved' && {tenant_login_id:row.login_id}) },
       200,{'Cache-Control':'no-store'});
   });
@@ -134,19 +170,19 @@ export function registrationRoutes(app: Hono, store: Store, opts: ManagementOpti
     const page = pagination(c);
     const status = c.req.query('status');
     if (status !== undefined) enumField(status,'status',['pending','approved','rejected'] as const);
-    const where = 'WHERE (? IS NULL OR status=?) AND instr(lower(organization_name || \' \' || login_id),lower(?))>0';
+    const where = `WHERE ${visibleRegistration} AND (? IS NULL OR status=?) AND instr(lower(organization_name || ' ' || login_id),lower(?))>0`;
     const params = [status ?? null,status ?? null,page.query];
     const total = store.system.get<{ n: number }>('SELECT count(*) AS n FROM tenant_registrations '+where,params)!.n;
     const items = store.system.all<RequestRow>(`SELECT * FROM tenant_registrations ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
       [...params,page.limit,page.offset]).map(row => ({
         id:row.id, name:row.organization_name, login_id:row.login_id,status:row.status,created_at:row.created_at,actions:['read']
       }));
-    return c.json(page.page(items,total,['read','create']));
+    return c.json(page.page(items,total,['read','create','create_tenant_registration_invitation']));
   });
 
   app.get(platformPath+'/:id', c => {
     platformActor(store,c,opts.now());
-    return c.json(view(request(store.system,field(c.req.param('id'),'id',48))),200,{'Cache-Control':'no-store'});
+    return c.json(view(request(store.system,field(c.req.param('id'),'id',48),true)),200,{'Cache-Control':'no-store'});
   });
 
   app.post(platformPath+'/:id/decision', async c => {
@@ -160,35 +196,24 @@ export function registrationRoutes(app: Hono, store: Store, opts: ManagementOpti
     return serialize(id,async () => {
       const cached = op.read(store.system);
       if (cached) return cached;
-      const row = request(store.system,id);
+      const row = request(store.system,id,true);
       expectRevision(body.revision,row.revision);
       if (row.status !== 'pending') throw new ApiError('conflict', { reason:'registration_already_decided' });
       const aliases = organizationAliases(row.organization_name,row.login_id);
       const when = iso(at);
       if (decision === 'approved') {
         assertOrganizationAliases(store.system,aliases,id);
-        const owner = { user_id:row.owner_user_id, role:'owner',status:'active' };
-        // The unpublished tenant is inaccessible until the system transaction below commits.
-        // On retry, use the same tenant and owner IDs left by the earlier attempt.
-        await store.tenant(row.tenant_id,true).write(sql => sql.run(
-          "INSERT INTO members(user_id,role,status) VALUES(?,'owner','active') ON CONFLICT(user_id) DO NOTHING",[owner.user_id]));
+        await prepareOwner(store,row);
       }
       return store.system.write(sql => {
         operator(sql,actor);
         const replay = op.read(sql);
         if (replay) return replay;
-        const current = request(sql,id);
+        const current = request(sql,id,true);
         if (current.status !== 'pending' || current.revision !== row.revision) throw new ApiError('conflict');
         if (decision === 'approved') {
           assertOrganizationAliases(sql,aliases,id);
-          const person: RegistrationPerson = JSON.parse(row.owner_json);
-          insertPerson(sql,row.owner_user_id,person,when);
-          sql.run(`INSERT INTO tenants(id,name,short_name,short_name_key,owner_user_id,status,db_file,created_at)
-            VALUES(?,?,?,?,?,'active',?,?)`,[row.tenant_id,row.organization_name,row.login_id,row.login_id.toLowerCase(),
-            row.owner_user_id,`tenant-${row.tenant_id}.sqlite`,when]);
-          sql.run('INSERT INTO tenant_organization_profiles VALUES(?,?,1)',[row.tenant_id,row.organization_json]);
-          registerPassword(sql,row.tenant_id,row.owner_user_id,person,row.password_hash!);
-          indexMember(sql,row.tenant_id,{user_id:row.owner_user_id,role:'owner',status:'active'});
+          publishTenant(sql,current,when);
         } else {
           sql.run('DELETE FROM tenant_registration_names WHERE registration_id=?',[id]);
         }
@@ -201,13 +226,132 @@ export function registrationRoutes(app: Hono, store: Store, opts: ManagementOpti
     });
   });
 
+  app.post('/v1/platform/tenant-registration-invitations', async c => {
+    const at = opts.now(), actor = platformActor(store,c,at), body = await json(c);
+    const login_id = organizationLoginId(body.login_id,'login_id');
+    const login_key = login_id.toLowerCase();
+    const op = operation(c,opts.codeSecret,at,actor,{login_id});
+    if (!op.key) invalid('Idempotency-Key');
+    c.header('Cache-Control','no-store');
+    return store.system.write(sql => {
+      operator(sql,actor);
+      const replay = op.read(sql);
+      if (replay) return replay;
+      assertOrganizationAliases(sql,[login_key]);
+      const id = 'tri_'+ulid();
+      const when = iso(at);
+      sql.run(`INSERT INTO tenant_registration_invitations(id,token_hash,login_id,login_key,created_by,created_at)
+        VALUES(?,?,?,?,?,?)`,[id,hash(op.token),login_id,login_key,actor,when]);
+      audit(sql,'platform_audit',actor,'tenant.registration_invitation.create',id,when,{login_id});
+      return op.complete(sql,{status:201,payload:{id,login_id},credential:'token'});
+    });
+  });
+
+  function findInvitation(sql: Reader, token: string) {
+    const row = sql.get<Invitation>('SELECT * FROM tenant_registration_invitations WHERE token_hash=?',[hash(token)]);
+    if (!row) throw new ApiError('not_found');
+    return row;
+  }
+
+  function requireCredential(value: unknown) {
+    if (typeof value !== 'string' || !invitationCredential.test(value)) throw new ApiError('not_found');
+    return value;
+  }
+
+  const invitationProof = (row: Invitation, token: string) =>
+    hmac(opts.codeSecret,['tenant-registration-invitation-proof',row.id,token,row.login_key]);
+  const limitInvitation = (c: Context, at: number, token: string) => {
+    const server = c.env as Pick<Bun.Server<unknown>, 'requestIP'> | undefined;
+    return invitationLimit(at,server?.requestIP(c.req.raw)?.address ?? '',hash(token));
+  };
+
+  app.post(invitationPath+'/verify', async c => {
+    const body = await json(c);
+    const token = requireCredential(body.token);
+    const loginId = organizationLoginId(body.login_id,'login_id');
+    const release = limitInvitation(c,opts.now(),token);
+    try {
+      const row = findInvitation(store.system,token);
+      if (loginId.toLowerCase() !== row.login_key
+        || (row.registration_id && request(store.system,row.registration_id).status !== 'pending')) throw new ApiError('not_found');
+      return c.json({login_id:row.login_id,proof:invitationProof(row,token)},200,{'Cache-Control':'no-store'});
+    } finally { release(); }
+  });
+
+  app.post(invitationPath+'/redeem', async c => {
+    const at = opts.now(), body = await json(c);
+    const token = requireCredential(body.token), proof = requireCredential(body.proof);
+    const invitation = findInvitation(store.system,token);
+    if (!timingSafeEqual(Buffer.from(proof),Buffer.from(invitationProof(invitation,token)))) throw new ApiError('not_found');
+    const organization = organizationFields(object(body.organization,'organization'));
+    if (organization.login_id.toLowerCase() !== invitation.login_key) throw new ApiError('not_found');
+    organization.login_id = invitation.login_id;
+    const ownerBody = object(body.owner,'owner'), owner = personFields(ownerBody);
+    const password = registrationPassword(ownerBody.password);
+    const details = [organization,owner,password];
+    const op = operation(c,opts.codeSecret,at,invitation.id,details);
+    if (!op.key) invalid('Idempotency-Key');
+    c.header('Cache-Control','no-store');
+    const fingerprint = hmac(opts.codeSecret,['tenant-registration-invitation-claim',invitation.id,details]);
+    const aliases = organizationAliases(organization.name,organization.login_id);
+    const when = iso(at);
+
+    function claim(sql: Reader, row: Invitation) {
+      if (!row.registration_id) return null;
+      const registration = request(sql,row.registration_id);
+      if (registration.status !== 'pending' || row.claim_fingerprint !== fingerprint) {
+        throw new ApiError('conflict',{reason:'registration_invitation_already_claimed'});
+      }
+      return registration;
+    }
+
+    return serialize(invitation.id,async () => {
+      const cached = op.read(store.system);
+      if (cached) return cached;
+      const release = limitInvitation(c,at,token);
+      try {
+        const prior = claim(store.system,findInvitation(store.system,token));
+        assertOrganizationAliases(store.system,aliases,prior?.id,invitation.id);
+        const digest = prior ? null : await hashLoginPassword(password);
+        const staged = await store.system.write(sql => {
+          const replay = op.read(sql);
+          if (replay) return replay;
+          const existing = claim(sql,findInvitation(sql,token));
+          assertOrganizationAliases(sql,aliases,existing?.id,invitation.id);
+          if (existing) return existing;
+          if (!digest) throw new Error('Missing invitation registration password digest');
+          const registration = createRegistration(sql,organization,owner,digest,when);
+          sql.run('UPDATE tenant_registration_invitations SET registration_id=?,claim_fingerprint=? WHERE id=?',
+            [registration.id,fingerprint,invitation.id]);
+          return registration;
+        });
+        if (staged instanceof Response) return staged;
+        await prepareOwner(store,staged);
+        return await store.system.write(sql => {
+          const replay = op.read(sql);
+          if (replay) return replay;
+          const registration = claim(sql,findInvitation(sql,token));
+          if (!registration || registration.id !== staged.id) throw new ApiError('conflict');
+          assertOrganizationAliases(sql,aliases,registration.id,invitation.id);
+          publishTenant(sql,registration,when);
+          sql.run(`UPDATE tenant_registrations SET status='approved',decided_at=?,decided_by=?,revision=revision+1,
+            password_hash=NULL WHERE id=?`,[when,invitation.created_by,registration.id]);
+          audit(sql,'platform_audit',invitation.created_by,'tenant.registration_invitation.redeem',invitation.id,when,
+            {registration_id:registration.id,tenant_id:registration.tenant_id});
+          return op.complete(sql,{status:201,payload:{id:registration.id,tenant_id:registration.tenant_id,
+            login_id:registration.login_id,status:'approved'}});
+        });
+      } finally { release(); }
+    });
+  });
+
   app.post('/v1/members/registrations', async c => {
-    const at = opts.now(), actor = tenantActor(store,c,at), body = await json(c);
-    if (!['owner','admin'].includes(actor.role)) throw new ApiError('forbidden');
+    const at = opts.now(), actor = tenantActor(store,c,at);
+    if (actor.role !== 'owner') throw new ApiError('forbidden');
     if (!readHead(actor.db)) throw new ApiError('conflict',{reason:'platform_contract_required'});
+    const body = await json(c);
     const person = personFields(body), password = registrationPassword(body.password);
     const role = enumField(body.role ?? 'member','role',['admin','group_admin','member'] as const);
-    if (actor.role !== 'owner' && role !== 'member') throw new ApiError('forbidden');
     const group = body.group_id == null ? null : field(body.group_id,'group_id');
     if (role === 'group_admin' && group === null) invalid('group_id');
     const op = operation(c,opts.codeSecret,at,actor.id+':'+actor.userId,body);
@@ -238,12 +382,12 @@ export function registrationRoutes(app: Hono, store: Store, opts: ManagementOpti
         return user;
       });
       const member = await actor.db.write(sql => {
+        const currentActor = sql.get<{role:string}>("SELECT role FROM members WHERE user_id=? AND status='active'",[actor.userId]);
+        if (currentActor?.role !== 'owner') throw new ApiError('forbidden');
         // A prior attempt may have committed membership before recording the system index.
         const existing = sql.get<{user_id:string;role:string;status:string}>(
           'SELECT user_id,role,status FROM members WHERE user_id=?',[user]);
         if (existing) return existing;
-        const currentActor = sql.get<{role:string}>("SELECT role FROM members WHERE user_id=? AND status='active'",[actor.userId]);
-        if (currentActor?.role !== 'owner' && !(currentActor?.role === 'admin' && role === 'member')) throw new ApiError('forbidden');
         if (!store.system.get("SELECT 1 FROM tenants WHERE id=? AND status='active'",[actor.id])) throw new ApiError('forbidden');
         if (group && !sql.get('SELECT 1 FROM groups WHERE id=?',[group])) invalid('group_id');
         const n = sql.get<{n:number}>("SELECT count(*) AS n FROM members WHERE status='active'")!.n;
@@ -254,7 +398,7 @@ export function registrationRoutes(app: Hono, store: Store, opts: ManagementOpti
         return { user_id:user,role,status:'active' };
       }).catch(async error => {
         // Known validation failures cannot have committed membership.
-        if (error instanceof ApiError) await store.system.write(sql => {
+        if (error instanceof ApiError && !actor.db.get('SELECT 1 FROM members WHERE user_id=?',[user])) await store.system.write(sql => {
           sql.run('DELETE FROM tenant_member_registrations WHERE tenant_id=? AND user_id=?',[actor.id,user]);
           sql.run('DELETE FROM tenant_login_accounts WHERE tenant_id=? AND user_id=?',[actor.id,user]);
           sql.run('DELETE FROM platform_users WHERE id=?',[user]);

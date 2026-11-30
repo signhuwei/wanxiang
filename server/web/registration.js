@@ -16,18 +16,21 @@ const personFields = [
 const password = { key: 'password', label: '初始密码', type: 'password', hint: '至少 12 个字符' }
 const statusLabel = { pending: '待审核', approved: '已通过', rejected: '未通过' }
 const selected = (fields, values, prefix = '') => Object.fromEntries(fields.map(f => [f.key, values[prefix + f.key]]))
+const invitationEndpoint = '/tenant-registration-invitations'
+const invitationAction = 'create_tenant_registration_invitation'
 
-function errors(action) {
+function errors(action, fieldLabels = {}) {
   return async (...args) => {
     try { return await action(...args) } catch (error) {
       const label = {
         tenant_login_name_in_use: '该单位名称或租户 ID 已登记',
         member_login_name_in_use: '该姓名、用户 ID、邮箱或手机号已被本租户使用',
-        platform_contract_required: '请先签发租户能力合约'
+        platform_contract_required: '请先签发租户能力合约',
+        registration_invitation_already_claimed: '该邀请已被使用，请联系邀请方。'
       }[error.detail?.reason]
       if (label) throw new Error(label, { cause: error })
       if (error.detail?.fields?.length) {
-        const labels = Object.fromEntries([...organizationFields, ...personFields, password].map(field => [field.key, field.label]))
+        const labels = { ...Object.fromEntries([...organizationFields, ...personFields, password].map(field => [field.key, field.label])), ...fieldLabels }
         const fields = error.detail.fields.map(key => key.startsWith('organization.')
           ? organizationFields.find(field => field.key === key.slice(13))?.label ?? key : labels[key] ?? key)
         throw new Error('请检查 ' + fields.join('、'), { cause: error })
@@ -37,20 +40,102 @@ function errors(action) {
   }
 }
 
-function applyForm(pane, api, endpoint, done) {
+function applyForm(pane, api, endpoint, done, invitation) {
   const prefix = (fields, key) => fields.map(field => ({ ...field, key: key + field.key }))
   editForm(pane, {
     fields: [
-      ...prefix(organizationFields, 'org_'),
+      ...prefix(organizationFields.map(field => invitation && field.key === 'login_id' ? { ...field, readonly: true } : field), 'org_'),
       ...prefix(personFields.slice(0,4).map(field => ({ ...field, label: '户主' + field.label })), 'owner_'),
       { ...password, key: 'owner_password', label: '户主初始密码' }
     ],
-    mode: 'create', label: '提交申请',
+    values: invitation ? { org_login_id: invitation.login_id } : {},
+    mode: 'create', label: invitation ? '开通并前往户主登录' : '提交申请',
     submit: errors((v, options) => api.post(endpoint, {
       organization: selected(organizationFields,v,'org_'),
-      owner: selected([...personFields.slice(0,4),password],v,'owner_')
+      owner: selected([...personFields.slice(0,4),password],v,'owner_'),
+      ...(invitation && { token: invitation.token, proof: invitation.proof })
     }, { ...options, signal:pane.signal })), done
   })
+  if (invitation) {
+    const input = pane.body.querySelector('input[type="password"]')
+    const clearPassword = () => { input.value = '' }
+    pane.signal.addEventListener('abort', clearPassword, { once: true })
+    window.addEventListener('pagehide', clearPassword, { signal: pane.signal })
+  }
+}
+
+export function invitedRegistrationPage(host, api, signal, token, openLogin) {
+  const page = el('div', 'inline-pane')
+  const head = el('div', 'inline-head')
+  const back = el('a', 'link', '← 返回登录')
+  back.href = '#/login'
+  head.append(back, el('h2', null, '受邀开通租户'))
+  const body = el('div', 'inline-body')
+  const foot = el('div', 'inline-foot')
+  page.append(head, body, foot)
+  host.append(page)
+  if (!token) {
+    body.append(el('p', 'notice error', '请通过收到的邀请链接打开此页。'))
+    return
+  }
+  const pane = { body, foot, signal, changed() {} }
+  editForm(pane, {
+    fields: [organizationFields[1]],
+    mode: 'create',
+    label: '验证邀请',
+    submit: async (values, options) => {
+      const loginId = values.login_id?.trim()
+      if (!loginId) throw new Error('请输入邀请方告知的租户 ID 简记。')
+      try {
+        return await api.post(invitationEndpoint + '/verify', { token, login_id: loginId }, { ...options, signal })
+      } catch (error) {
+        if ([401, 403, 404, 409, 410].includes(error.status)) {
+          throw new Error('邀请已失效或租户 ID 简记不匹配，请核对后重试。')
+        }
+        throw error
+      }
+    },
+    done: invitation => {
+      if (signal.aborted) return
+      applyForm(pane, api, invitationEndpoint + '/redeem', result => openLogin(result.login_id), { ...invitation, token })
+    },
+  })
+}
+
+function revealInvitation(pane, result) {
+  if (pane.signal.aborted) return
+  const address = new URL('/', location.origin)
+  address.hash = '/register-tenant?' + new URLSearchParams({ invite: result.token })
+  const link = el('input', 'personal-token-value mono')
+  link.value = address.href
+  link.readOnly = true
+  link.autocomplete = 'off'
+  link.setAttribute('aria-label', '租户邀请链接')
+  const notice = el('p', 'notice')
+  notice.setAttribute('role', 'status')
+  const copy = button('复制邀请链接', async () => {
+    try {
+      await navigator.clipboard.writeText(link.value)
+      notice.textContent = '邀请链接已复制。'
+    } catch {
+      link.focus()
+      link.select()
+      notice.textContent = '已选中邀请链接，请用系统的复制命令复制。'
+    }
+  }, 'primary')
+  const clear = () => {
+    link.value = ''
+    copy.disabled = true
+  }
+  window.addEventListener('pagehide', clear, { once: true, signal: pane.signal })
+  pane.signal.addEventListener('abort', clear, { once: true })
+  pane.body.replaceChildren(
+    el('p', null, '收件人须输入租户 ID 简记 ' + result.login_id + ' 才能开通。'),
+    link,
+    notice
+  )
+  pane.foot.replaceChildren(copy, button('完成', pane.close))
+  link.focus()
 }
 
 export function registrationPage(host, api, signal, receiptId) {
@@ -89,6 +174,16 @@ export function platformRegistrations(host, api, signal) {
   const endpoint='/platform/tenant-registrations'
   let ledger
   const open=detailPanel(host,()=>ledger)
+  const invite=button('生成租户邀请',()=>open('生成租户邀请',pane=>{
+    const invitePane = { ...pane, signal: AbortSignal.any([signal, pane.signal]) }
+    editForm(invitePane, {
+      fields: [organizationFields[1]], mode: 'create', label: '生成一次性链接',
+      submit: errors((values,options) => api.post('/platform'+invitationEndpoint, values, { ...options, signal: invitePane.signal }),
+        { login_id: '租户 ID 简记' }),
+      done: result => revealInvitation(invitePane,result)
+    })
+  }))
+  invite.hidden=true
   function show(row) {
     open(row.name,async pane=>{
       const path=endpoint+'/'+encodeURIComponent(row.id)
@@ -124,12 +219,17 @@ export function platformRegistrations(host, api, signal) {
   ledger=createLedger(host,{
     title:'租户登记',rowKey:'id',signal,createAction:'create',createLabel:'新增租户申请',
     onCreate:()=>open('新增租户申请',pane=>applyForm(pane,api,endpoint,()=>pane.close())),
-    fetchPage:({q,filters,cursor,limit,signal})=>api.get(endpoint,{params:{q,status:filters.status,cursor,limit},signal}),
+    fetchPage:async ({q,filters,cursor,limit,signal})=>{
+      const page=await api.get(endpoint,{params:{q,status:filters.status,cursor,limit},signal})
+      if (!signal?.aborted) invite.hidden=!page.actions?.includes(invitationAction)
+      return page
+    },
     onOpen:show,
     filters:[{key:'status',label:'状态',options:[{value:'',label:'全部状态'},...Object.entries(statusLabel).map(([value,label])=>({value,label}))]}],
     columns:[{key:'name',title:'单位名称',render:r=>r.name},{key:'login_id',title:'租户 ID',render:r=>r.login_id},
       {key:'status',title:'审核状态',render:r=>statusLabel[r.status]}]
   })
+  host.querySelector('.toolbar').append(invite)
 }
 
 export async function memberRegistration(pane, api, roles) {

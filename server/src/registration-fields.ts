@@ -67,27 +67,33 @@ export function organizationProfile(body: Record<string, unknown>) {
     bank_account: text(body.bank_account, 'bank_account', 64) };
 }
 
+export function organizationLoginId(value: unknown, field = 'organization.login_id') {
+  const loginId = identifier(value, field);
+  if (/^ten_[0-9A-HJKMNP-TV-Z]{26}$/i.test(loginId)) invalid(field);
+  return loginId;
+}
+
 export function organizationFields(body: Record<string, unknown>) {
   const name = text(body.name, 'organization.name', 128, true)!;
   if (!/\p{Script=Han}/u.test(name)) invalid('organization.name');
-  const login_id = identifier(body.login_id, 'organization.login_id');
-  if (/^ten_[0-9A-HJKMNP-TV-Z]{26}$/i.test(login_id)) invalid('organization.login_id');
+  const login_id = organizationLoginId(body.login_id);
   return { name, login_id, ...organizationProfile(body) };
 }
 
 export function organizationAliases(name: string, id: string) { return [...new Set([loginKey(name)!.key, id.toLowerCase()])]; }
 
-export function assertOrganizationAliases(sql: Reader, aliases: string[], registrationId?: string) {
+export function assertOrganizationAliases(sql: Reader, aliases: string[], registrationId?: string, invitationId?: string) {
   const existing = new Set(sql.all<{ name: string; short_name: string | null }>('SELECT name,short_name FROM tenants')
     .flatMap(({ name, short_name }) => [loginKey(name)?.key, loginKey(short_name)?.key]));
-  assertOrganizationReservations(sql, aliases, registrationId);
+  assertOrganizationReservations(sql, aliases, registrationId, invitationId);
   if (aliases.some(key => existing.has(key))) throw new ApiError('conflict', { reason: 'tenant_login_name_in_use' });
 }
 
-export function assertOrganizationReservations(sql: Reader, aliases: string[], registrationId?: string) {
+export function assertOrganizationReservations(sql: Reader, aliases: string[], registrationId?: string, invitationId?: string) {
   if (aliases.some(key => {
     const claim = sql.get<{ registration_id: string }>('SELECT registration_id FROM tenant_registration_names WHERE login_key=?', [key]);
-    return claim && claim.registration_id !== registrationId;
+    const invitation = sql.get<{ id: string }>('SELECT id FROM tenant_registration_invitations WHERE login_key=?', [key]);
+    return (claim && claim.registration_id !== registrationId) || (invitation && invitation.id !== invitationId);
   })) throw new ApiError('conflict', { reason: 'tenant_login_name_in_use' });
 }
 

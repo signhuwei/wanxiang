@@ -1,4 +1,4 @@
-import { platformRegistrations, registrationPage, tenantRegistrationProfile } from './registration.js'
+import { invitedRegistrationPage, platformRegistrations, registrationPage, tenantRegistrationProfile } from './registration.js'
 import { commercePage,commerceAccountPage } from './commerce.js'
 // 外壳：顶栏（工作域切换、租户与账号、登出）+ hash 路由。
 // 路由最多两层：#/login、#/tenant/members、#/platform、#/platform/releases。钻取状态留在内存里，不进 URL。
@@ -32,6 +32,7 @@ import { releasesPage } from './releases.js'
 import { serverReleasesPage } from './server-releases.js'
 import { personalTokensPage } from './personal-tokens.js'
 import { masterPasswordPage } from './master-password.js'
+import { accountPasswordPage } from './account-password.js'
 import { formatMilli } from './format.js'
 import { mockEnabled, installMock } from './mock/index.js'
 
@@ -40,19 +41,19 @@ if (mockOn) installMock()
 
 const sessionStore = createSessionStore({ key: mockOn ? 'onex.session.mock' : 'onex.session' })
 let session = sessionStore.load()
-let restoredTenant = session?.tenant ? session : null
-let checkingAuditPermission = Boolean(restoredTenant)
+let restoredSession = session
+let checkingSessionActions = Boolean(restoredSession)
 let pendingToken = null // 登录流程中、选租户之前的全局令牌
 let openLoginTokenForm
 
-function clearSession() {
+function clearSession(destination = '#/login') {
   session = null
   pendingToken = null
-  restoredTenant = null
-  checkingAuditPermission = false
+  restoredSession = null
+  checkingSessionActions = false
   sessionStore.clear()
-  if (location.hash === '#/login') route()
-  else location.replace('#/login')
+  if (location.hash === destination) route()
+  else location.replace(destination)
 }
 
 const api = createApi({
@@ -68,9 +69,9 @@ const platformApi = createApi({ getToken: () => session?.globalToken, onUnauthor
 const app = document.getElementById('app')
 let serverBuild
 
-function signOut() {
+function signOut(destination) {
   const tokens = new Set([session?.token, session?.globalToken].filter(Boolean))
-  clearSession()
+  clearSession(destination)
   const signal = AbortSignal.timeout(5000)
   for (const token of tokens) {
     createApi({ getToken: () => token }).post('/auth/logout', undefined, { signal }).catch(() => {})
@@ -222,7 +223,7 @@ function renderTop(hash, signal) {
     tokens.href = '#/account/tokens'
     const logout = el('button', 'link', '退出')
     logout.type = 'button'
-    logout.addEventListener('click', signOut)
+    logout.addEventListener('click', () => signOut())
     account.addEventListener('keydown', e => {
       if (e.key === 'Escape' && account.open) {
         account.open = false
@@ -236,6 +237,11 @@ function renderTop(hash, signal) {
     document.addEventListener('focusin', closeOutside, { signal })
     items.append(download)
     items.append(tokens)
+    if (session.actions?.includes('change_password')) {
+      const password = el('a', null, '修改密码')
+      password.href = '#/account/password'
+      items.append(password)
+    }
     if (canUsePlatform()) {
       const credentials = el('a', null, 'Master 登录设置')
       credentials.href = '#/account/master-password'
@@ -301,17 +307,28 @@ function route() {
   lifecycle = new AbortController()
   openLoginTokenForm = null
   const hash = location.hash || '#/'
+  const [pageHash, parameters] = hash.split('?')
   app.textContent = ''
-  renderTop(hash, lifecycle.signal)
+  renderTop(pageHash, lifecycle.signal)
   const ws = el('div', 'workspace')
   app.appendChild(ws)
+
+  if (pageHash === '#/register-tenant') {
+    const invite = new URLSearchParams(parameters).get('invite')
+    invitedRegistrationPage(ws, createApi(), lifecycle.signal, invite, loginId => {
+      const login = '#/login?' + new URLSearchParams({ tenant: loginId })
+      if (session) signOut(login)
+      else location.replace(login)
+    })
+    return
+  }
 
   if (/^#\/register(?:\/reg_[0-9A-HJKMNP-TV-Z]{26})?$/.test(hash) && !session) {
     registrationPage(ws,api,lifecycle.signal,hash.split('/')[2])
     return
   }
 
-  if (hash === '#/login') {
+  if (pageHash === '#/login') {
     if (session) {
       location.replace(defaultHash())
       return
@@ -321,6 +338,7 @@ function route() {
     openLoginTokenForm = renderLogin(ws, {
       api,
       mockOn,
+      tenantPrefill: new URLSearchParams(parameters).get('tenant'),
       signal,
       setPendingToken: t => { pendingToken = t },
       onSession: s => {
@@ -339,8 +357,25 @@ function route() {
     return
   }
 
+  if (restoredSession === session) {
+    const restored = restoredSession
+    restoredSession = null
+    refreshSessionActions(restored).then(changed => {
+      checkingSessionActions = false
+      if (session?.token === restored.token && !location.hash.startsWith('#/register-tenant') &&
+          (changed || ['#/tenant/audit', '#/account/password'].includes(location.hash))) route()
+    })
+  }
+
   if (hash === '#/account/tokens') {
     personalTokensPage(ws, api, lifecycle.signal)
+    return
+  }
+
+  if (hash === '#/account/password') {
+    if (checkingSessionActions) ws.appendChild(el('p', 'empty', '正在确认密码修改权限…'))
+    else if (session.actions?.includes('change_password')) accountPasswordPage(ws, api, lifecycle.signal)
+    else location.replace(defaultHash())
     return
   }
 
@@ -397,14 +432,6 @@ function route() {
       location.replace(canUsePlatform() && tenantChoices().length ? tenantSelection : defaultHash())
       return
     }
-    if (restoredTenant === session) {
-      const restored = restoredTenant
-      restoredTenant = null
-      refreshTenantActions(restored).then(changed => {
-        checkingAuditPermission = false
-        if (inWorkspace(location.hash, 'tenant') && (changed || location.hash === '#/tenant/audit')) route()
-      })
-    }
     const signal = lifecycle.signal
     if (hash === '#/tenant/groups') {
       const view = el('div', 'policy-tabs-root')
@@ -440,7 +467,7 @@ function route() {
     else if (hash === '#/tenant/profile' && ['owner','admin'].includes(session.role)) tenantRegistrationProfile(ws,api,signal)
     else if (hash === '#/tenant/contract') tenantPolicyPage(ws, api, session, signal)
     else if (hash === '#/tenant/audit') {
-      if (checkingAuditPermission) ws.appendChild(el('p', 'empty', '正在确认审计权限…'))
+      if (checkingSessionActions) ws.appendChild(el('p', 'empty', '正在确认审计权限…'))
       else if (canReadAudit()) auditPage(ws, api, lifecycle.signal)
       else ws.appendChild(el('p', 'empty', '当前账号没有审计查询权限'))
     }
@@ -449,7 +476,7 @@ function route() {
       ws.append(view)
       const tabs = [['configuration', '个人配置', (area, local) => organizationPolicyPage(area, api, 'member', local)]]
       if (session.role === 'owner' || session.role === 'admin') tabs.unshift(
-        ['directory', '成员台账', area => renderMembersPage(area, { api, actions: session.actions || [], policyManaged: true })])
+        ['directory', '成员台账', (area, local) => renderMembersPage(area, { api, actions: session.actions || [], policyManaged: true, signal: local })])
       mountTabs(view, tabs, signal)
     }
     return
@@ -458,19 +485,19 @@ function route() {
   location.replace(defaultHash())
 }
 
-async function refreshTenantActions(restored) {
+async function refreshSessionActions(restored) {
   let me
   const ctrl = new AbortController()
   const timeout = setTimeout(() => ctrl.abort(), 5000)
   try {
-    const tenantApi = createApi({ getToken: () => restored.token })
-    me = await tenantApi.get('/me', { signal: ctrl.signal })
+    const restoredApi = createApi({ getToken: () => restored.token })
+    me = await restoredApi.get('/me', { signal: ctrl.signal })
   } catch {
     return false
   } finally {
     clearTimeout(timeout)
   }
-  if (session !== restored || me?.tenant?.id !== restored.tenant.id || !Array.isArray(me.actions)) return false
+  if (session !== restored || me?.tenant?.id !== restored.tenant?.id || !Array.isArray(me.actions)) return false
   const existing = new Set(Array.isArray(restored.actions) ? restored.actions : [])
   const actionsChanged = existing.size !== me.actions.length || !me.actions.every(action => existing.has(action))
   const quotaChanged = JSON.stringify(me.quota ?? null) !== JSON.stringify(restored.quota ?? null)

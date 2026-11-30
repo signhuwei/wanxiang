@@ -205,8 +205,8 @@ export function installMock() {
       if (!s.tenantId) return json({ user, tenant: null, role: null, agents: [], is_platform_admin, actions: is_platform_admin ? ['create_provider','create_model','create_rate','topup','create_desktop_release'] : [] })
       const t = db.tenants.find(t => t.id === s.tenantId)
       const ms = db.memberships[s.target].find(m => m.tenant_id === s.tenantId)
-      const actions = ['owner','admin'].includes(ms?.role) ? ['create_group','create_invite','assign_role:member'] : []
-      if (ms?.role === 'owner') actions.push('assign_role:admin','assign_role:group_admin')
+      const actions = ['owner','admin'].includes(ms?.role) ? ['create_group','assign_role:member'] : []
+      if (ms?.role === 'owner') actions.push('create_invite','assign_role:admin','assign_role:group_admin')
       const selfMember = (db.members[s.tenantId] || []).find(m => m.target === s.target)
       // /me.quota 口径同台账：month_used_milli = used_milli（本月 settle）+ reserved_milli（active 租约预留）
       const ctx = selfMember

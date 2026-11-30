@@ -25,6 +25,7 @@
 | POST | `/auth/code` | `{target}`，202。发送验证码（开发环境打印到 Server 日志） |
 | POST | `/auth/login` | `{target, code, invite_code?, kind?}`，`kind` 为 `web`（默认）或 `desktop`。返回全局令牌 `{token, user, tenants[]}` |
 | POST | `/auth/password-login` | `{tenant, username, password, kind?}`，`kind` 为 `web`（默认）或 `desktop`。返回立即可用的租户范围令牌 `{token, user, tenants[]}`，数组只含本次登录的租户。 |
+| PATCH | `/auth/password` | `{current_password,new_password}`，当前租户账号或全局 Master 更换自己的登录密码，204。 |
 | POST | `/auth/select-tenant` | `{tenant_id, kind?}`，`kind` 不传时继承当前令牌。返回新的租户范围令牌 |
 | POST | `/auth/logout` | 204 |
 | GET | `/me` | `{user, tenant, role, agents, is_platform_admin, actions}`；未选租户时 `tenant`、`role` 为 null |
@@ -41,6 +42,12 @@
 - `GET /auth/master-password` 用现有全局平台管理员 Web 会话查看本人的 `{username,revision,actions}`。首次设置前 `username` 为 `null`、`revision` 为 0。
 - `PUT /auth/master-password` 需要同一授权与 `Idempotency-Key`，请求 `{username,password,revision}`。用户名按 NFKC 归一并忽略大小写，在 Master 账号中唯一。密码至少 12 字符、最多 256 UTF-8 字节，仅保存 Argon2id 摘要。设置写入 `auth.master_password.set` 审计并结束该账号其他由 Master 密码签发的 Web 会话，已有的个人令牌登录仍可使用。修订冲突或用户名重复返回 409。
 - `POST /auth/master-password-login` 接收 `{username,password}`，成功返回 `{token,user,tenants}`，令牌为该平台管理员本人的全局 Web 会话。以现有平台管理员授权为准，管理员资格撤销后该凭据及其会话不再有效。凭据错误统一为 401，请求过快返回 429。
+
+### 修改和重置密码
+
+`/me` 在当前身份已设置密码时返回 `change_password`。修改本人密码需校验当前密码。成员详情在调用者有权限重置时返回 `reset_password`。户主可重置本租户其他有效成员的密码，管理员可重置本租户有效普通成员的密码。重置所用账号必须已有租户密码。新密码至少 12 个字符、最多 256 UTF-8 字节。
+
+当前密码错误返回 422，字段为 `current_password`。密码更换后，由原密码签发的其他会话失效，自助修改时保留本次会话。验证码、个人登录令牌和其他租户的会话各自维持原有有效期。两个接口均支持通过 `Idempotency-Key` 重试。
 
 ### 网页个人登录令牌
 
@@ -68,9 +75,10 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET/POST | `/members`，`/members/:id` | 成员台账与详情。创建时提交已有 OneX 用户的 `user_id`，成员返回 `disable` 动作时可更新 `status` 为 `disabled` 或 `active`。 |
+| GET/POST | `/members`，`/members/:id` | 成员台账与详情。仅户主可通过 `user_id` 添加已有 OneX 用户。成员返回 `disable` 动作时可更新 `status` 为 `disabled` 或 `active`。 |
+| PATCH | `/members/:id/password` | `{new_password}`，重置允许管理的本租户成员密码，204。 |
 | GET/POST | `/groups`，`/groups/:id` | 组 |
-| POST | `/invites` | `{role, group_id, max_uses, expires_in_ms}`，返回邀请码（只返回一次） |
+| POST | `/invites` | 仅户主使用 `{role, group_id, max_uses, expires_in_ms}` 生成成员邀请码（只返回一次）。 |
 | GET/PUT | `/contract` | 当前租户合约 |
 | GET | `/balance` | 余额、已预留、本月消耗 |
 | GET | `/quota/usage` | 本月配额用量（v0.12）。`?scope=member&id=` 或 `?scope=group&id=`，返回 `{scope, id, quota_milli, used_milli, reserved_milli, remaining_milli}`：`used_milli` 只含本月 `settle`，`reserved_milli` 是仍 active 的租约预留，`remaining_milli = quota_milli − used_milli − reserved_milli`（可为负，表示已被超出，上界是相关成员所有设备 active 租约之和）；`quota_milli` 为 null 时 `remaining_milli` 也为 null。台账行和 `/me.quota` 的 `month_used_milli` = `used_milli + reserved_milli`。owner、admin 可查全部；group_admin 只能查本组及子组；member 只能查自己。无权查看的对象与不存在的对象一律返回 404，不区分 |

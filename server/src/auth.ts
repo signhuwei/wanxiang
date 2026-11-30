@@ -24,6 +24,38 @@ type Session = { user_id: string; tenant_id: string | null; kind: Kind; expires_
 type LoginTokenLink = { id: string; expires_at: string };
 type ResumeDevice = { id: string; public_key: string; token_hash: string };
 type Tenant = { id: string; name: string; status: string; revision: number };
+type Credential = { password_hash: string };
+type Reader = Pick<Transaction, 'get'>;
+
+function newLoginPassword(value: unknown, name: 'password' | 'new_password') {
+  if (!validLoginPassword(value) || Array.from(value).length < 12) invalid(name);
+  return value;
+}
+
+function tenantCredential(sql: Reader, tenantId: string, userId: string) {
+  return sql.get<Credential>('SELECT password_hash FROM tenant_login_accounts WHERE tenant_id=? AND user_id=?', [tenantId, userId]);
+}
+
+function mayResetPassword(actor: Pick<Member, 'user_id' | 'role'>, subject: Member) {
+  return actor.user_id !== subject.user_id && subject.status === 'active' && subject.role !== 'owner'
+    && (actor.role === 'owner' || (actor.role === 'admin' && subject.role === 'member'));
+}
+
+export function canResetMemberPassword(store: Store, tenantId: string, actor: Pick<Member, 'user_id' | 'role'>, subject: Member) {
+  return mayResetPassword(actor, subject) && !!tenantCredential(store.system, tenantId, subject.user_id);
+}
+
+function auditPassword(sql: Transaction, actor: string, action: string, target: string, detail: Record<string, unknown>, at: number) {
+  sql.run('INSERT INTO platform_audit (id,actor,action,target,detail_json,at) VALUES (?,?,?,?,?,?)',
+    [`aud_${ulid()}`, actor, action, target, JSON.stringify(detail), iso(at)]);
+}
+
+function updateTenantPassword(sql: Transaction, tenantId: string, userId: string, previous: string, next: string, keepToken?: string) {
+  if (!sql.run('UPDATE tenant_login_accounts SET password_hash=? WHERE tenant_id=? AND user_id=? AND password_hash=?',
+    [next, tenantId, userId, previous]).changes) throw new ApiError('conflict');
+  sql.run(`DELETE FROM sessions WHERE tenant_id=? AND user_id=? AND tenant_password_login=1
+    AND login_token_id IS NULL AND (? IS NULL OR token_hash<>?)`, [tenantId, userId, keepToken ?? null, keepToken ?? null]);
+}
 
 function kind(value: unknown): Kind | undefined {
   if (value === undefined || value === 'web' || value === 'desktop') return value;
@@ -69,6 +101,7 @@ export function authRoutes(app: Hono, store: Store, opts: { codeSecret: string; 
   const pending = new Map<string, Promise<Response>>();
   const limitPasswordLogin = passwordLoginLimiter();
   const limitMasterLogin = passwordLoginLimiter();
+  const limitPasswordChange = passwordLoginLimiter();
   const tenant = (id: string, sql: Pick<Transaction, 'get'> = store.system) =>
     sql.get<Tenant>("SELECT id, name, status, revision FROM tenants WHERE id = ? AND status = 'active'", [id]);
   const user = (id: string) => store.system.get<User>('SELECT * FROM platform_users WHERE id = ?', [id]);
@@ -299,17 +332,17 @@ export function authRoutes(app: Hono, store: Store, opts: { codeSecret: string; 
     const body = await json(c);
     const name = normalizeLoginName(body.username);
     if (!name) invalid('username');
-    if (!validLoginPassword(body.password) || Array.from(body.password).length < 12) invalid('password');
+    const password = newLoginPassword(body.password, 'password');
     if (typeof body.revision !== 'number' || !Number.isSafeInteger(body.revision) || body.revision < 0) invalid('revision');
     const at = now();
-    const op = operation(c, codeSecret, at, id, [name.display, body.password, body.revision]);
+    const op = operation(c, codeSecret, at, id, [name.display, password, body.revision]);
     if (!op.key) invalid('Idempotency-Key');
     const cached = op.read(store.system);
     if (cached) return cached;
     const address = (c.env as Pick<Bun.Server<unknown>, 'requestIP'> | undefined)?.requestIP(c.req.raw)?.address ?? '';
     const release = limitMasterLogin(at, address, `configure:${id}`);
     try {
-      const digest = await hashLoginPassword(body.password);
+      const digest = await hashLoginPassword(password);
       return await store.system.write(sql => {
         requireMaster(sql, token, now());
         const cached = op.read(sql);
@@ -360,6 +393,99 @@ export function authRoutes(app: Hono, store: Store, opts: { codeSecret: string; 
     } finally { release(); }
   });
 
+  function memberAt(tenantId: string, userId: string) {
+    return store.tenant(tenantId).get<Member>('SELECT user_id, role, status FROM members WHERE user_id=?', [userId]);
+  }
+
+  function selfPassword(sql: Reader, identity: Session) {
+    const { tenant_id: tenantId, user_id: userId } = identity;
+    if (tenantId) {
+      if (!tenant(tenantId, sql) || memberAt(tenantId, userId)?.status !== 'active') throw new ApiError('forbidden');
+      return tenantCredential(sql, tenantId, userId);
+    }
+    if (identity.kind !== 'web' || !sql.get('SELECT 1 FROM platform_admins WHERE user_id=?', [userId])) throw new ApiError('forbidden');
+    return sql.get<Credential>('SELECT password_hash FROM master_login_accounts WHERE user_id=?', [userId]);
+  }
+
+  function resetAuthority(sql: Reader, token: string, subjectId: string, at: number) {
+    const identity = readSession(sql, token, at);
+    const { tenant_id: tenantId, user_id: userId } = identity;
+    if (!tenantId || !tenant(tenantId, sql)) throw new ApiError('forbidden');
+    const actor = memberAt(tenantId, userId);
+    if (actor?.status !== 'active' || (actor.role !== 'owner' && actor.role !== 'admin')) throw new ApiError('forbidden');
+    const subject = memberAt(tenantId, subjectId);
+    if (!subject) throw new ApiError('not_found');
+    if (!mayResetPassword(actor, subject)) throw new ApiError('forbidden');
+    const credential = tenantCredential(sql, tenantId, subjectId);
+    if (!credential) throw new ApiError('not_found');
+    return { actor, tenantId, credential };
+  }
+
+  app.patch('/v1/auth/password', async c => {
+    const at = now();
+    const token = tokenOf(c);
+    const identity = session(token, at);
+    const previous = selfPassword(store.system, identity);
+    if (!previous) throw new ApiError('not_found');
+    const body = await json(c);
+    const current = body.current_password;
+    if (!validLoginPassword(current)) invalid('current_password');
+    const password = newLoginPassword(body.new_password, 'new_password');
+    const op = operation(c, codeSecret, at, token, [current, password]);
+    const cached = op.read(store.system);
+    if (cached) return cached;
+    const address = (c.env as Pick<Bun.Server<unknown>, 'requestIP'> | undefined)?.requestIP(c.req.raw)?.address ?? '';
+    const release = limitPasswordChange(at, address, `change:${identity.tenant_id ?? 'master'}:${identity.user_id}`);
+    try {
+      if (!await verifyLoginPassword(current, previous.password_hash)) invalid('current_password');
+      const digest = await hashLoginPassword(password);
+      return await store.system.write(sql => {
+        const updatedAt = now();
+        const identity = readSession(sql, token, updatedAt);
+        const credential = selfPassword(sql, identity);
+        const replay = op.read(sql);
+        if (replay) return replay;
+        if (credential?.password_hash !== previous.password_hash) throw new ApiError('conflict');
+        const { tenant_id: tenantId, user_id: userId } = identity;
+        if (tenantId) {
+          updateTenantPassword(sql, tenantId, userId, previous.password_hash, digest, token);
+          auditPassword(sql, userId, 'auth.password.change', userId, { tenant_id: tenantId }, updatedAt);
+        } else {
+          sql.run('UPDATE master_login_accounts SET password_hash=?,revision=revision+1 WHERE user_id=?', [digest, userId]);
+          sql.run('DELETE FROM sessions WHERE user_id=? AND master_password_login=1 AND token_hash<>?', [userId, token]);
+          auditPassword(sql, userId, 'auth.master_password.change', userId, {}, updatedAt);
+        }
+        return op.complete(sql, { status: 204 });
+      });
+    } finally { release(); }
+  });
+
+  app.patch('/v1/members/:user_id/password', async c => {
+    const at = now();
+    const token = tokenOf(c);
+    const subjectId = field(c.req.param('user_id'), 'user_id');
+    const { actor, tenantId, credential } = resetAuthority(store.system, token, subjectId, at);
+    const body = await json(c);
+    const password = newLoginPassword(body.new_password, 'new_password');
+    const op = operation(c, codeSecret, at, `${tenantId}:${actor.user_id}`, [password]);
+    const cached = op.read(store.system);
+    if (cached) return cached;
+    const address = (c.env as Pick<Bun.Server<unknown>, 'requestIP'> | undefined)?.requestIP(c.req.raw)?.address ?? '';
+    const release = limitPasswordChange(at, address, `reset:${tenantId}:${actor.user_id}`);
+    try {
+      const digest = await hashLoginPassword(password);
+      return await store.system.write(sql => {
+        const updatedAt = now();
+        resetAuthority(sql, token, subjectId, updatedAt);
+        const replay = op.read(sql);
+        if (replay) return replay;
+        updateTenantPassword(sql, tenantId, subjectId, credential.password_hash, digest);
+        auditPassword(sql, actor.user_id, 'auth.password.reset', subjectId, { tenant_id: tenantId }, updatedAt);
+        return op.complete(sql, { status: 204 });
+      });
+    } finally { release(); }
+  });
+
   app.post('/v1/auth/select-tenant', async (c) => {
     const at = now();
     const token = tokenOf(c);
@@ -401,16 +527,23 @@ export function authRoutes(app: Hono, store: Store, opts: { codeSecret: string; 
     const s = session(tokenOf(c), now());
     const u = user(s.user_id)!;
     const is_platform_admin = !s.tenant_password_login && !!store.system.get('SELECT 1 FROM platform_admins WHERE user_id = ?', [s.user_id]);
-    if (!s.tenant_id) return c.json({ user: publicUser(u), tenant: null, role: null, agents: [], is_platform_admin,
-      actions: is_platform_admin ? platformCreateActions : [] });
+    if (!s.tenant_id) {
+      const actions: string[] = is_platform_admin ? [...platformCreateActions] : [];
+      if (is_platform_admin && s.kind === 'web' && store.system.get('SELECT 1 FROM master_login_accounts WHERE user_id=?', [s.user_id])) {
+        actions.push('change_password');
+      }
+      return c.json({ user: publicUser(u), tenant: null, role: null, agents: [], is_platform_admin, actions });
+    }
     const { t, m } = await requireMember(s.tenant_id, s.user_id);
     const db=store.tenant(t.id);
     const contract=readPolicyHot(db,s.user_id)??readContract(db);
     const binding = quotaBinding(store.tenant(t.id), s.user_id, now());
     const quota = { quota_milli: binding?.quota_milli ?? null, month_used_milli: binding?.used_milli ?? selfMonthUsage(store.tenant(t.id), s.user_id, now()),
       remaining_milli: binding?.remaining_milli ?? null, limited_by: binding?.limited_by ?? null };
+    const actions = tenantActions(m.role);
+    if (tenantCredential(store.system, t.id, s.user_id)) actions.push('change_password');
     return c.json({ user: publicUser(u), tenant: publicTenant(t, m), role: m.role, agents: contract ? JSON.parse(contract.allowed_agents_json) : [], is_platform_admin,
-      actions: tenantActions(m.role), quota, ...(s.tenant_password_login && { tenant_password_login: true }) });
+      actions, quota, ...(s.tenant_password_login && { tenant_password_login: true }) });
   });
 
   app.post('/v1/devices', async (c) => {

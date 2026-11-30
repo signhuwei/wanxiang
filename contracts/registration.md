@@ -17,10 +17,15 @@
 | GET、POST | `/v1/platform/tenant-registrations` | Master 分页查看、搜索和按状态筛选申请，或代为提交申请。 |
 | GET | `/v1/platform/tenant-registrations/:id` | Master 查看申请详情。 |
 | POST | `/v1/platform/tenant-registrations/:id/decision` | Master 提交 `{decision,revision,note?}`，decision 可为 `approved` 或 `rejected`。通过时开通租户与户主。拒绝时释放名称占用。两种结果均清理待审密码摘要并记录审计。 |
-| POST | `/v1/members/registrations` | 户主或管理员按合约席位开通成员。可提交 `role`、`group_id`，默认创建普通成员。只有户主可以开通管理员或组管。允许使用原有的成员角色管理功能调整角色。 |
+| POST | `/v1/platform/tenant-registration-invitations` | Master 提交 `{login_id}` 预留租户简称，返回 `{id,token,login_id}`。 |
+| POST | `/v1/tenant-registration-invitations/verify` | 户主输入邀请对应的简称并提交 `{token,login_id}`，返回已锁定的 `{login_id,proof}`。 |
+| POST | `/v1/tenant-registration-invitations/redeem` | 户主提交 `{token,proof,organization,owner}`，使用和 Master 代填相同的单位及户主字段，成功返回 `{id,tenant_id,login_id,status:"approved"}`，户主可立即用登记的密码登录。 |
+| POST | `/v1/members/registrations` | 仅租户户主可按合约席位开通成员。可提交 `role`、`group_id`，默认创建普通成员。成员角色由现有的成员角色管理接口维护。 |
 | GET、PATCH | `/v1/tenant/registration-profile` | 户主和管理员可以读单位档案，带当前 `revision` 更新地址、税号及账户。 |
 | POST | `/v1/auth/password-login` | 原请求仍为 `{tenant,username,password,kind?}`。新账号的 `username` 可为姓名、用户 ID、邮箱、手机号。Web、Desktop、CLI 共用服务端校验。 |
 
 写入请求必须提供 `Idempotency-Key`。申请中的 `organization` 使用 `name, login_id, address?, tax_id?, bank_account?`。户主和成员使用 `name, login_id, email, phone, password, occupation?, age?, gender?`。
 
-Master 审核通过后继续使用能力合约签发入口。已开通的户主可以登录，开通员工须先有生效合约及剩余席位。单独更新描述性单位档案不变更登录标识。原有验证码、邀请码、租户作用域和角色边界继续由各自的接口控制。
+邀请链接在 URL 片段中携带令牌。生成时在全平台按忽略大小写的简称预留，登记提交时服务端核对登记凭据与预留的简称。验证简称无需幂等键。成功开通后邀请只能用同一幂等键重试同一次提交。
+
+通过邀请开通或通过 Master 审核后，能力合约继续由 Master 签发。已开通的户主可以登录，开通员工须先有生效合约及剩余席位。旧成员添加入口和新成员邀请码的签发也只向户主开放。单独更新描述性单位档案不变更登录标识。

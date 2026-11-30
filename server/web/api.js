@@ -11,6 +11,12 @@ export class ApiError extends Error {
   }
 }
 
+const credentialPaths = new Set([
+  '/auth/password-login', '/auth/master-password-login', '/auth/password', '/auth/master-password', '/auth/token-login',
+  '/tenant-registrations', '/platform/tenant-registrations', '/members/registrations',
+  '/platform/tenant-registration-invitations', '/tenant-registration-invitations/verify', '/tenant-registration-invitations/redeem'
+])
+
 export function createApi({ baseUrl = '/v1', getToken = () => null, onUnauthorized = () => {}, fetchImpl = globalThis.fetch } = {}) {
   async function request(path, { method = 'GET', params, body, rawBody, idempotencyKey, signal, binary = false, contentType } = {}) {
     let url = baseUrl + path
@@ -36,7 +42,7 @@ export function createApi({ baseUrl = '/v1', getToken = () => null, onUnauthoriz
         headers,
         body: rawBody !== undefined ? rawBody : (body !== undefined ? JSON.stringify(body) : undefined),
         signal,
-        ...((binary || path === '/auth/password-login' || path === '/auth/master-password-login' || path === '/auth/master-password' || path === '/auth/token-login' || path === '/tenant-registrations' || path === '/platform/tenant-registrations' || path === '/members/registrations') && { redirect: 'error' })
+        ...((binary || credentialPaths.has(path) || /^\/members\/[^/]+\/password$/.test(path)) && { redirect: 'error' })
       })
     } catch (e) {
       if (e && e.name === 'AbortError') throw e
@@ -74,7 +80,9 @@ export function createApi({ baseUrl = '/v1', getToken = () => null, onUnauthoriz
       throw new ApiError({
         status: res.status,
         code: err.code || 'internal',
-        message: err.message || ('请求失败（HTTP ' + res.status + '）'),
+        message: path === '/auth/password' && err.detail?.fields?.includes('current_password')
+          ? '当前密码有误，请重新输入'
+          : err.message || ('请求失败（HTTP ' + res.status + '）'),
         detail: err.detail
       })
     }

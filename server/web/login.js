@@ -42,7 +42,7 @@ export function tenantChoiceList(tenants, select, onError) {
   return list
 }
 
-export function renderLogin(host, { api, mockOn, signal, setPendingToken, onSession }) {
+export function renderLogin(host, { api, mockOn, signal, tenantPrefill, setPendingToken, onSession }) {
   const wrap = el('div', 'login-wrap')
   const panel = el('div', 'login-panel')
   wrap.appendChild(panel)
@@ -100,6 +100,7 @@ export function renderLogin(host, { api, mockOn, signal, setPendingToken, onSess
   tenantInput.placeholder = '租户中文名称或 ID'
   tenantInput.autocapitalize = 'off'
   tenantInput.spellcheck = false
+  if (tenantPrefill) tenantInput.value = tenantPrefill
 
   const usernameInput = el('input')
   usernameInput.type = 'text'

@@ -269,6 +269,116 @@ async function setPassword(f: ServerFixture, tenantId: string, userId: string, s
   });
 }
 
+test('tenant password changes retain the current session and leave other credentials and tenants valid', async () => {
+  const f = await fixture();
+  const second = await seedTenant(f.store, { target: f.owner });
+  const current_password = 'Existing tenant password ';
+  const new_password = '新的 tenant password ';
+  await setPassword(f, f.tenantId, f.userId, 'First', 'owner', current_password);
+  await setPassword(f, second.tenantId, f.userId, 'Second', 'owner', current_password);
+  const login = (password: string, tenant = f.tenantId) => f.request(passwordLogin, { tenant, username: 'owner', password });
+  const session = async (tenant?: string) => {
+    const response = await login(current_password, tenant);
+    expect(response.status).toBe(200);
+    return (await response.json() as { token: string }).token;
+  };
+  const current = await session();
+  const other = await session();
+  const elsewhere = await session(second.tenantId);
+  const direct = await f.select(await f.login(f.owner, 'web'));
+  const personal = await f.request(personalTokens, { name: 'Independent credential' }, current, 'password-change-personal');
+  expect(personal.status).toBe(201);
+  const token = (await personal.json() as { token: string }).token;
+  const exchange = await f.request(tokenLogin, { token });
+  expect(exchange.status).toBe(200);
+  const independent = (await exchange.json() as { token: string }).token;
+  expect(await (await f.request('/me', undefined, current)).json()).toMatchObject({ actions: expect.arrayContaining(['change_password']) });
+
+  const change = (before: string, after: string, key?: string) =>
+    f.request('/auth/password', { current_password: before, new_password: after }, current, key, 'PATCH');
+  const wrong = await change('incorrect', new_password);
+  expect(wrong.status).toBe(422);
+  expect(await wrong.json()).toMatchObject({ error: { code: 'invalid', detail: { fields: ['current_password'] } } });
+  expect((await change(current_password, 'too short')).status).toBe(422);
+  const updated = await change(current_password, new_password, 'change-password');
+  expect(updated.status).toBe(204);
+  expect(await updated.text()).toBe('');
+  expect((await change(current_password, new_password, 'change-password')).status).toBe(204);
+  expect((await login(current_password)).status).toBe(401);
+  expect((await login(new_password.trim())).status).toBe(401);
+  expect((await login(new_password)).status).toBe(200);
+  expect((await login(current_password, second.tenantId)).status).toBe(200);
+  expect((await f.request('/me', undefined, other)).status).toBe(401);
+  for (const unaffected of [current, elsewhere, direct, independent]) expect((await f.request('/me', undefined, unaffected)).status).toBe(200);
+  expect(f.store.system.all("SELECT actor,target,detail_json FROM platform_audit WHERE action='auth.password.change'"))
+    .toEqual([{ actor: f.userId, target: f.userId, detail_json: JSON.stringify({ tenant_id: f.tenantId }) }]);
+});
+
+test('owners and admins reset existing passwords within their tenant and role boundaries', async () => {
+  const f = await fixture();
+  const current = 'Original member password';
+  const replacement = 'Replacement password!';
+  const add = async (role: 'admin' | 'member' | 'group_admin', name: string, configured = true) => {
+    const seeded = await seedTenant(f.store, { target: `${name}@example.test` });
+    await f.store.tenant(f.tenantId).write(sql => sql.run("INSERT INTO members(user_id,role,status) VALUES(?,?,'active')", [seeded.userId, role]));
+    if (configured) await setPassword(f, f.tenantId, seeded.userId, 'Primary', name, current);
+    return seeded;
+  };
+  const admin = await add('admin', 'manager');
+  const employee = await add('member', 'employee');
+  const supervisor = await add('group_admin', 'supervisor');
+  const otpOnly = await add('member', 'otp-only', false);
+  const outsider = await seedTenant(f.store, { target: 'outsider@example.test' });
+  const login = (username: string, password: string) => f.request(passwordLogin, { tenant: f.tenantId, username, password });
+  const adminToken = (await (await login('manager', current)).json() as { token: string }).token;
+  const employeeToken = (await (await login('employee', current)).json() as { token: string }).token;
+  const ownerToken = await f.select(await f.login(f.owner, 'web'));
+  const otpToken = await f.select(await f.login('otp-only@example.test', 'web'));
+  const reset = (actor: string, subject: string, key?: string) =>
+    f.request(`/members/${subject}/password`, { new_password: replacement }, actor, key, 'PATCH');
+
+  expect((await reset(adminToken, f.userId)).status).toBe(403);
+  expect((await reset(adminToken, admin.userId)).status).toBe(403);
+  expect((await reset(adminToken, supervisor.userId)).status).toBe(403);
+  expect((await reset(employeeToken, admin.userId)).status).toBe(403);
+  expect((await reset(ownerToken, outsider.userId)).status).toBe(404);
+  expect((await reset(ownerToken, otpOnly.userId)).status).toBe(404);
+  expect((await f.request('/me', undefined, otpToken)).status).toBe(200);
+  expect((await reset(adminToken, employee.userId, 'reset-employee')).status).toBe(204);
+  expect((await reset(adminToken, employee.userId, 'reset-employee')).status).toBe(204);
+  expect((await f.request('/me', undefined, employeeToken)).status).toBe(401);
+  expect((await login('employee', current)).status).toBe(401);
+  expect((await login('employee', replacement)).status).toBe(200);
+  expect((await reset(ownerToken, admin.userId)).status).toBe(204);
+  expect((await f.request('/me', undefined, adminToken)).status).toBe(401);
+  expect((await login('manager', replacement)).status).toBe(200);
+  expect(f.store.system.all("SELECT actor,target,detail_json FROM platform_audit WHERE action='auth.password.reset' ORDER BY id"))
+    .toEqual([employee.userId, admin.userId].map((target, index) => ({ actor: index ? f.userId : admin.userId,
+      target, detail_json: JSON.stringify({ tenant_id: f.tenantId }) })));
+});
+
+test('an existing Master changes its own password without losing its username or OTP session', async () => {
+  const f = await fixture();
+  await f.store.system.write(sql => sql.run('INSERT INTO platform_admins(user_id) VALUES(?)', [f.userId]));
+  const otp = await f.login(f.owner, 'web');
+  const username = 'master-self';
+  const password = 'Existing Master password';
+  const next = 'New Master password!';
+  expect((await f.request('/auth/master-password', { username, password, revision: 0 }, otp, 'master-self-setup', 'PUT')).status).toBe(200);
+  const login = (value: string) => f.request('/auth/master-password-login', { username, password: value });
+  const retain = (await (await login(password)).json() as { token: string }).token;
+  const expire = (await (await login(password)).json() as { token: string }).token;
+  expect(await (await f.request('/me', undefined, retain)).json()).toMatchObject({ actions: expect.arrayContaining(['change_password']) });
+  expect((await f.request('/auth/password', { current_password: password, new_password: next }, retain, undefined, 'PATCH')).status).toBe(204);
+  expect((await login(password)).status).toBe(401);
+  expect((await login(next)).status).toBe(200);
+  expect((await f.request('/me', undefined, expire)).status).toBe(401);
+  expect((await f.request('/me', undefined, otp)).status).toBe(200);
+  expect(await (await f.request('/auth/master-password', undefined, retain)).json()).toMatchObject({ username, revision: 2 });
+  expect(f.store.system.get("SELECT actor,target,detail_json FROM platform_audit WHERE action='auth.master_password.change'"))
+    .toEqual({ actor: f.userId, target: f.userId, detail_json: '{}' });
+});
+
 test('password login binds duplicate aliases to the one matching tenant and cannot create global credentials', async () => {
   const f = await fixture();
   const other = await seedTenant(f.store, { target: f.owner, name: 'Other test tenant', platformAdmin: true });
@@ -741,7 +851,10 @@ test('admin may manage ordinary members but cannot grant privileged roles', asyn
   expect(login.status).toBe(200);
   const admin = await f.select((await login.json() as { token: string }).token);
   expect(await (await f.request('/me', undefined, admin)).json()).toMatchObject({ role: 'admin',
-    actions: ['create_member', 'create_group', 'create_invite', 'assign_role:member'] });
+    actions: ['create_group', 'assign_role:member'] });
+  expect(await (await f.request('/members', undefined, admin)).json()).toMatchObject({ actions: [] });
+  expect((await f.request('/members', { user_id: 'usr_unattached', role: 'member' }, admin)).status).toBe(403);
+  expect((await f.request('/invites', { role: 'member', max_uses: 1, expires_in_ms: 60_000 }, admin)).status).toBe(403);
   expect((await f.request('/invites', { role: 'admin', max_uses: 1, expires_in_ms: 60_000 }, admin)).status).toBe(403);
 });
 
@@ -752,7 +865,8 @@ test('platform privileges are independent and provider secrets are never returne
   expect((await f.request('/platform/tenants', undefined, global)).status).toBe(403);
   await f.store.system.write((sql) => sql.run('INSERT INTO platform_admins (user_id) VALUES (?)', [f.userId]));
   expect(await (await f.request('/me', undefined, global)).json()).toMatchObject({ is_platform_admin: true,
-    actions: expect.arrayContaining(['topup', 'create_provider']) });
+    actions: expect.arrayContaining(['topup', 'create_provider', 'create_tenant_registration_invitation']) });
+  expect((await f.request('/members', { user_id: 'usr_unattached', role: 'member' }, global)).status).toBe(403);
   expect(await (await f.request('/platform/providers', undefined, global)).json()).toMatchObject({ items: [], actions: ['create_provider'] });
   expect((await f.request('/platform/tenants', undefined, scoped)).status).toBe(403);
   const secret = 'fake-secret-not-for-storage';

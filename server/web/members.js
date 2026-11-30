@@ -5,6 +5,7 @@ import { createLedger } from './ledger.js'
 import { invitePanel } from './groups.js'
 import { button, detailPanel, editForm } from './panel.js'
 import { renderForm } from './form.js'
+import { renderPasswordForm } from './account-password.js'
 import { formatMilli, formatDateTime, roleLabel, memberStatusLabel, formatQuotaUsage, quotaUsageLevel, QUOTA_HINT, parseQuotaEraserInput } from './format.js'
 import { showToast } from './toast.js'
 
@@ -21,7 +22,7 @@ const ROLE_OPTIONS = [
   { value: 'member', label: '成员' }
 ]
 
-export function renderMembersPage(host, { api, actions = [], policyManaged = false }) {
+export function renderMembersPage(host, { api, actions = [], policyManaged = false, signal: routeSignal }) {
   const grantable = ROLE_OPTIONS.filter(({value}) => actions.includes('assign_role:' + value))
   let ledger
   const open = detailPanel(host, () => ledger)
@@ -52,7 +53,8 @@ export function renderMembersPage(host, { api, actions = [], policyManaged = fal
   }
 
   function openMember(item) {
-    open(item.name, pane => renderDetail(pane.body, pane.foot, item.user_id, pane.changed, pane.signal))
+    open(item.name, pane => renderDetail(pane.body, pane.foot, item.user_id, pane.changed,
+      routeSignal ? AbortSignal.any([routeSignal, pane.signal]) : pane.signal))
   }
 
   function addMember() {
@@ -190,6 +192,15 @@ export function renderMembersPage(host, { api, actions = [], policyManaged = fal
           editBtn.addEventListener('click', () => paint('edit'))
           foot.appendChild(editBtn)
         }
+        if (actions.includes('reset_password')) {
+          foot.append(button('重置密码', () => {
+            renderPasswordForm({ body, foot, signal }, api, {
+              memberId: member.user_id,
+              close: () => paint('view'),
+              done: () => { paint('view'); showToast('成员密码已重置') }
+            })
+          }))
+        }
         if (actions.includes('disable')) {
           const isActive = member.status === 'active'
           const toggleBtn = el('button', isActive ? 'danger' : null, isActive ? '禁用' : '启用')
@@ -251,9 +262,11 @@ export function renderMembersPage(host, { api, actions = [], policyManaged = fal
 
   ledger = createLedger(host, {
     title: '成员',
+    signal: routeSignal,
     createLabel: '开通成员',
     createAction: 'create_member',
-    onCreate: grantable.length ? () => open('开通成员', pane => memberRegistration(pane,api,grantable)) : null,
+    onCreate: actions.includes('create_member') && grantable.length
+      ? () => open('开通成员', pane => memberRegistration(pane,api,grantable)) : null,
     rowKey: 'user_id',
     fetchPage,
     onOpen: openMember,

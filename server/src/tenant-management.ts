@@ -4,6 +4,7 @@ import { ulid } from 'ulid';
 import { tenantAuditActions } from './actions';
 import { allDesktopCapabilities, allowedAgentReleases, hasReleaseArtifacts, hasDesktopRuntime, qualifiedDesktopRelease, matchesPin, releaseIdentity, requiresDesktopQualification, type AgentPin, type AgentRelease } from './agent-catalog';
 import { ApiError, field, invalid, json, operation } from './api';
+import { canResetMemberPassword } from './auth';
 import { groupMonthUsage, monthUsageByGroup, monthUsageByUser, selfMonthUsage } from './billing';
 import { readHead, refreshPolicyForOrganization } from './policy-data';
 import { narrowVisibility, quotaConfigurable, readContract, readPins, stringList, validatePins, type Contract } from './capability-data';
@@ -46,10 +47,12 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   });
 
   const profile = (id: string) => store.system.get<Profile>('SELECT id, name, email, phone FROM platform_users WHERE id = ?', [id]);
-  const memberView = (row: MemberRow, role: string, month_used_milli: number, quota_configurable: boolean) => {
+  const memberView = (row: MemberRow, actor: { id: string; userId: string; role: string }, month_used_milli: number, quota_configurable: boolean) => {
     const user = profile(row.user_id);
+    const actions = canEditMember(actor.role, row.role) ? ['read', 'update', 'disable'] : ['read'];
+    if (canResetMemberPassword(store, actor.id, { user_id: actor.userId, role: actor.role }, row)) actions.push('reset_password');
     return { ...row, id: row.user_id, name: user?.name ?? row.user_id, email: user?.email ?? null, phone: user?.phone ?? null, quota_configurable,
-      month_used_milli, actions: canEditMember(role, row.role) ? ['read', 'update', 'disable'] : ['read'] };
+      month_used_milli, actions };
   };
   function manager(c: Context, at: number) {
     const actor = tenantActor(store, c, at);
@@ -88,7 +91,8 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   });
 
   app.get('/v1/members', (c) => {
-    const { db, role } = manager(c, opts.now());
+    const actor = manager(c, opts.now());
+    const { db, role } = actor;
     const p = pagination(c);
     const matching = p.query ? store.system.all<{ id: string }>(`SELECT id FROM platform_users
       WHERE instr(lower(name), lower(?)) OR instr(lower(coalesce(email, phone, '')), lower(?)) OR instr(id, ?)`, [p.query, p.query, p.query]) : [];
@@ -109,17 +113,18 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
     // 一次聚合查询取全体成员本月已用，避免每行各发两条查询（N+1）。
     const usage = monthUsageByUser(db, at);
     const quotaAllowed = quotaConfigurable(db);
-    return c.json(p.page(rows.map((row) => memberView(row, role, usage.get(row.user_id) ?? 0, quotaAllowed)), n, ['create_member']));
+    return c.json(p.page(rows.map((row) => memberView(row, actor, usage.get(row.user_id) ?? 0, quotaAllowed)), n, role === 'owner' ? ['create_member'] : []));
   });
   app.get('/v1/members/:id', (c) => {
     const at = opts.now();
-    const { db, id, role } = manager(c, at);
+    const actor = manager(c, at);
+    const { db, id } = actor;
     const row = db.get<MemberRow>('SELECT * FROM members WHERE user_id = ?', [c.req.param('id')]);
     if (!row) throw new ApiError('not_found');
     const registration = store.system.get<{ login_id:string; occupation:string|null; age:number|null; gender:string|null }>(`SELECT a.username AS login_id,r.occupation,r.age,r.gender
       FROM tenant_member_registrations r JOIN tenant_login_accounts a ON a.tenant_id=r.tenant_id AND a.user_id=r.user_id
       WHERE r.tenant_id=? AND r.user_id=?`,[id,row.user_id]);
-    return c.json({ ...memberView(row, role, selfMonthUsage(db, row.user_id, at), quotaConfigurable(db)),
+    return c.json({ ...memberView(row, actor, selfMonthUsage(db, row.user_id, at), quotaConfigurable(db)),
       ...(registration ? {registration} : {}) });
   });
   const writeMember = async (c: Context) => {
@@ -131,6 +136,7 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
     const op = operation(c, opts.codeSecret, at, actor.userId, body);
     const result = await actor.db.write((sql) => {
       const actorRole = writeRole(sql, actor);
+      if (!existingId && actorRole !== 'owner') throw new ApiError('forbidden');
       const previous = sql.get<MemberRow>('SELECT * FROM members WHERE user_id = ?', [id]);
       const role = body.role === undefined ? previous?.role ?? 'member' : enumField(body.role, 'role', roles);
       if (!canEditMember(actorRole, role) || (previous && !canEditMember(actorRole, previous.role))) throw new ApiError('forbidden');
@@ -162,7 +168,7 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
         refreshPolicyForOrganization(sql,actor.id,actor.userId,at);
       }
       return { member, response: op.complete(sql, { status: previous ? 200 : 201,
-        payload: memberView(member, actorRole, selfMonthUsage(sql, id, at), quotaAllowed) }) };
+        payload: memberView(member, { ...actor, role: actorRole }, selfMonthUsage(sql, id, at), quotaAllowed) }) };
     });
     if (result.member) {
       await store.system.write((sql) => indexMember(sql, actor.id, result.member!));
@@ -240,7 +246,7 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
     const expires_at = iso(at + int(body.expires_in_ms, 'expires_in_ms', 1, 365 * day));
     const op = operation(c, opts.codeSecret, at, actor.userId, body);
     const result = await actor.db.write((sql) => {
-      if (!canEditMember(writeRole(sql, actor), role)) throw new ApiError('forbidden');
+      if (writeRole(sql, actor) !== 'owner') throw new ApiError('forbidden');
       const cached = op.read(sql);
       if (cached) return { response: cached };
       const group_id = groupId(sql, body.group_id, 'group_id');

@@ -761,6 +761,7 @@ const diagJob = managed({ id: text, device_id: text, kind: { type: 'string', enu
   expires_at: nullableText, download_url: nullableText });
 
 const registrationPassword = { ...text, format: 'password', minLength: 12, maxLength: 256, writeOnly: true };
+const currentPassword = { ...registrationPassword, minLength: 1 };
 const registrationLoginId = { ...text, maxLength: 32, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$' };
 const registrationPerson = {
   name: { ...text, maxLength: 32 }, login_id: registrationLoginId, email: { ...text, format: 'email' }, phone: text,
@@ -776,6 +777,8 @@ const registrationReceipt = object({
   id: text, status: { type: 'string', enum: ['pending','approved','rejected'] }, tenant_login_id:registrationLoginId,
 },['id','status']);
 const registrationPath = { name:'id',in:'path',required:true,schema:text };
+const registrationHeaders = [{ ...headers[0], required: true }];
+const invitationProof = { ...token, description: '核对租户简称后签发的登记凭据' };
 const registrationWrite = { post: { summary:'提交租户登记',parameters:headers,requestBody:requestBody(registrationBody),
   responses:{202:response('等待审核',registrationReceipt),...status,429:error('提交过快')} } };
 
@@ -807,7 +810,18 @@ export const openapi = {
     '/v1/platform/tenant-registrations/{id}/decision': { post:{summary:'审核租户登记申请',security:bearer,parameters:[registrationPath,...headers],
       requestBody:requestBody(object({decision:{type:'string',enum:['approved','rejected']},revision:sequence,note:text},['decision','revision'])),
       responses:{200:response('审核结果',{type:'object'}),...status}} },
-    '/v1/members/registrations': { post:{summary:'按合约席位开通租户成员',security:bearer,parameters:headers,
+    '/v1/platform/tenant-registration-invitations': { post: { summary: 'Master 预留租户简称并生成一次性邀请',
+      security: bearer, parameters: registrationHeaders, requestBody: requestBody(object({ login_id: registrationLoginId })),
+      responses: { 201: response('已生成邀请', object({ id: text, token, login_id: registrationLoginId })), ...status } } },
+    '/v1/tenant-registration-invitations/verify': { post: { summary: '核对邀请对应的租户简称',
+      requestBody: requestBody(object({ token, login_id: registrationLoginId })),
+      responses: { 200: response('简称已确认', object({ login_id: registrationLoginId, proof: invitationProof })),
+        404: error('邀请或简称无效'), 429: error('验证过快'), ...status } } },
+    '/v1/tenant-registration-invitations/redeem': { post: { summary: '使用邀请开通租户和户主',
+      parameters: registrationHeaders, requestBody: requestBody(object({ token, proof: invitationProof, ...registrationBody.properties })),
+      responses: { 201: response('租户已开通', object({ id: text, tenant_id: tenantId, login_id: registrationLoginId,
+        status: { type: 'string', const: 'approved' } })), 404: error('邀请或登记凭据无效'), 429: error('提交过快'), ...status } } },
+    '/v1/members/registrations': { post:{summary:'租户户主按合约席位开通成员',security:bearer,parameters:headers,
       requestBody:requestBody(object({...registrationPerson,role:{type:'string',enum:['member','group_admin','admin']},group_id:text},['name','login_id','email','phone','password'])),
       responses:{201:response('成员已开通',{type:'object'}),...status}} },
     '/v1/tenant/registration-profile': {
@@ -826,6 +840,9 @@ export const openapi = {
       responses: { 200: response('租户范围的会话令牌', loginResponse), 401: status[401], 422: status[422],
         429: error('登录请求过快'), 500: status[500] },
     } },
+    '/v1/auth/password': { patch: { summary: '使用当前密码更换本人的登录密码', security: bearer, parameters: headers,
+      requestBody: requestBody(object({ current_password: currentPassword, new_password: registrationPassword })),
+      responses: { 204: response('密码已更换'), 404: error('没有可更换的密码'), 429: error('请求过快'), ...status } } },
     '/v1/auth/master-password-login': { post: { summary: '使用 Master 用户名与密码登录平台',
       requestBody: requestBody(object({ username: { ...text, minLength: 1, maxLength: 64 },
         password: { ...text, format: 'password', minLength: 1, maxLength: 256, writeOnly: true } })),
@@ -898,14 +915,18 @@ export const openapi = {
       responses: { 200: { description: '日志包二进制', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
         401: status[401], 403: status[403], 404: error('任务未完成、无权查看或保留期已过') } } },
     '/v1/members': { get: listOf(member, [{ name: 'role', in: 'query', schema: role },
-      { name: 'status', in: 'query', schema: { type: 'string', enum: ['active', 'disabled'] } }]), post: write(object(memberInput, ['user_id']), member, 'create') },
+      { name: 'status', in: 'query', schema: { type: 'string', enum: ['active', 'disabled'] } }]),
+      post: { ...write(object(memberInput, ['user_id']), member, 'create'), summary: '租户户主加入已有 OneX 用户' } },
     '/v1/members/{id}': { get: detailOf(member), ...Object.fromEntries(['post', 'patch'].map((method) =>
       [method, write(object({ ...memberInput, revision }, ['revision']), member, 'update', true)])) },
+    '/v1/members/{user_id}/password': { patch: { summary: '重置当前租户内的成员密码', security: bearer,
+      parameters: [{ ...idPath, name: 'user_id' }, ...headers], requestBody: requestBody(object({ new_password: registrationPassword })),
+      responses: { 204: response('密码已重置'), 404: error('成员或其密码不存在'), 429: error('请求过快'), ...status } } },
     '/v1/groups': { get: listOf(group), post: write(object(groupInput, ['name']), group, 'create') },
     '/v1/groups/{id}': { get: detailOf(group), ...Object.fromEntries(['post', 'patch'].map((method) =>
       [method, write(object({ ...groupInput, revision }, ['revision']), group, 'update', true)])) },
     '/v1/invites': { post: { ...write(object(inviteInput, ['role', 'max_uses', 'expires_in_ms']), invite, 'create'),
-      description: '首次成功返回邀请码；幂等重放返回 code_returned:false 且不再披露邀请码。' } },
+      description: '仅租户户主可创建成员邀请码。首次成功返回邀请码；幂等重放返回 code_returned:false。' } },
     '/v1/contract': { get: detailOf(contract, false), put: { ...write(object({
       ...contractInput, revision: sequence, agent_release_ids: { type: 'array', items: text },
     }, [...Object.keys(contractInput), 'revision']), contract, 'update'), deprecated: true } },

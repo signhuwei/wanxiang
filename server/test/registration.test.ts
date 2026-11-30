@@ -83,12 +83,13 @@ test('registration provisions a reviewed tenant, a seat-limited team and all pas
     expect(await call('/members/registrations',201,adminData,owner,'new-admin-after-reload')).toEqual(newAdmin);
     const admin=await login(organization.login_id,adminData.email,'admin');
     await call('/members/registrations',403,{...make('越权管理员','blocked',12),role:'admin'},admin);
-    const op=await call('/members/registrations',409,{...make('张 三','conflict',13)},admin);
+    const op=await call('/members/registrations',409,{...make('张 三','conflict',13)},owner);
     expect(op.error.detail.reason).toBe('member_login_name_in_use');
     const employee=make('陈 Ai 2','employee_7',20);
+    await call('/members/registrations',403,employee,admin);
     const raced=await Promise.allSettled([
-      call('/members/registrations',201,{...employee},admin),
-      call('/members/registrations',201,make('另一个员工','employee_8',21),admin)
+      call('/members/registrations',201,{...employee},owner),
+      call('/members/registrations',201,make('另一个员工','employee_8',21),owner)
     ]);
     expect(raced.filter(result=>result.status==='fulfilled')).toHaveLength(1);
     expect(raced.filter(result=>result.status==='rejected')[0]).toMatchObject({reason:expect.objectContaining({message:expect.stringContaining('got 403')})});
@@ -111,6 +112,99 @@ test('registration provisions a reviewed tenant, a seat-limited team and all pas
     const rejectedReg=await call(address,202,{...application,organization:{...organization,name:'另一个单位',login_id:'rejected'}});
     await call(masterAddress+'/'+rejectedReg.id+'/decision',200,{decision:'rejected',revision:1},platform);
     await call(address,202,{...application,organization:{...organization,name:'另一个单位',login_id:'rejected'}});
+  } finally {
+    store.close();
+    rmSync(dataDir,{recursive:true,force:true});
+  }
+});
+
+test('Master invitations reserve the login ID and provision exactly one owner after slug verification', async () => {
+  const dataDir=mkdtempSync(join(tmpdir(),'onex-registration-invitations-'));
+  const store=new Store(dataDir,4);
+  try {
+    const now=Date.now(), token=randomToken();
+    const { userId, tenantId }=await seedTenant(store,{target:'master@example.test',platformAdmin:true,now});
+    await store.system.write(sql=>{
+      sql.run("INSERT INTO sessions(token_hash,user_id,kind,expires_at) VALUES(?,?,'web',?)",[hash(token),userId,iso(now+3600000)]);
+      sql.run("UPDATE tenants SET short_name='Existing',short_name_key='existing' WHERE id=?",[tenantId]);
+    });
+    const app=new Hono(), opts={codeSecret:'registration.invitation.fixture',now:()=>now,dataDir};
+    app.onError((error,c)=>{ if(error instanceof ApiError)return c.json({error:error.body()},error.status); throw error; });
+    authRoutes(app,store,opts); registrationRoutes(app,store,opts); platformRoutes(app,store,opts);
+    const publicPath='/v1/tenant-registration-invitations', platformPath='/v1/platform/tenant-registration-invitations';
+    function call(path:string, body?:object, admin=false, key=randomToken()) {
+      const headers={'Idempotency-Key':key,...(admin&&{Authorization:'Bearer '+token}),...(body&&{'Content-Type':'application/json'})};
+      return app.request(path,{method:body?'POST':'GET',headers,body:body&&JSON.stringify(body)});
+    }
+    const password='Test invitation password 012';
+    const application={organization:{name:'新登记企业',login_id:'Onex-Acme'},
+      owner:{name:'王小明',login_id:'owner',email:'invite-owner@example.test',phone:'13812340000',password}};
+    const issue={login_id:application.organization.login_id};
+    expect((await call(platformPath,issue)).status).toBe(401);
+    expect((await call(platformPath,{login_id:'EXISTING'},true)).status).toBe(409);
+    const pending={...application,organization:{name:'待审核企业',login_id:'pending'}};
+    expect((await call('/v1/tenant-registrations',pending)).status).toBe(202);
+    expect((await call(platformPath,{login_id:'PENDING'},true)).status).toBe(409);
+
+    const created=await call(platformPath,issue,true,'issue');
+    expect(created.status).toBe(201);
+    expect(created.headers.get('cache-control')).toBe('no-store');
+    const invite=await created.json() as { id:string; token:string; login_id:string };
+    expect(invite.id).toMatch(/^tri_/);
+    expect(invite.login_id).toBe('Onex-Acme');
+    expect(invite.token).toMatch(/^[a-z0-9_-]{43}$/i);
+    expect(await (await call(platformPath,issue,true,'issue')).json()).toEqual(invite);
+    expect((await call(platformPath,{login_id:'ONEX-ACME'},true)).status).toBe(409);
+    expect(store.system.get('SELECT token_hash FROM tenant_registration_invitations WHERE id=?',[invite.id])).toEqual({token_hash:hash(invite.token)});
+    expect(JSON.stringify(store.system.all('SELECT * FROM idempotency'))).not.toContain(invite.token);
+    for (const path of ['/v1/tenant-registrations','/v1/platform/tenant-registrations']) {
+      expect((await call(path,application,path.startsWith('/v1/platform/'))).status).toBe(409);
+    }
+    expect((await call('/v1/platform/tenants',{name:'其他单位',short_name:'ONEX-ACME',owner_user_id:userId},true)).status).toBe(409);
+    expect((await call(publicPath+'/verify',{token:invite.token,login_id:'wrong'})).status).toBe(404);
+    expect((await call(publicPath+'/verify',{token:invite.token,login_id:'onex acme'})).status).toBe(422);
+    expect((await call(publicPath+'/verify',{token:randomToken(),login_id:invite.login_id})).status).toBe(404);
+    const verified=await call(publicPath+'/verify',{token:invite.token,login_id:'onex-ACME'});
+    expect(verified.status).toBe(200);
+    expect(verified.headers.get('cache-control')).toBe('no-store');
+    const proof=await verified.json() as { login_id:string; proof:string };
+    expect(proof.login_id).toBe(invite.login_id);
+    expect(proof.proof).toMatch(/^[a-z0-9_-]{43}$/i);
+    const redeem={...application,token:invite.token,proof:proof.proof};
+    expect((await call(publicPath+'/redeem',{...redeem,proof:randomToken()})).status).toBe(404);
+    expect((await call(publicPath+'/redeem',{...redeem,organization:{...application.organization,login_id:'other'}})).status).toBe(404);
+
+    const realTenant=store.tenant.bind(store);
+    let interruptProvisioning=true;
+    store.tenant=(id,create=false)=>{
+      if (create && interruptProvisioning) {
+        interruptProvisioning=false;
+        throw new ApiError('internal');
+      }
+      return realTenant(id,create);
+    };
+    expect((await call(publicPath+'/redeem',redeem,false,'interrupted')).status).toBe(500);
+    const staged=store.system.get<{registration_id:string}>('SELECT registration_id FROM tenant_registration_invitations WHERE id=?',[invite.id])!;
+    expect((await call(`/v1/tenant-registrations/${staged.registration_id}/status`)).status).toBe(404);
+    expect((await call(`/v1/platform/tenant-registrations/${staged.registration_id}`,undefined,true)).status).toBe(404);
+    expect((await call(publicPath+'/verify',{token:invite.token,login_id:invite.login_id})).status).toBe(200);
+    expect((await call(publicPath+'/redeem',{...redeem,owner:{...redeem.owner,email:'other@example.test'}})).status).toBe(409);
+
+    const [first,retry]=await Promise.all([call(publicPath+'/redeem',redeem,false,'finish'),call(publicPath+'/redeem',redeem,false,'finish')]);
+    expect(first.status).toBe(201);
+    expect(retry.status).toBe(201);
+    expect(first.headers.get('cache-control')).toBe('no-store');
+    const approved=await first.json() as { id:string; tenant_id:string; login_id:string; status:string };
+    expect(approved).toMatchObject({id:staged.registration_id,login_id:'Onex-Acme',status:'approved'});
+    expect(approved.tenant_id).toMatch(/^ten_/);
+    expect(await retry.json()).toEqual(approved);
+    expect((await call(publicPath+'/redeem',redeem,false,'again')).status).toBe(409);
+    expect((await call(publicPath+'/verify',{token:invite.token,login_id:invite.login_id})).status).toBe(404);
+    expect(store.system.get('SELECT password_hash FROM tenant_registrations WHERE id=?',[approved.id])).toEqual({password_hash:null});
+    const signedIn=await call('/v1/auth/password-login',{tenant:'ONEX-ACME',username:application.owner.email,password});
+    expect(signedIn.status).toBe(200);
+    expect(await signedIn.json()).toMatchObject({tenants:[{id:approved.tenant_id,role:'owner'}]});
+    expect(store.system.get('SELECT count(*) AS n FROM tenants WHERE short_name_key=?',['onex-acme'])).toEqual({n:1});
   } finally {
     store.close();
     rmSync(dataDir,{recursive:true,force:true});
