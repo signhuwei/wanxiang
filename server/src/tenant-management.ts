@@ -1,3 +1,4 @@
+import { assertLegacyMembershipAliases } from './registration-fields';
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { tenantAuditActions } from './actions';
@@ -112,10 +113,14 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   });
   app.get('/v1/members/:id', (c) => {
     const at = opts.now();
-    const { db, role } = manager(c, at);
+    const { db, id, role } = manager(c, at);
     const row = db.get<MemberRow>('SELECT * FROM members WHERE user_id = ?', [c.req.param('id')]);
     if (!row) throw new ApiError('not_found');
-    return c.json(memberView(row, role, selfMonthUsage(db, row.user_id, at), quotaConfigurable(db)));
+    const registration = store.system.get<{ login_id:string; occupation:string|null; age:number|null; gender:string|null }>(`SELECT a.username AS login_id,r.occupation,r.age,r.gender
+      FROM tenant_member_registrations r JOIN tenant_login_accounts a ON a.tenant_id=r.tenant_id AND a.user_id=r.user_id
+      WHERE r.tenant_id=? AND r.user_id=?`,[id,row.user_id]);
+    return c.json({ ...memberView(row, role, selfMonthUsage(db, row.user_id, at), quotaConfigurable(db)),
+      ...(registration ? {registration} : {}) });
   });
   const writeMember = async (c: Context) => {
     const body = await json(c);
@@ -134,6 +139,7 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
       if (existingId && !previous) throw new ApiError('not_found');
       if (!existingId && previous) throw new ApiError('conflict');
       if (!profile(id)) throw new ApiError('not_found');
+      if (!previous) assertLegacyMembershipAliases(store.system,actor.id,id);
       if (previous) expectRevision(body.revision, previous.revision);
       const group_id = body.group_id === undefined && previous ? previous.group_id : groupId(sql, body.group_id, 'group_id');
       if (role === 'group_admin' && !group_id) invalid('group_id');

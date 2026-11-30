@@ -277,7 +277,7 @@ try {
   await link('租户').waitFor()
   assert.equal(await link('平台').count(), 0)
   assert.equal(await page.locator('.tenant-name').innerText(), '合约联调租户')
-  await button('新增成员').click()
+  await button('加入已有用户').click()
   await label('已有用户 ID').fill(newMember.id)
   const memberCreated = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/members' && response.request().method() === 'POST')
   await button('添加成员').click()

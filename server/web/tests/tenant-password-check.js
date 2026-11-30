@@ -48,7 +48,7 @@ try {
   const button = name => page.getByRole('button', { name, exact: true })
   const account = page.locator('.account-menu summary')
   await page.goto('/')
-  await page.getByPlaceholder('租户 ID 或简称').fill(' OneC ')
+  await page.getByPlaceholder('租户中文名称或 ID').fill(' OneC ')
   await page.getByPlaceholder('用户名').fill(' TESTOWNER ')
   assert.equal(await page.getByPlaceholder('登录令牌').count(), 0)
   assert.equal(await button('验证码登录').isVisible(), false)
@@ -102,7 +102,7 @@ try {
     revoked.then(response => assert.equal(response.status(), 204)),
     (async () => {
       await button('退出').click({ timeout: 3000 })
-      await page.getByPlaceholder('租户 ID 或简称').waitFor({ timeout: 2000 })
+      await page.getByPlaceholder('租户中文名称或 ID').waitFor({ timeout: 2000 })
       assert.equal(await page.evaluate(() => localStorage.getItem('onex.session')), null)
       releaseLogout()
     })()

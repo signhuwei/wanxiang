@@ -11,6 +11,7 @@ import { modelPoolSummary } from './model-pool';
 import { modelPricingSummary } from './input-multiplier';
 import { indexMember, type Store, type Transaction } from './store';
 import { normalizeLoginName } from './tenant-passwords';
+import { assertOrganizationReservations, loginKey } from './registration-fields';
 import { channelLedgerRoutes } from './channel-ledger';
 import { syncProviderChannel } from './provider-channels';
 
@@ -204,11 +205,15 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
 
   const tenantColumns = 'id, name, short_name, owner_user_id, status, created_at, revision';
   list('/v1/platform/tenants', 'tenants', tenantColumns, "name || ' ' || id || ' ' || coalesce(short_name, '')", 'id', 'create_tenant');
+  const registeredTenant = (sql: Pick<Transaction,'get'>, id: string) => Boolean(
+    sql.get("SELECT 1 FROM tenant_registrations WHERE tenant_id=? AND status='approved'",[id]));
+  const tenantView = (sql: Pick<Transaction,'get'>, row: RecordRow) => ({...view(row),
+    ...(registeredTenant(sql,String(row.id)) ? { identity_locked:true } : {}) });
   app.get('/v1/platform/tenants/:id', (c) => {
     platformActor(store, c, opts.now());
     const row = store.system.get<RecordRow>(`SELECT ${tenantColumns} FROM tenants WHERE id = ?`, [c.req.param('id')]);
     if (!row) throw new ApiError('not_found');
-    return c.json(view(row));
+    return c.json(tenantView(store.system,row));
   });
   const provisioning = new Map<string, Promise<Response>>();
   const writeTenant = async (c: Context) => {
@@ -231,8 +236,14 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
         const row = { ...previous, name: text(body, previous, 'name'),
           short_name: body.short_name === undefined ? previous.short_name : shortName?.display ?? null,
           status: enumField(value(body, previous, 'status'), 'status', ['active', 'suspended']), revision: previous.revision + 1 };
+        if (row.name !== previous.name || row.short_name !== previous.short_name) {
+          if (registeredTenant(sql,requested)) {
+            throw new ApiError('conflict',{reason:'registered_identity_fixed'});
+          }
+          assertOrganizationReservations(sql,[loginKey(row.name)?.key,loginKey(row.short_name)?.key].filter((key): key is string => !!key));
+        }
         change(sql, 'tenants', body.short_name === undefined ? row : { ...row, short_name_key: shortName?.key ?? null }, 'id = ?', [requested]);
-        return { response: op.complete(sql, { status: 200, payload: view(row) }), changed: true };
+        return { response: op.complete(sql, { status: 200, payload: tenantView(sql,row) }), changed: true };
       });
       if (result.changed) opts.onConfigChange?.(requested);
       return result.response;
@@ -245,6 +256,8 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
       if (!store.system.get('SELECT 1 FROM platform_users WHERE id = ?', [owner])) invalid('owner_user_id');
       if (body.seat_limit !== undefined) invalid('seat_limit');
       const newStatus = enumField(body.status ?? 'active', 'status', ['active', 'suspended']);
+      const loginKeys = [loginKey(name)?.key,shortName?.key].filter((key): key is string => !!key);
+      assertOrganizationReservations(store.system,loginKeys);
       const id = `ten_${ulid()}`;
       const member = { user_id: owner, role: 'owner', status: 'active' };
       // Publish the directory only after the tenant facts have committed.
@@ -255,10 +268,11 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
         requirePlatform(sql, actor);
         const replay = op.read(sql);
         if (replay) return replay;
+        assertOrganizationReservations(sql,loginKeys);
         const row = { id, name, short_name: shortName?.display ?? null, owner_user_id: owner, status: newStatus, created_at: iso(at), revision: 1 };
         add(sql, 'tenants', { ...row, short_name_key: shortName?.key ?? null, db_file: `tenant-${id}.sqlite` });
         indexMember(sql, id, member);
-        return op.complete(sql, { status: 201, payload: view(row) });
+        return op.complete(sql, { status: 201, payload: tenantView(sql,row) });
       });
     };
     if (!op.key) return execute();
