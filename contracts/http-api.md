@@ -134,9 +134,10 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 
 ## 监察统计与 Parquet
 
-- `GET /v1/observe/statistics?from=YYYY-MM-DD&to=YYYY-MM-DD&agent=`。按北京时间自然日（两端含当日），缺省为最近 30 天，支持近 90 天以内不超过 30 日的区间。返回 `totals`、`daily`、`agents`、`as_of` 和 `actions`。计量包括新增会话、事件、用户轮次、请求、输入输出与缓存 token、毫橡皮及待结算请求。孤立用量归到 `unknown`。活跃人数按查询范围内去重，不能相加合计。
+- `GET /v1/observe/statistics?from=YYYY-MM-DD&to=YYYY-MM-DD&agent=&user_id=`。按北京时间自然日（两端含当日），缺省为最近 30 天，支持近 90 天以内不超过 30 日的区间。`user_id` 可选，指定不存在或不在当前可见范围的成员返回 404。返回 `totals`、`daily`、`agents`、`models`、`as_of` 和 `actions`。既有统计包括新增会话、事件、用户轮次、请求、输入输出与缓存 Token、毫橡皮及待结算请求。孤立用量归到 `unknown`。活跃人数按查询范围内去重，不能相加合计。
+- `models` 按模型统计通过同一日期、Agent 和成员过滤的用量。每行含模型 ID、显示名、活跃人数、请求条数、输入、输出、缓存读、缓存写、用量记录费用及待核验条数。没有可用 ID 的记录按留存型号归集。`repriced_requests` 和 `recomputed_milli` 汇总请求的最新历史重算结果，没有重算金额时 `recomputed_milli` 为 `null`。原用量记录费用对应请求记录，实际扣款沿用账本口径。
 - `GET /v1/observe/statistics/parquet` 使用相同过滤条件，返回按日期及 Agent 汇总的 Parquet。成功导出写入租户审计 `observe.statistics.export`。
-- 统计与会话摘要使用相同的当前可见范围。统计和导出只提供汇总字段，不返回正文、身份标识或原始用量单据。私有快照按租户隔离，从 SQLite 生成。配置 RustFS 时，每 15 分钟将活跃租户的最新快照同步至私有存储。DuckDB 执行 Parquet 查询，在线事件及计费仍写 SQLite。
+- 统计与会话摘要使用相同的当前可见范围。JSON 在 `user_id` 字段回显已通过授权的成员筛选值，未筛选时为 `null`。统计和导出只提供汇总字段，正文、原始用量单据和其他身份信息由各自接口按权限提供。私有快照按租户隔离，从 SQLite 生成。配置 RustFS 时，每 15 分钟将活跃租户的最新快照同步至私有存储。DuckDB 执行 Parquet 查询，在线事件及计费仍写 SQLite。
 
 ## Desktop 用户反馈
 

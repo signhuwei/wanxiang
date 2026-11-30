@@ -26,7 +26,9 @@ const statisticsParameters = [
   { name: 'from', in: 'query', schema: { type: 'string', format: 'date' } },
   { name: 'to', in: 'query', schema: { type: 'string', format: 'date' } },
   { name: 'agent', in: 'query', schema: { type: 'string', enum: [...observedAgents, 'unknown'] } },
+  { name: 'user_id', in: 'query', schema: text, description: '可见范围内的成员 ID。' },
 ];
+const dayQuery = { ...text, format: 'date' };
 const status = { 401: error('凭据无效或已过期'), 403: error('无权限或租户已满'), 409: error('版本不一致或幂等键已用于不同请求'), 422: error('参数无效'), 500: error('内部错误') };
 const bearer = [{ SessionToken: [] }];
 const headers = [{ name: 'Idempotency-Key', in: 'header', schema: { type: 'string', minLength: 1, maxLength: 128 }, description: '在记录有效期内重放成功结果。' }];
@@ -194,6 +196,11 @@ const contractPreview = (input: object, parameters: object[] = []) => ({
 const contractTenantPath = { name: 'tenant_id', in: 'path', required: true, schema: tenantId };
 const contractIdempotency = headers.map(header => ({ ...header, required: true }));
 const listItems = (items: object) => ({ type: 'array', items });
+const statisticsMetrics = {active_people:sequence,sessions:sequence,events:sequence,turns:sequence,requests:sequence,
+  input_tokens:sequence,output_tokens:sequence,cached_tokens:sequence,cost_milli:sequence,pending_usage:sequence};
+const statisticsModel = object({model_id:nullableText,model:text,active_people:sequence,requests:sequence,input_tokens:sequence,
+  output_tokens:sequence,cache_read_tokens:sequence,cache_write_tokens:sequence,cost_milli:sequence,pending_usage:sequence,
+  repriced_requests:sequence,recomputed_milli:nullable(sequence)});
 const policyRef = object({ id: text, version: revision });
 const policyValue = { oneOf: [boolean, sequence, text, listItems(text)] };
 const policyScope = { type: 'string', enum: ['tenant', 'group', 'member'] };
@@ -1068,11 +1075,14 @@ export const openapi = {
       month_cost_milli: sequence, last_active_at: nullableText, last_agent: nullableText,
       quota_milli: memberInput.quota_milli, month_used_milli: sequence })) },
     '/v1/observe/statistics': { get: { summary: '按北京时间读取会话与计量统计', security: bearer,
-      parameters: statisticsParameters, responses: { 200: { description: '选定区间的整体、每日及按 Agent 统计' }, 401: status[401], 403: status[403], 422: status[422] } } },
+      parameters: statisticsParameters, responses: { 200: response('选定区间的整体、每日、按 Agent 及按模型统计',
+        object({from:dayQuery,to:dayQuery,agent:nullableText,user_id:nullableText,as_of:timestamp,actions,totals:object(statisticsMetrics),
+          daily:listItems(object({day:dayQuery,...statisticsMetrics})),agents:listItems(object({agent:text,...statisticsMetrics})),models:listItems(statisticsModel)})),
+        401: status[401], 403: status[403], 404: error('成员不存在或不在可见范围内'), 422: status[422] } } },
     '/v1/observe/statistics/parquet': { get: { summary: '导出当前可见范围的 Parquet 汇总并记录审计', security: bearer,
       parameters: statisticsParameters, responses: { 200: { description: '按日期及 Agent 汇总', content: {
         'application/vnd.apache.parquet': { schema: { type: 'string', format: 'binary' } },
-      } }, 401: status[401], 403: status[403], 422: status[422] } } },
+      } }, 401: status[401], 403: status[403], 404: error('成员不存在或不在可见范围内'), 422: status[422] } } },
     '/v1/observe/sessions': { get: listOf(managed({ id: text, device_id: text, user_id: text, agent: text, agent_version: text, model: nullableText,
       started_at: text, ended_at: nullableText, event_count: sequence, turn_count: sequence, cost_milli: sequence, input_tokens: sequence, output_tokens: sequence,
       cache_read_tokens: sequence, cache_write_tokens: sequence, pending_usage_count: sequence }), [

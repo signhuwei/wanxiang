@@ -4,21 +4,36 @@ import { agentLabel, AGENT_OPTIONS, formatMilli } from './format.js'
 const columns = [['active_people', '活跃人数'], ['sessions', '新会话'], ['events', '会话事件'], ['turns', '对话轮数'], ['requests', '模型请求'],
   ['input_tokens', '输入 token'], ['output_tokens', '输出 token'], ['cached_tokens', '缓存 token'],
   ['cost_milli', '橡皮（粒）'], ['pending_usage', '待结算笔数']]
+const modelColumns = [['active_people', '活跃人数'], ['requests', '模型请求'], ['input_tokens', '输入 Token'], ['output_tokens', '输出 Token'],
+  ['cache_read_tokens', '缓存读 Token'], ['cache_write_tokens', '缓存写 Token'], ['cost_milli', '原用量记录费用（粒）'], ['pending_usage', '待核对请求']]
+const repricingColumns = [['repriced_requests', '重算覆盖请求'], ['recomputed_milli', '历史重算金额（粒）']]
 const snapshotTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' })
 const number = new Intl.NumberFormat('zh-CN')
-const metric = (key, value) => key === 'cost_milli' ? formatMilli(value ?? 0) : number.format(value ?? 0)
+function metric(key, value) {
+  if (value == null) return '—'
+  return key.endsWith('_milli') ? formatMilli(value) : number.format(value)
+}
 
-function table(label, dimension, rows, format) {
+function modelName(row) {
+  const display = row.model || row.model_id || '未归属模型'
+  if (!row.model_id || row.model_id === display) return display
+  const name = document.createDocumentFragment()
+  name.append(el('span', 'row-title', display), el('span', 'muted', ' · ' + row.model_id))
+  return name
+}
+
+function table(label, dimension, rows, format, metrics = columns, empty = '此区间暂无活动') {
   const section = el('section', 'statistics-table')
   section.append(el('h2', null, label))
   if (!rows.length) {
-    section.append(el('p', 'muted', '此区间暂无活动'))
+    section.append(el('p', 'muted', empty))
     return section
   }
   const container = el('div', 'statistics-scroll')
   const grid = el('table')
+  grid.setAttribute('aria-label', label)
   const head = el('thead'), header = el('tr')
-  for (const title of [dimension, ...columns.map(column => column[1])]) {
+  for (const title of [dimension, ...metrics.map(column => column[1])]) {
     const cell = el('th', null, title)
     cell.scope = 'col'
     header.append(cell)
@@ -27,9 +42,10 @@ function table(label, dimension, rows, format) {
   const body = el('tbody')
   for (const record of rows) {
     const row = el('tr')
-    const name = el('th', null, format(record))
+    const name = el('th')
+    name.append(format(record))
     name.scope = 'row'
-    row.append(name, ...columns.map(([key]) => el('td', null, metric(key, record[key]))))
+    row.append(name, ...metrics.map(([key]) => el('td', null, metric(key, record[key]))))
     body.append(row)
   }
   grid.append(head, body)
@@ -38,9 +54,14 @@ function table(label, dimension, rows, format) {
   return section
 }
 
-export function statisticsPage(host, api, signal) {
+export function statisticsPage(host, api, signal, userId) {
   host.classList.add('page')
-  host.append(el('h1', null, '监察统计'))
+  host.append(el('h1', null, userId ? '个人统计' : '监察统计'))
+  if (userId) {
+    const overview = el('a', 'link', '返回统计总览')
+    overview.href = '#/tenant/statistics'
+    host.append(overview)
+  }
   const form = el('form', 'statistics-filters')
   function input(label) {
     const field = el('label', null, label), control = el('input')
@@ -69,7 +90,7 @@ export function statisticsPage(host, api, signal) {
   const content = el('div', 'statistics-content')
   host.append(form, status, content)
   let selected
-  const filters = () => ({ from: from.value, to: to.value, agent: agent.value })
+  const filters = () => ({ from: from.value, to: to.value, agent: agent.value, user_id: userId })
   form.addEventListener('submit', event => { event.preventDefault(); void load() })
   async function load() {
     submit.disabled = exportButton.disabled = true
@@ -79,8 +100,8 @@ export function statisticsPage(host, api, signal) {
       if (signal.aborted) return
       from.value = data.from
       to.value = data.to
-      selected = { from: data.from, to: data.to, agent: data.agent }
-      exportButton.hidden = !data.actions.includes('export_parquet')
+      selected = { from: data.from, to: data.to, agent: data.agent, user_id: userId }
+      exportButton.hidden = !data.actions?.includes('export_parquet')
       const totals = el('dl', 'statistics-totals')
       for (const [key, label] of columns) {
         const item = el('div')
@@ -88,7 +109,10 @@ export function statisticsPage(host, api, signal) {
         totals.append(item)
       }
       status.textContent = '北京时间 · 数据截至 ' + snapshotTime.format(new Date(data.as_of))
-      content.replaceChildren(totals,
+      const models = data.models ?? []
+      const fields = models.some(row => Object.hasOwn(row, 'repriced_requests') || Object.hasOwn(row, 'recomputed_milli'))
+        ? [...modelColumns, ...repricingColumns] : modelColumns
+      content.replaceChildren(totals, table('按模型统计', '模型', models, modelName, fields, '此区间暂无模型用量'),
         table('每日统计', '日期', data.daily, row => row.day),
         table('按 Agent 统计', 'Agent', data.agents, row => row.agent === 'unknown' ? '未归属' : agentLabel(row.agent)))
     } catch(error) {

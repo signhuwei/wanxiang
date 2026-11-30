@@ -448,7 +448,7 @@ function route() {
       mountTabs(view,[['sessions','会话监察',(area,local)=>observePage(area,api,session,local)],
         ['shared','分享给我',(area,local)=>sharedSessions(area,api,local)]],signal)
     }
-    else if (hash === '#/tenant/statistics') statisticsPage(ws, api, lifecycle.signal)
+    else if (pageHash === '#/tenant/statistics') statisticsPage(ws, api, signal, new URLSearchParams(parameters).get('user_id'))
     else if (hash === '#/tenant/billing') {
       if (session.role === 'group_admin' || session.role === 'member') {
         quotaPolicyPage(ws, api, session, signal)

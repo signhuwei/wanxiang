@@ -1646,6 +1646,12 @@ test('statistics exports scoped daily aggregates without conversation bodies', a
   const employee = await f.select(employeeAuth.token);
   const ownDevice = await (await f.request('/devices', f.device, owner)).json() as DeviceReply;
   const memberDevice = await (await f.request('/devices', f.device, employee)).json() as DeviceReply;
+  await f.store.system.write(sql => {
+    sql.run(`INSERT INTO providers(id,name,protocol,base_url,secret_ciphertext,status)
+      VALUES ('statistics-provider','Statistics fixture','openai_chat','https://example.test',x'00','active')`);
+    sql.run(`INSERT INTO models(id,provider_id,upstream_name,display_name,context_window,status)
+      VALUES ('known-model','statistics-provider','known-raw','Current model title',4096,'active')`);
+  });
   await f.store.tenant(f.tenantId).write(sql => {
     const initial = '2027-01-31T15:59:59.999Z';
     const later = '2027-01-31T16:00:00.000Z';
@@ -1659,29 +1665,78 @@ test('statistics exports scoped daily aggregates without conversation bodies', a
         VALUES (?, ?, 1, 'user_message', ?, ?), (?, ?, 3, 'user_message', ?, ?)`,
       [id, device, at, '{"content":"private message"}', id, device, at, '{"content":"unacknowledged"}']);
       sql.run('INSERT INTO ingest_cursors (device_id, ack_seq) VALUES (?, 2)', [device]);
-      sql.run(`INSERT INTO usage (device_id, seq, request_id, session_id, model_id, input_tokens, output_tokens, cache_read_tokens,
+      sql.run(`INSERT INTO usage (device_id, seq, request_id, session_id, model_id, model, input_tokens, output_tokens, cache_read_tokens,
         cache_write_tokens, cost_milli, status, at, complete, settlement_status)
-        VALUES (?, 2, ?, ?, 'fake-model', 5, 3, 1, 0, ?, 'ok', ?, 1, 'reconciled')`, [device, id, id, cost, at]);
+        VALUES (?, 2, ?, ?, 'known-model', ?, 5, 3, 1, 2, ?, 'ok', ?, 1, 'reconciled')`, [device, id, id, `Alias: ${agent}`, cost, at]);
     }
+    sql.run(`INSERT INTO usage (device_id,seq,request_id,model_id,model,input_tokens,output_tokens,cache_read_tokens,
+      cache_write_tokens,cost_milli,status,at,complete,settlement_status)
+      VALUES (?,4,'orphan','legacy-raw','Observed legacy model',3,2,0,0,NULL,'ok',?,0,'unverified')`, [ownDevice.device_id, initial]);
   });
   const path = '/observe/statistics?from=2027-01-31&to=2027-02-01';
   expect(await (await f.request(path, undefined, owner)).json()).toMatchObject({
-    totals: { active_people: 2, sessions: 2, events: 2, turns: 2, cost_milli: 18 },
+    user_id: null,
+    totals: { active_people: 2, sessions: 2, events: 2, turns: 2, requests: 3, cost_milli: 18, cached_tokens: 6, pending_usage: 1 },
     daily: [{ day: '2027-01-31', cost_milli: 7 }, { day: '2027-02-01', cost_milli: 11 }],
+    models: [
+      { model_id: 'known-model', model: 'Current model title', active_people: 2, requests: 2, input_tokens: 10, output_tokens: 6,
+        cache_read_tokens: 2, cache_write_tokens: 4, cost_milli: 18, pending_usage: 0, repriced_requests: 0, recomputed_milli: null },
+      { model_id: null, model: 'Observed legacy model', active_people: 1, requests: 1, cost_milli: 0, pending_usage: 1, repriced_requests: 0, recomputed_milli: null },
+    ],
   });
   expect(await (await f.request(path, undefined, employee)).json()).toMatchObject({
     totals: { active_people: 1, sessions: 1, cost_milli: 11 },
     daily: [{ day: '2027-02-01', cost_milli: 11 }],
+    models: [{ model_id: 'known-model', requests: 1, cost_milli: 11 }],
   });
-  expect(await (await f.request(path + '&agent=claude-code', undefined, employee)).json()).toMatchObject({ totals: { cost_milli: 0 }, daily: [] });
+  expect(await (await f.request(path + '&agent=claude-code', undefined, employee)).json()).toMatchObject({ totals: { cost_milli: 0 }, daily: [], models: [] });
+  expect(await (await f.request(path + '&agent=unknown', undefined, owner)).json()).toMatchObject({ models: [{ model_id: null, model: 'Observed legacy model' }] });
+  const employeeFilter = `&user_id=${employeeAuth.user.id}`;
+  const ownFilter = `&user_id=${f.userId}`;
+  expect((await f.request(path + ownFilter, undefined, employee)).status).toBe(404);
+  expect((await f.request(path + '&user_id=missing-user', undefined, owner)).status).toBe(404);
+  expect((await f.request(path + '&user_id=', undefined, owner)).status).toBe(422);
   expect((await f.request('/observe/statistics?from=2027-02-30', undefined, owner)).status).toBe(422);
-  const exportFile = await f.request('/observe/statistics/parquet?from=2027-01-31&to=2027-02-01', undefined, employee);
+
+  // The next read must pick up both latest per-request snapshots despite the 60-second cache.
+  await f.store.tenant(f.tenantId).write(sql => {
+    for (const [revision, values] of [[1, [[ownDevice.device_id, 100], [memberDevice.device_id, 0]]], [2, [[ownDevice.device_id, 25]]]] as const) {
+      for (const [device, amount] of values) sql.run(`INSERT INTO commerce_repricing_rows(batch_revision,device_id,seq,request_id,model_id,at,
+        input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,status,recomputed_milli,rates_json,sale_basis_json)
+        SELECT ?,device_id,seq,request_id,model_id,at,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,'recomputed',?,'{}','{}'
+        FROM usage WHERE device_id=? AND seq=2`, [revision, amount, device]);
+      sql.run(`INSERT INTO commerce_repricing_batches(id,revision,through,reason,rules_json,summary_json,published_by,published_at,request_key,request_digest)
+        VALUES (?,?,?,'Statistics test','[]','{}','fixture',?,?,'fixture')`, [`historical-${revision}`, revision, '2027-01-31T16:00:00Z',
+        '2027-01-31T16:01:00Z', `key-${revision}`]);
+    }
+  });
+  expect(await (await f.request(path, undefined, owner)).json()).toMatchObject({
+    totals: { cost_milli: 18 }, models: [{ model_id: 'known-model', requests: 2, repriced_requests: 2, recomputed_milli: 25 },
+      { model_id: null, repriced_requests: 0, recomputed_milli: null }],
+  });
+  expect(await (await f.request(path + employeeFilter, undefined, owner)).json()).toMatchObject({
+    user_id: employeeAuth.user.id, actions: ['read', 'export_parquet'], totals: { active_people: 1, cost_milli: 11 },
+    models: [{ model_id: 'known-model', requests: 1, repriced_requests: 1, recomputed_milli: 0 }],
+  });
+  const exportPath = '/observe/statistics/parquet?from=2027-01-31&to=2027-02-01';
+  expect((await f.request(exportPath + ownFilter, undefined, employee)).status).toBe(404);
+  const exportFile = await f.request(exportPath + employeeFilter, undefined, owner);
   expect(exportFile.status).toBe(200);
   const parquet = Buffer.from(await exportFile.arrayBuffer());
   expect(parquet.subarray(0, 4).toString()).toBe('PAR1');
   expect(parquet.toString().includes('private message')).toBe(false);
   expect(readdirSync(join(f.dataDir, 'statistics'))).toEqual([`${f.tenantId}.parquet`]);
-  expect(f.store.tenant(f.tenantId).get("SELECT actor FROM audit WHERE action = 'observe.statistics.export'")).toEqual({ actor: employeeAuth.user.id });
+  expect(f.store.tenant(f.tenantId).get("SELECT actor,json_extract(detail_json,'$.user_id') user_id FROM audit WHERE action = 'observe.statistics.export'"))
+    .toEqual({ actor: f.userId, user_id: employeeAuth.user.id });
+  const { DuckDBConnection } = await import('@duckdb/node-api');
+  const connection = await DuckDBConnection.create();
+  try {
+    const exported = join(f.dataDir, 'scoped-export.parquet');
+    writeFileSync(exported, parquet);
+    const rows = (await connection.runAndReadAll('SELECT * FROM read_parquet($file)', { file: exported })).getRowObjectsJson();
+    expect(rows).toEqual([{ day: '2027-02-01', agent: 'kimi-code', active_people: 1, sessions: 1, events: 1, turns: 1,
+      requests: 1, input_tokens: 5, output_tokens: 3, cached_tokens: 3, cost_milli: 11, pending_usage: 0 }]);
+  } finally { connection.closeSync(); }
 }, 15_000);
 
 test('complete desktop installers can be staged and verified without enabling an unqualified runtime', async () => {

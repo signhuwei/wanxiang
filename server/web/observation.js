@@ -166,6 +166,11 @@ export async function observePage(host,api,session,signal) {
     fetchPage:({q,cursor,limit})=>{if(first&&!q&&!cursor){const data=first;first=null;return data}return api.get('/observe/people',{params:{q,cursor,limit},signal})},
     onOpen:p=>openPerson(p.name,pane=>{
       pane.body.classList.add('child-ledger'); reading=null
+      if (p.actions?.includes('read')) {
+        const stats = el('a', null, '按模型统计')
+        stats.href = '#/tenant/statistics?' + new URLSearchParams({ user_id: p.user_id })
+        pane.headActions.append(stats)
+      }
       let list
       const open=detailPanel(pane.body,()=>list,{live:true})
       sessions={host:pane.body,userId:p.user_id,list:list=createLedger(pane.body,{title:'会话',rowKey:'id',signal:pane.signal,openAction:'read_content',noOpenText:'无正文查看权限，可请户主开放',
