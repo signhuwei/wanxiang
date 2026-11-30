@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import fixture from '../../tests/fixtures/routing/p0-ab.json';
 import { ApiError } from '../src/api';
+import { commerceRoutes } from '../src/commerce';
 import { hash, iso, randomToken } from '../src/credentials';
 import { inputMultiplierRoutes } from '../src/input-multiplier';
 import { modelPoolRoutes } from '../src/model-pool';
+import { modelPricingRoutes } from '../src/model-pricing';
 import { platformRoutes } from '../src/platform-management';
 import { procurementRoutes } from '../src/procurement';
 import { ensureUser, seedTenant } from '../src/seed';
@@ -102,10 +104,12 @@ export async function setup() {
   const opts = { now: () => at, codeSecret: 'routing-fixture', dataDir: dir, onConfigChange: () => { configChanges++; } };
   platformRoutes(app, store, opts);
   modelPoolRoutes(app, store, opts);
+  modelPricingRoutes(app, store, opts);
   procurementRoutes(app, store, opts);
   inputMultiplierRoutes(app, store, opts);
-  const call = (token: string, path: string, payload?: unknown, key?: string) => app.request(`/v1/platform${path}`, {
-    method: payload === undefined ? 'GET' : 'POST',
+  commerceRoutes(app, store, opts);
+  const call = (token: string, path: string, payload?: unknown, key?: string, method = payload === undefined ? 'GET' : 'POST') => app.request(`/v1/platform${path}`, {
+    method,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(key && { 'Idempotency-Key': key }) },
     ...(payload !== undefined && { body: JSON.stringify(payload) }),
   });

@@ -117,6 +117,8 @@ export const dimensionLabel = key => DIMENSIONS.find(([k]) => k === key)?.[1] ??
 const PRICING_REASONS = {
   missing_input_quote: '缺输入报价', quote_expired: '报价已过期', invalid_input_unit: '报价单位无效',
   missing_fx_rate: '缺汇率', missing_fx: '缺汇率', fx_expired: '汇率已过期',
+  missing_official_price: '缺官方标价', official_price_expired: '官方标价已过期', missing_official_dimension: '官方未公布该维度',
+  derived_price_out_of_range: '推导单价超出范围',
   deployment_revision_mismatch: '报价对应的部署修订与池成员不一致', quote_deployment_revision_changed: '报价对应的部署修订已变化'
 }
 export const pricingReason = code => PRICING_REASONS[code] ?? reasonLabel(code)
@@ -217,8 +219,9 @@ export const rateBlocks = blocks
 
 // 商业方案的一行协议价。source_rate_key 为空：手填完整四项。
 // 有引用且四项全空：只发引用，由 Server 展开该版本。有引用且四项填齐：引用加显式价（编辑旧方案时保留）。
-export function modelPriceBody({ model_id, source_rate_key, amounts }, toMilli) {
+export function modelPriceBody({ model_id, source_rate_key, amounts, anchor_pricing }, toMilli) {
   if (!model_id) throw new Error('请选择协议价模型')
+  if (anchor_pricing) return { model_id, ...(source_rate_key && { source_rate_key }), anchor_pricing }
   const filled = RATE_FIELDS.filter(([key]) => String(amounts?.[key] ?? '').trim() !== '')
   if (source_rate_key && !filled.length) return { model_id, source_rate_key }
   if (source_rate_key && filled.length !== RATE_FIELDS.length) throw new Error(model_id + ' 引用费率版本时四项须全部留空或全部填写')
@@ -229,6 +232,7 @@ export function modelPriceBody({ model_id, source_rate_key, amounts }, toMilli) 
 // 已保存的方案行 → 表单行：保留原引用和展开后的四项，原样再发即不改价。
 export function priceRowFromSaved(price) {
   return { model_id: price.model_id, source_rate_key: price.source_rate_key ?? '',
+    ...(price.anchor_pricing && { anchor_pricing: price.anchor_pricing }),
     amounts: Object.fromEntries(RATE_FIELDS.map(([key]) => [key, blocks(price[milliKey(key)])])) }
 }
 
@@ -245,7 +249,9 @@ export function rateSourceOptions(model, originalKey) {
 export function planRateSummary(plan) {
   const prices = plan?.terms?.model_prices ?? []
   if (!prices.length) return '不含模型协议价'
-  return prices.map(p => p.model_id + ' ' + formatMultiplier(p.input_milli_per_mtok * 1000) + ' · ' + (p.source_rate_key ?? '方案手填')).join('；')
+  return prices.map(p => p.model_id + ' ' + formatMultiplier(p.input_milli_per_mtok * 1000) + ' · ' +
+    (p.anchor_pricing ? '官方标价 v' + p.anchor_pricing.anchor_revision + ' · ' + p.anchor_pricing.discount_ppm / 10000 + '% · ' +
+      (p.anchor_pricing.input_price_mode === 'integer' ? '按整数输入价签发' : '按精算价签发') : p.source_rate_key ?? '方案手填')).join('；')
 }
 
 export const rateAmountsText =rate => RATE_FIELDS.map(([key, label]) => label + ' ' + blocks(rate?.[milliKey(key)])).join(' · ') + ' 粒／百万 Token'

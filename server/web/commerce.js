@@ -5,7 +5,8 @@ import { eraserMilli, readPages } from './contract-controls.js'
 import { formatDateTime, formatMilli } from './format.js'
 import { idempotencyKey } from './idempotency.js'
 import { inputField } from './policy-controls.js'
-import { formatMultiplier, modelPriceBody, priceRowFromSaved, rateAmountsText, rateBlocks, rateSourceOptions } from './routing-format.js'
+import { commerceStatementPage } from './commerce-statement.js'
+import { dimensionLabel, formatMultiplier, modelPriceBody, priceRowFromSaved, pricingReason, rateAmountsText, rateBlocks, rateSourceOptions } from './routing-format.js'
 
 const base = '/platform/commerce'
 const prices = ['input', 'output', 'cache_read', 'cache_write']
@@ -45,6 +46,80 @@ function repeated(host, title, fields, initial) {
   host.append(outer)
   return () => [...forms.values()].map(f => f.collect())
 }
+
+function anchorEditor(api, signal, model, source, value) {
+  const host = el('section')
+  const grid = el('div', 'form-grid')
+  const result = el('div')
+  result.setAttribute('aria-live', 'polite')
+  const discount = el('input'), mode = el('select'), tier = el('input')
+  const saved = value.anchor_pricing
+  discount.value = saved ? String(saved.discount_ppm / 1000000) : '1'
+  for (const [id, name] of [['exact', '精算输入价（取整仅用于档位展示）'], ['integer', '按整数输入价签发']]) {
+    mode.append(Object.assign(el('option', null, name), { value: id }))
+  }
+  mode.value = saved?.input_price_mode ?? 'exact'
+  tier.value = saved?.input_price_mode === 'integer' ? String(saved.input_price_erasers) : ''
+  tier.inputMode = 'numeric'
+  tier.placeholder = '留空使用试算建议'
+  const tierField = inputField('签发整数输入价（粒／百万 Token）', tier)
+  tierField.hidden = mode.value !== 'integer'
+  grid.append(inputField('官方标价折扣系数（0 至 1）', discount), inputField('输入价签发方式', mode), tierField)
+  let pricing = saved, generation = 0
+  function render(settings, rates, calculated, display) {
+    result.replaceChildren(el('p', 'muted', '官方标价 v' + settings.anchor_revision +
+      (settings.fx_revision ? ' · 汇率 v' + settings.fx_revision : '') +
+      (display == null ? '' : ' · 精算展示档位 ' + display + '×') +
+      (settings.input_price_mode === 'integer' ? ' · 签发输入价 ' + settings.input_price_erasers + ' 粒／百万 Token' : '')))
+    table(result, '折扣售价（粒／百万 Token）', ['维度', '精算价', '签发价'], prices.map((key, i) => {
+      const field = key + '_milli_per_mtok'
+      return [labels[i], rateBlocks(calculated?.[field] ?? calculated?.[key]), rateBlocks(rates[field])]
+    }))
+  }
+  if (saved) render(saved, Object.fromEntries(prices.map(key => [key + '_milli_per_mtok',
+    eraserMilli(value.amounts[key], '已保存费率')])), null, null)
+  function invalidate() {
+    generation++
+    pricing = null
+    result.replaceChildren(el('p', 'notice', '请试算后发布方案。'))
+  }
+  const preview = button('试算折扣售价', async () => {
+    const mine = ++generation
+    pricing = null
+    preview.disabled = true
+    try {
+      if (!model.value) throw new Error('请先选择协议价模型')
+      const text = tier.value.trim()
+      const integer = mode.value === 'integer' && text ? Number(text) : null
+      if (integer !== null && (!/^\d+$/.test(text) || !Number.isSafeInteger(integer))) throw new Error('整数输入价须是非负整数')
+      const body = { model_id: model.value, discount_ppm: coefficient(discount.value), input_price_mode: mode.value,
+        ...(source.value && { source_rate_key: source.value }), ...(integer !== null && { input_price_erasers: integer }) }
+      result.replaceChildren(el('p', 'muted', '正在试算售价…'))
+      const data = await api.post(base + '/model-prices/preview', body, { signal })
+      if (signal.aborted || mine !== generation) return
+      pricing = data.anchor_pricing
+      render(pricing, data, data.calculated_rates, data.input_tier_erasers)
+    } catch (e) {
+      if (!signal.aborted && mine === generation) {
+        const reason = e.detail?.reason
+        const message = reason === 'official_price_incomplete' ? '官方标价缺少' + dimensionLabel(e.detail.dimension) + '维度。' :
+          reason ? pricingReason(reason) : e.message
+        result.replaceChildren(el('p', 'notice error', message))
+      }
+    } finally { preview.disabled = false }
+  })
+  discount.addEventListener('input', invalidate)
+  tier.addEventListener('input', invalidate)
+  mode.addEventListener('change', () => { tierField.hidden = mode.value !== 'integer'; invalidate() })
+  host.append(grid, preview, result)
+  return {
+    host, invalidate,
+    collect() {
+      if (!pricing) throw new Error('请先试算折扣售价')
+      return pricing
+    }
+  }
+}
 // 模型协议价：每行选模型和费率来源。引用来源只来自 current_source_rate_key（编辑时另含原引用），
 // 版本四项用倍率回读展示；四项留空只发引用，填齐则作为显式价随引用保存。
 function priceRows(host, api, signal, models, initial) {
@@ -67,6 +142,11 @@ function priceRows(host, api, signal, models, initial) {
     model.append(Object.assign(el('option', null, '请选择'), { value: '' }))
     for (const r of models) model.append(Object.assign(el('option', null, r.display_name + ' · ' + r.id), { value: r.id }))
     model.value = value.model_id ?? ''
+    const strategy = el('select')
+    strategy.append(Object.assign(el('option', null, '平台费率引用或手填'), { value: 'manual' }),
+      Object.assign(el('option', null, '按官方标价折扣'), { value: 'anchor' }))
+    strategy.value = value.anchor_pricing ? 'anchor' : 'manual'
+    const anchor = anchorEditor(api, signal, model, source, value)
     const inputs = Object.fromEntries(prices.map(key => {
       const input = el('input')
       input.value = value.amounts?.[key] ?? ''
@@ -104,21 +184,30 @@ function priceRows(host, api, signal, models, initial) {
       if (mine === seq) explain()
     }
     // 切到其他引用清空显式价；切回原引用或原手填恢复原值，原样保存不改价。
-    model.onchange = () => { fillSources(null); for (const k of prices) inputs[k].value = ''; readback() }
+    model.onchange = () => { fillSources(null); for (const k of prices) inputs[k].value = ''; anchor.invalidate(); readback() }
     source.onchange = () => {
       const back = model.value === value.model_id && source.value === (original ?? '')
       if (back) restore()
       else if (source.value) for (const k of prices) inputs[k].value = ''
+      anchor.invalidate()
       readback()
     }
     for (const k of prices) inputs[k].addEventListener('input', explain)
     fillSources(value.model_id ? (original ?? '') : null)
     const grid = el('div', 'form-grid')
-    grid.append(inputField('模型', model), inputField('费率来源', source, true),
-      ...prices.map((k, i) => inputField(labels[i] + '（粒 / 百万 Token）', inputs[k])))
+    const amounts = el('div', 'form-grid')
+    grid.append(inputField('模型', model), inputField('定价方式', strategy), inputField('费率来源', source, true))
+    amounts.append(...prices.map((k, i) => inputField(labels[i] + '（粒 / 百万 Token）', inputs[k])))
+    function showStrategy() {
+      const derived = strategy.value === 'anchor'
+      anchor.host.hidden = !derived
+      amounts.hidden = note.hidden = derived
+    }
+    strategy.addEventListener('change', showStrategy)
+    showStrategy()
     const entry = { collect: () => ({ model_id: model.value, source_rate_key: source.value || null,
-      amounts: Object.fromEntries(prices.map(k => [k, inputs[k].value])) }) }
-    row.append(grid, note, button('移除', () => { rows.delete(entry); row.remove() }, 'link'))
+      ...(strategy.value === 'anchor' ? { anchor_pricing: anchor.collect() } : { amounts: Object.fromEntries(prices.map(k => [k, inputs[k].value])) }) }) }
+    row.append(grid, amounts, note, anchor.host, button('移除', () => { rows.delete(entry); row.remove() }, 'link'))
     list.append(row)
     rows.add(entry)
     readback()
@@ -197,14 +286,22 @@ async function tierEditor(pane, api, signal) {
     send: (body, key) => api.put(base + '/model-tiers', body, { signal, idempotencyKey: key }) }))
 }
 export function commercePage(host, api, signal) {
-  let list
+  let list, canPublish = false
   const open = detailPanel(host, () => list)
   list = createLedger(host, { title: '商业计费方案', signal, createLabel: '发布方案', createAction: 'publish',
     onCreate: () => open('发布计费方案', p => planEditor(p, api, signal, null)),
-    onOpen: r => open(r.name + ' · v' + r.version, p => planEditor(p, api, signal, r)),
+    onOpen: r => open(r.name + ' · v' + r.version, p => {
+      if (canPublish) return planEditor(p, api, signal, r)
+      table(p.body, '模型协议价（粒／百万 Token）', ['模型', ...labels], (r.terms.model_prices ?? []).map(rate =>
+        [rate.model_id, ...prices.map(key => rateBlocks(rate[key + '_milli_per_mtok']))]))
+    }),
     columns: [{ key: 'name', title: '方案' }, { key: 'version', title: '版本' }, { title: '每月发放', render: r => blocks(r.terms.monthly_grant_milli) },
       { title: '月费', render: r => (r.terms.monthly_fee_fen / 100).toFixed(2) + ' 元' }, { title: '发布时间', render: r => formatDateTime(r.created_at) }],
-    fetchPage: ({ q, limit, cursor, signal }) => api.get(base + '/plans', { params: { q, limit, cursor }, signal }) })
+    fetchPage: async ({ q, limit, cursor, signal }) => {
+      const page = await api.get(base + '/plans', { params: { q, limit, cursor }, signal })
+      canPublish = page.actions?.includes('publish') === true
+      return page
+    } })
   host.querySelector('.toolbar')?.append(button('模型档位', () => open('模型价格档位', p => tierEditor(p, api, signal))))
 }
 function table(host, title, headers, rows) {
@@ -219,11 +316,17 @@ function table(host, title, headers, rows) {
 export async function commerceAccountPanel(pane, api, tenantId, signal) {
   const host = pane.body ?? pane
   const r = await api.get(tenantId ? base + '/tenants/' + encodeURIComponent(tenantId) : '/commerce/account', { signal })
+  if (signal?.aborted) return
   host.replaceChildren()
   const fields = ['计费方案', '当前月份', '月包可用', '永久余额可用', '已预留', '本月已扣月包', '本月已扣永久余额']
   const values = [r.plan ? r.plan.name + ' v' + r.plan.version : '按平台基础费率', r.month, blocks(r.package_available_milli), blocks(r.permanent_available_milli), blocks(r.reserved_milli),
     blocks(r.monthly_sources.package_used_milli), blocks(r.monthly_sources.permanent_used_milli)]
   editForm({ body: host, foot: el('div') }, { mode: 'view', fields: fields.map((label, i) => ({ label, key: String(i) })), values })
+  if (tenantId && r.actions?.includes('read_statement')) {
+    const open = detailPanel(host)
+    host.prepend(button('查看账单明细', () => open('账单明细', detail =>
+      commerceStatementPage(detail.body, api, AbortSignal.any([signal, detail.signal].filter(Boolean)), tenantId)), 'link'))
+  }
   table(host, '月包记录', ['月份', '发放额度', '已用', '预留', '到期未用', '月费'], r.packages.map(v => [v.month, blocks(v.grant_milli), blocks(v.used_milli), blocks(v.reserved_milli), blocks(v.expired_milli), (v.fee_fen / 100).toFixed(2) + ' 元']))
   table(host, '模型月预算', ['模型', '预算', '已用', '预留'], r.model_budgets.map(v => [v.model_id, blocks(v.monthly_milli), blocks(v.used), blocks(v.reserved)]))
   table(host, '模型档位', ['模型', '档位', '输出倍率'], r.tiers.models.map(v => [v.model_id, tierNames[v.tier], v.display_multiplier == null ? '暂无费率' : v.display_multiplier + '×']))

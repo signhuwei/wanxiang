@@ -1,7 +1,6 @@
 import { ulid } from 'ulid';
 import { readContract } from './capability-data';
-import { readPlan } from './commerce-data';
-import { commerceDisplay, commerceRates } from './commerce';
+import { commerceDisplay, commerceRates, rateKeys, readPlan, type ModelRate } from './commerce-data';
 import { tenantUpstreamTargets,platformUpstreamPriority,upstreamOrder } from './tenant-upstreams';
 import { balance } from './billing';
 import { iso } from './credentials';
@@ -23,8 +22,8 @@ type Subscription = DesktopCapabilities & { tenant: string; agentCache: boolean;
 type RouteRow = { model_id: string; route_model: string | null; upstream_model: string; provider_id: string; protocol: string;
   base_url: string; auth: string | null; proxy: string | null; name: string;
   context_window: number; max_output_tokens: number | null; maker_id: string | null;
-  input_milli_per_mtok: number; output_milli_per_mtok: number; cache_read_milli_per_mtok: number;
-  cache_write_milli_per_mtok: number; effective_from: string };
+  input_milli_per_mtok: number | null; output_milli_per_mtok: number | null; cache_read_milli_per_mtok: number | null;
+  cache_write_milli_per_mtok: number | null; effective_from: string | null };
 type Participant = { user_id: string; os: string; arch: string; public_key: string | null };
 
 export function allowedSearchTools(store: Store, policy: {
@@ -69,15 +68,19 @@ export function requiresPolicyRuntime(store: Store, policy: {
 export function effectiveModelConfig(store: Store, contract: { allowed_models_json: string; lease_budget_milli: number; commerce_plan_id?: string|null } | null, now: number) {
   const allowed = contract && contract.lease_budget_milli > 0 ? contract.allowed_models_json : '[]';
   const at = iso(now);
+  const plan = readPlan(store, contract);
+  const prices = new Map(plan?.terms.model_prices.map(price => [price.model_id, price]));
+  const anchored = [...prices.values()].filter(price => price.anchor_pricing).map(price => price.model_id);
   const rows = store.system.all<RouteRow>(`SELECT m.id AS model_id, m.route_model, m.upstream_name AS upstream_model,
     m.display_name AS name, m.context_window, m.max_output_tokens, identity.maker_id, p.id AS provider_id, p.protocol, p.base_url, p.auth, p.proxy,
     r.input_milli_per_mtok, r.output_milli_per_mtok, r.cache_read_milli_per_mtok, r.cache_write_milli_per_mtok, r.effective_from
     FROM models m JOIN providers p ON p.id = m.provider_id
     LEFT JOIN model_identity_revisions identity ON identity.model_id = m.id AND identity.identity_revision = m.current_identity_revision
-    JOIN rates r ON r.model_id = m.id AND r.effective_from = (
+    LEFT JOIN rates r ON r.model_id = m.id AND r.effective_from = (
       SELECT max(r2.effective_from) FROM rates r2 WHERE r2.model_id = m.id AND r2.effective_from <= ?
     ) WHERE m.status = 'active' AND p.status = 'active' AND p.protocol IN ('anthropic', 'openai_chat', 'openai_responses')
-    AND m.id IN (SELECT value FROM json_each(?)) ORDER BY m.id`, [at, allowed]);
+    AND m.id IN (SELECT value FROM json_each(?))
+    AND (r.model_id IS NOT NULL OR m.id IN (SELECT value FROM json_each(?))) ORDER BY m.id`, [at, allowed, JSON.stringify(anchored)]);
   const routes = rows.map(row => {
     const { model_id, route_model, upstream_model, provider_id, protocol, base_url, proxy } = row;
     const auth = row.auth ?? (protocol === 'anthropic' ? 'x_api_key' : 'bearer');
@@ -86,9 +89,12 @@ export function effectiveModelConfig(store: Store, contract: { allowed_models_js
       auth, ...(proxy && { proxy }), ...(row.maker_id && { maker_id: row.maker_id }),
       ...(inputCapabilities && { input_capabilities: inputCapabilities }) };
   });
-  const rates = commerceRates(store, contract, rows.map(({ model_id, input_milli_per_mtok, output_milli_per_mtok, cache_read_milli_per_mtok,
-    cache_write_milli_per_mtok, effective_from }) =>
-    ({ model_id, input_milli_per_mtok, output_milli_per_mtok, cache_read_milli_per_mtok, cache_write_milli_per_mtok, effective_from })));
+  const rates = commerceRates(store, contract, rows.map(row => {
+    const agreed = prices.get(row.model_id);
+    const values = Object.fromEntries(rateKeys.map(key => [key, row.effective_from ? row[key] : agreed?.[key]])) as ModelRate;
+    return { model_id: row.model_id, ...values,
+      effective_from: agreed?.anchor_pricing ? plan!.created_at : row.effective_from! };
+  }), plan);
   const models = rows.map((row, i) => ({ model_id: row.model_id, name: row.name, model: routes[i]!.model,
     provider_id: row.provider_id, protocol: row.protocol, rate: rates[i]! }));
   const modelLimits = Object.fromEntries(rows.filter(row => Number.isSafeInteger(row.context_window) && row.context_window > 0)

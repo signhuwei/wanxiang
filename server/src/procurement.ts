@@ -1,10 +1,11 @@
 import type { Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
-import { iso } from './credentials';
+import { hmac, iso } from './credentials';
 import { int, platformActor, type ManagementOptions } from './management';
-import { boundPage, conflict, currencyCode, decimalText, queryValue, replay, requirePlatformAdmin, routeIdPattern, strictObject,
-  utcTime } from './routing-http';
+import { applicableOfficialPrice, priceDimensions, procurementDeployment, readProcurementDefault, readProcurementOverride,
+  unitMultiplierPpm, type PriceDimension } from './model-pricing';
+import { boundPage, canonical, conflict, currencyCode, decimalText, queryValue, replay, requirePlatformAdmin, routeId, strictObject, utcTime } from './routing-http';
 import type { Store, Transaction } from './store';
 
 type Reader = Pick<Transaction, 'get' | 'all'>;
@@ -80,10 +81,13 @@ function quoteItems(sql: Reader, quoteId: string, revision: number) {
 }
 /** The immutable published form; replay returns exactly this. */
 function quoteRecord(sql: Reader, row: QuoteRow) {
+  const derived = sql.get<{ derivation_json: string }>('SELECT derivation_json FROM procurement_quote_derivations WHERE quote_id=? AND quote_revision=?',
+    [row.quote_id, row.quote_revision]);
   return {
     quote_id: row.quote_id, quote_revision: row.quote_revision, deployment_id: row.deployment_id, deployment_revision: row.deployment_revision,
     provider_id: row.provider_id, account_id: row.account_id, currency: row.currency, tariff_scope: { kind: row.tariff_scope_kind },
-    valid_from: row.valid_from, valid_until: row.valid_until, source: { kind: row.source_kind, reference: row.source_reference },
+    valid_from: row.valid_from, valid_until: row.valid_until, source: { kind: derived ? 'derived' : row.source_kind, reference: row.source_reference },
+    ...(derived && { derivation: JSON.parse(derived.derivation_json) }),
     reason: row.reason, items: quoteItems(sql, row.quote_id, row.quote_revision), published_by: row.published_by, published_at: row.published_at,
     actions: ['read'],
   };
@@ -136,18 +140,131 @@ function fxView(sql: Reader, row: FxRow) {
   return { ...fxRecord(row), lookup_until: lookupUntil(row.valid_until, next), superseded_from: next };
 }
 
-function deploymentHead(sql: Reader, deploymentId: string) {
-  const row = routeIdPattern.test(deploymentId) ? sql.get<{ deployment_id: string; provider_id: string; account_id: string; status: string;
-    current_revision: number }>('SELECT deployment_id, provider_id, account_id, status, current_revision FROM model_deployments WHERE deployment_id = ?',
-    [deploymentId]) : null;
-  if (!row) throw new ApiError('not_found');
-  return row;
-}
 const quoteHead = (sql: Reader, deploymentId: string) =>
   sql.get<{ quote_id: string; head_revision: number }>('SELECT quote_id, head_revision FROM procurement_quote_heads WHERE deployment_id = ?', [deploymentId]) ?? null;
 const fxHead = (sql: Reader, base: string) =>
   sql.get<{ head_revision: number }>("SELECT head_revision FROM procurement_fx_heads WHERE base_currency = ? AND quote_currency = 'CNY'", [base])?.head_revision ?? 0;
 const asOf = (value: string | undefined) => value === undefined ? undefined : utcTime(value, 'as_of');
+
+type QuoteWindow = { deployment_revision: number; expected_quote_revision: number; valid_from: string; valid_until: string | null; reason: string };
+type Deployment = ReturnType<typeof procurementDeployment>;
+type QuoteHead = ReturnType<typeof quoteHead>;
+
+function checkQuoteHead(sql: Reader, deployment: Deployment, draft: QuoteWindow) {
+  const head = quoteHead(sql, deployment.deployment_id);
+  const current = head?.head_revision ?? 0;
+  if (draft.expected_quote_revision !== current) throw conflict('revision_changed', current, ['quote_revision']);
+  if (deployment.status === 'archived') throw conflict('deployment_archived', current);
+  if (draft.deployment_revision !== deployment.current_revision) throw conflict('revision_changed', current, ['deployment_revision']);
+  if (head) {
+    const latest = sql.get<{ valid_from: string }>('SELECT valid_from FROM procurement_quotes WHERE quote_id=? AND quote_revision=?',
+      [head.quote_id, head.head_revision])!;
+    if (draft.valid_from <= latest.valid_from) throw new ApiError('invalid', { fields: ['valid_from'], issues: [{ code: 'valid_from_not_after_head' }] });
+  }
+  return head;
+}
+
+function writeQuote(sql: Transaction, deployment: Deployment, head: QuoteHead, draft: QuoteWindow & { currency: string; items: QuoteItem[] },
+  actor: string, at: number, reference: string | null, derivation?: Record<string, unknown>) {
+  const now = iso(at), quoteId = head?.quote_id ?? `quote_${ulid()}`, revision = (head?.head_revision ?? 0) + 1;
+  const id = deployment.deployment_id;
+  if (head) sql.run('UPDATE procurement_quote_heads SET head_revision=?,updated_at=? WHERE deployment_id=?', [revision, now, id]);
+  else sql.run('INSERT INTO procurement_quote_heads(deployment_id,quote_id,head_revision,updated_at) VALUES (?,?,?,?)', [id, quoteId, revision, now]);
+  sql.run(`INSERT INTO procurement_quotes (quote_id,quote_revision,deployment_id,deployment_revision,provider_id,account_id,currency,
+    tariff_scope_kind,valid_from,valid_until,source_kind,source_reference,reason,published_by,published_at)
+    VALUES (?,?,?,?,?,?,?,'deployment',?,?,'manual',?,?,?,?)`, [quoteId, revision, id, draft.deployment_revision,
+    deployment.provider_id, deployment.account_id, draft.currency, draft.valid_from, draft.valid_until, reference, draft.reason, actor, now]);
+  for (const item of draft.items) {
+    sql.run(`INSERT INTO procurement_quote_items (quote_id,quote_revision,dimension,rate_micro,quantity_basis,unit) VALUES (?,?,?,?,?,?)`,
+      [quoteId, revision, item.dimension, item.rate_micro, item.quantity_basis, item.unit]);
+  }
+  if (derivation) sql.run('INSERT INTO procurement_quote_derivations(quote_id,quote_revision,derivation_json) VALUES (?,?,?)',
+    [quoteId, revision, JSON.stringify(derivation)]);
+  sql.run('INSERT INTO platform_audit (id,actor,action,target,detail_json,at) VALUES (?,?,?,?,?,?)',
+    [`aud_${ulid()}`, actor, 'procurement_quote.publish', id, JSON.stringify({ quote_id: quoteId, quote_revision: revision,
+      deployment_revision: draft.deployment_revision, valid_from: draft.valid_from, valid_until: draft.valid_until, ...(derivation && { derived: true }) }), now]);
+  return quoteRecord(sql, sql.get<QuoteRow>('SELECT * FROM procurement_quotes WHERE quote_id=? AND quote_revision=?', [quoteId, revision])!);
+}
+
+function eligibleDeploymentModels(sql: Reader, deployment: Deployment) {
+  return sql.all<{ model_id: string; model_identity_revision: number; display_name: string }>(`
+    SELECT DISTINCT m.id model_id,m.current_identity_revision model_identity_revision,m.display_name
+    FROM models m JOIN model_discovery_matches a ON a.model_id=m.id AND a.identity_revision=m.current_identity_revision
+    WHERE a.deployment_id=? AND a.deployment_revision=? AND a.status='accepted' AND m.status='active' ORDER BY m.id`,
+    [deployment.deployment_id, deployment.current_revision]);
+}
+
+function derivedDraft(body: Record<string, unknown>, publish: boolean) {
+  strictObject(body, 'body', ['model_id', 'deployment_revision', 'expected_quote_revision', 'valid_from', 'valid_until', 'reason',
+    ...(publish ? ['preview_basis'] : [])]);
+  const valid_from = utcTime(body.valid_from, 'valid_from');
+  const valid_until = body.valid_until == null ? null : utcTime(body.valid_until, 'valid_until');
+  if (valid_until !== null && valid_until <= valid_from) invalid('valid_until');
+  return { model_id: body.model_id === undefined ? null : routeId(body.model_id, 'model_id'),
+    deployment_revision: int(body.deployment_revision, 'deployment_revision', 1),
+    expected_quote_revision: int(body.expected_quote_revision, 'expected_quote_revision'), valid_from, valid_until,
+    reason: field(body.reason, 'reason', 500) };
+}
+
+function quoteFx(sql: Reader, code: string, at: string) {
+  if (code === 'CNY') return { currency: code, revision: null, numerator: '1', denominator: '1' };
+  const lookup = applicableFx(sql, code, at);
+  if ('reason_code' in lookup) return lookup.reason_code;
+  return { currency: code, revision: lookup.fx.fx_revision, numerator: lookup.fx.rate_numerator, denominator: lookup.fx.rate_denominator };
+}
+
+function priceDerivation(sql: Reader, deployment: Deployment, draft: ReturnType<typeof derivedDraft>, opts: ManagementOptions, actor: string) {
+  checkQuoteHead(sql, deployment, draft);
+  const choices = eligibleDeploymentModels(sql, deployment);
+  const selected = draft.model_id !== null ? choices.find(model => model.model_id === draft.model_id)
+    : choices.length === 1 ? choices[0] : undefined;
+  if (!selected) throw conflict(draft.model_id !== null || !choices.length ? 'deployment_model_unmatched' : 'deployment_model_ambiguous');
+  const { model_id, model_identity_revision } = selected;
+  const anchor = applicableOfficialPrice(sql, model_id, draft.valid_from, model_identity_revision);
+  const official = 'reason_code' in anchor ? null : anchor.price;
+  const channel = readProcurementDefault(sql, deployment.provider_id, deployment.account_id);
+  const model = readProcurementOverride(sql, deployment);
+  const firstAbsolute = Object.values(model.overrides).find(rule => rule?.kind === 'absolute');
+  const currency = channel.currency ?? official?.currency ?? (firstAbsolute?.kind === 'absolute' ? firstAbsolute.currency : null);
+  const items: QuoteItem[] = [];
+  const blocking: { dimension: PriceDimension; code: string }[] = [];
+  const dimensions: Record<string, unknown>[] = [];
+  for (const dimension of priceDimensions) {
+    const rule = model.overrides[dimension];
+    const absolute = rule?.kind === 'absolute' ? rule : null;
+    const source = absolute ? 'absolute' : rule?.kind === 'ratio' ? 'model_ratio' : 'channel_default';
+    const baseRate = absolute?.rate_micro ?? official?.prices[dimension];
+    const baseCurrency = absolute?.currency ?? official?.currency;
+    const multiplier = absolute ? unitMultiplierPpm : rule?.kind === 'ratio' ? rule.ratio_ppm : channel.multiplier_ppm[dimension];
+    if (baseRate == null || !currency || !baseCurrency) {
+      blocking.push({ dimension, code: 'reason_code' in anchor ? anchor.reason_code : 'missing_official_dimension' });
+      continue;
+    }
+    const commonCurrency = baseCurrency === currency;
+    const from = commonCurrency ? null : quoteFx(sql, baseCurrency, draft.valid_from);
+    const to = commonCurrency ? null : quoteFx(sql, currency, draft.valid_from);
+    if (typeof from === 'string' || typeof to === 'string') {
+      blocking.push({ dimension, code: typeof from === 'string' ? from : typeof to === 'string' ? to : 'missing_fx' });
+      continue;
+    }
+    const numerator = BigInt(baseRate) * BigInt(multiplier) * BigInt(from?.numerator ?? '1') * BigInt(to?.denominator ?? '1');
+    const denominator = BigInt(unitMultiplierPpm) * BigInt(from?.denominator ?? '1') * BigInt(to?.numerator ?? '1');
+    const rate_micro = ((numerator + denominator - 1n) / denominator).toString();
+    if (rate_micro.length > 38) {
+      blocking.push({ dimension, code: 'derived_price_out_of_range' });
+      continue;
+    }
+    dimensions.push({ dimension, source, base_currency: baseCurrency, base_rate_micro: baseRate, multiplier_ppm: multiplier,
+      rate_micro, fx: from && to ? { from, to } : null });
+    items.push({ dimension, rate_micro, quantity_basis: 1_000_000, unit: 'token' });
+  }
+  const derivation = { model_id, model_identity_revision, official_price: official ? { revision: official.revision,
+    model_reference: official.model_reference, source_url: official.source_url, pricing_url: official.pricing_url, currency: official.currency } : null,
+    channel_default: channel, deployment_override_revision: model.revision, override_deployment_revision: model.override_deployment_revision,
+    dimensions, as_of: draft.valid_from, rounding: 'ceil' };
+  const preview_basis = 'qv_' + hmac(opts.codeSecret, ['procurement_quote_derivation', actor, deployment, canonical(draft), derivation, blocking]);
+  return { currency, items, derivation, blocking, preview_basis, actions: blocking.length ? [] : ['publish_derived_quote'] };
+}
 
 export function procurementRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   const P = '/v1/platform';
@@ -164,35 +281,36 @@ export function procurementRoutes(app: Hono, store: Store, opts: ManagementOptio
       requirePlatformAdmin(sql, actor);
       const cached = replay(op, sql);
       if (cached) return cached;
-      const deployment = deploymentHead(sql, deploymentId);
-      const head = quoteHead(sql, deploymentId);
-      const current = head?.head_revision ?? 0;
-      if (draft.expected_quote_revision !== current) throw conflict('revision_changed', current, ['quote_revision']);
-      if (deployment.status === 'archived') throw conflict('deployment_archived', current);
-      if (draft.deployment_revision !== deployment.current_revision) throw conflict('revision_changed', current, ['deployment_revision']);
-      if (head) {
-        const latest = sql.get<{ valid_from: string }>('SELECT valid_from FROM procurement_quotes WHERE quote_id = ? AND quote_revision = ?',
-          [head.quote_id, head.head_revision])!;
-        if (draft.valid_from <= latest.valid_from) throw new ApiError('invalid', { fields: ['valid_from'], issues: [{ code: 'valid_from_not_after_head' }] });
-      }
-      const now = iso(at);
-      const quoteId = head?.quote_id ?? `quote_${ulid()}`;
-      const revision = current + 1;
-      if (head) sql.run('UPDATE procurement_quote_heads SET head_revision = ?, updated_at = ? WHERE deployment_id = ?', [revision, now, deploymentId]);
-      else sql.run('INSERT INTO procurement_quote_heads (deployment_id, quote_id, head_revision, updated_at) VALUES (?, ?, ?, ?)', [deploymentId, quoteId, revision, now]);
-      sql.run(`INSERT INTO procurement_quotes (quote_id, quote_revision, deployment_id, deployment_revision, provider_id, account_id, currency,
-        tariff_scope_kind, valid_from, valid_until, source_kind, source_reference, reason, published_by, published_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'deployment', ?, ?, 'manual', ?, ?, ?, ?)`, [quoteId, revision, deploymentId, draft.deployment_revision,
-        deployment.provider_id, deployment.account_id, draft.currency, draft.valid_from, draft.valid_until, draft.source.reference, draft.reason, actor, now]);
-      for (const item of draft.items) {
-        sql.run(`INSERT INTO procurement_quote_items (quote_id, quote_revision, dimension, rate_micro, quantity_basis, unit) VALUES (?, ?, ?, ?, ?, ?)`,
-          [quoteId, revision, item.dimension, item.rate_micro, item.quantity_basis, item.unit]);
-      }
-      sql.run('INSERT INTO platform_audit (id, actor, action, target, detail_json, at) VALUES (?, ?, ?, ?, ?, ?)',
-        [`aud_${ulid()}`, actor, 'procurement_quote.publish', deploymentId, JSON.stringify({ quote_id: quoteId, quote_revision: revision,
-          deployment_revision: draft.deployment_revision, valid_from: draft.valid_from, valid_until: draft.valid_until }), now]);
-      const row = sql.get<QuoteRow>('SELECT * FROM procurement_quotes WHERE quote_id = ? AND quote_revision = ?', [quoteId, revision])!;
-      return op.complete(sql, { status: 201, payload: quoteRecord(sql, row) });
+      const deployment = procurementDeployment(sql, deploymentId);
+      const head = checkQuoteHead(sql, deployment, draft);
+      return op.complete(sql, { status: 201, payload: writeQuote(sql, deployment, head, draft, actor, at, draft.source.reference) });
+    });
+  });
+
+  app.post(`${P}/deployments/:deployment_id/quotes/derive/preview`, async c => {
+    const actor = platformActor(store, c, opts.now());
+    const draft = derivedDraft(await json(c), false);
+    const deployment = procurementDeployment(store.system, c.req.param('deployment_id'));
+    return c.json(priceDerivation(store.system, deployment, draft, opts, actor));
+  });
+
+  app.post(`${P}/deployments/:deployment_id/quotes/derive/publish`, async c => {
+    const at = opts.now(), actor = platformActor(store, c, at), body = await json(c);
+    const draft = derivedDraft(body, true), previewBasis = field(body.preview_basis, 'preview_basis', 128);
+    const op = operation(c, opts.codeSecret, at, actor, [draft, previewBasis]);
+    if (!op.key) invalid('Idempotency-Key');
+    const id = c.req.param('deployment_id');
+    return store.system.write(sql => {
+      requirePlatformAdmin(sql, actor);
+      const cached = replay(op, sql);
+      if (cached) return cached;
+      const deployment = procurementDeployment(sql, id);
+      const current = priceDerivation(sql, deployment, draft, opts, actor);
+      if (current.preview_basis !== previewBasis) throw conflict('procurement_preview_changed');
+      if (!current.currency || current.blocking.length) throw new ApiError('invalid', { issues: current.blocking });
+      const quote = writeQuote(sql, deployment, quoteHead(sql, id), { ...draft, currency: current.currency, items: current.items },
+        actor, at, null, current.derivation);
+      return op.complete(sql, { status: 201, payload: quote });
     });
   });
 
@@ -200,15 +318,17 @@ export function procurementRoutes(app: Hono, store: Store, opts: ManagementOptio
     const actor = platformActor(store, c, opts.now());
     const deploymentId = c.req.param('deployment_id');
     const sql = store.system;
-    const deployment = deploymentHead(sql, deploymentId);
+    const deployment = procurementDeployment(sql, deploymentId);
     const when = asOf(queryValue(c, 'as_of'));
     const p = boundPage(c, opts.codeSecret, actor, { deploymentId, as_of: when ?? null });
     const head = quoteHead(sql, deploymentId);
     const total = head?.head_revision ?? 0;
     const rows = head ? sql.all<QuoteRow>(`SELECT * FROM procurement_quotes WHERE quote_id = ? ORDER BY quote_revision DESC LIMIT ? OFFSET ?`,
       [head.quote_id, p.limit, p.offset]) : [];
-    const result: Record<string, unknown> = { ...p.page(rows.map((row) => quoteView(sql, row)), total,
-      deployment.status === 'archived' ? [] : ['publish_quote']), deployment_revision: deployment.current_revision, head_revision: total };
+    const eligible_models = eligibleDeploymentModels(sql, deployment);
+    const actions = ['read_procurement_override', ...(deployment.status === 'archived' ? [] : ['publish_quote', ...(eligible_models.length ? ['derive_quote'] : [])])];
+    const result: Record<string, unknown> = { ...p.page(rows.map((row) => quoteView(sql, row)), total, actions),
+      deployment_revision: deployment.current_revision, head_revision: total, eligible_models };
     if (when !== undefined) {
       const found = applicableQuote(sql, deploymentId, deployment.current_revision, when);
       result.applicable = 'items' in found ? quoteView(sql, found.quote) : null;
@@ -222,7 +342,7 @@ export function procurementRoutes(app: Hono, store: Store, opts: ManagementOptio
     const raw = c.req.param('quote_revision');
     if (!/^[1-9]\d{0,15}$/.test(raw)) throw new ApiError('not_found');
     const deploymentId = c.req.param('deployment_id');
-    deploymentHead(store.system, deploymentId);
+    procurementDeployment(store.system, deploymentId);
     const row = store.system.get<QuoteRow>(`SELECT q.* FROM procurement_quotes q JOIN procurement_quote_heads h ON h.quote_id = q.quote_id
       WHERE h.deployment_id = ? AND q.quote_id = ? AND q.quote_revision = ?`, [deploymentId, c.req.param('quote_id'), Number(raw)]);
     if (!row) throw new ApiError('not_found');

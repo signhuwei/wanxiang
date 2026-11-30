@@ -284,7 +284,7 @@ export function platformPolicyContracts(host, api, signal) {
           tenant.balance = result.balance
           return tenant.balance
         },
-        account: accountPane=>commerceAccountPanel(accountPane.body,api,row.tenant_id,signal),
+        account: accountPane => commerceAccountPanel(accountPane, api, row.tenant_id, AbortSignal.any([signal, accountPane.signal])),
         onChange: pane.changed
       })
       const sign = signaturesPage(signatures, api, endpoint, tenant, () => {

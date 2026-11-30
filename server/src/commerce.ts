@@ -1,11 +1,13 @@
 import type { Hono } from 'hono';
 import { ulid } from 'ulid';
+import { deriveSalesPrice } from './anchor-sales';
 import { ApiError, field, invalid, json, operation } from './api';
 import { isTenantId } from './auth';
 import { balance } from './billing';
 import { iso, monthBounds } from './credentials';
 import { int, pagination, platformActor, tenantActor, type ManagementOptions } from './management';
-import { commerceMonth, grantPackage, modelUsage, packageFunds, parseTerms, parseTiers, planRow, readPlan, tierTable, type Plan } from './commerce-data';
+import { commerceMonth, grantPackage, modelId, modelUsage, packageFunds, parseTerms, parseTiers, planRow, priceSource, readPlan, tierTable, type Plan } from './commerce-data';
+import { commerceStatement } from './commerce-statement';
 import { settlePendingTools } from './commerce-tools';
 import { readEffective } from './policy-data';
 import type { Store, Transaction } from './store';
@@ -40,12 +42,21 @@ function account(store: Store, tenant: string, sql: Transaction, at: number) {
     model_budgets: (plan?.terms.model_budgets ?? []).map(r => ({ ...r, ...modelUsage(sql, r.model_id, month) })), tiers: tierTable(store, at, plan),
     tool_calls: sql.all(`SELECT release_id,native_id,source_kind,fee_milli,called_at,settled_at,
       CASE WHEN source_kind='http_search' AND status='awaiting_result' AND reserved_until<=? THEN 'failed' ELSE status END status
-      FROM commerce_tool_calls ORDER BY called_at DESC LIMIT 100`, [iso(at)]), actions: ['read']
+      FROM commerce_tool_calls ORDER BY called_at DESC LIMIT 100`, [iso(at)]), actions: ['read', 'read_statement']
   };
 }
 type PlanRow = Parameters<typeof planRow>[0];
 export function commerceRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   const path = '/v1/platform/commerce/plans';
+  app.post('/v1/platform/commerce/model-prices/preview', async c => {
+    const at = opts.now();
+    platformActor(store, c, at);
+    const draft = await json(c);
+    const model_id = modelId(store.system, draft.model_id);
+    const source = priceSource(store.system, model_id, draft.source_rate_key);
+    return c.json({ model_id, ...(source && { source_rate_key: source.key }),
+      ...deriveSalesPrice(store.system, model_id, draft, iso(at), false), actions: ['read'] });
+  });
   app.get(path, c => {
     platformActor(store, c, opts.now());
     const pg = pagination(c), filter = " WHERE instr(lower(name || ' ' || plan_id),lower(?))>0";
@@ -65,7 +76,9 @@ export function commerceRoutes(app: Hono, store: Store, opts: ManagementOptions)
       const latest = id ? sql.get<{ n: number }>('SELECT max(version) n FROM commerce_plans WHERE plan_id=?', [id])?.n : 0;
       if (id && !latest) throw new ApiError('not_found');
       if (latest !== expected) throw new ApiError('conflict', { version: latest });
-      const plan: Plan = { id: 'cmp_' + ulid(), plan_id: id ?? 'plan_' + ulid(), version: expected + 1, name, terms: parseTerms(sql, body.terms), created_at: iso(at), created_by: actor };
+      const created_at = iso(at);
+      const plan: Plan = { id: 'cmp_' + ulid(), plan_id: id ?? 'plan_' + ulid(), version: expected + 1, name,
+        terms: parseTerms(sql, body.terms, created_at), created_at, created_by: actor };
       sql.run('INSERT INTO commerce_plans VALUES(?,?,?,?,?,?,?)', [plan.id, plan.plan_id, plan.version, name, JSON.stringify(plan.terms), plan.created_at, actor]);
       sql.run('INSERT INTO platform_audit VALUES(?,?,?,?,?,?)', ['aud_' + ulid(), actor, 'commerce.plan.publish', plan.id, JSON.stringify({ plan_id: plan.plan_id, version: plan.version }), plan.created_at]);
       return op.complete(sql, { status: 201, payload: plan });
@@ -95,6 +108,17 @@ export function commerceRoutes(app: Hono, store: Store, opts: ManagementOptions)
     const id = c.req.param('tenant_id');
     if (!isTenantId(id) || !store.system.get('SELECT 1 FROM tenants WHERE id=?', [id])) throw new ApiError('not_found');
     return c.json(await store.tenant(id).write(sql => account(store, id, sql, at)));
+  });
+  app.get('/v1/platform/commerce/tenants/:tenant_id/statement', c => {
+    platformActor(store, c, opts.now());
+    const id = c.req.param('tenant_id');
+    if (!isTenantId(id) || !store.system.get('SELECT 1 FROM tenants WHERE id=?', [id])) throw new ApiError('not_found');
+    return c.json(commerceStatement(c, store, store.tenant(id), true));
+  });
+  app.get('/v1/commerce/statement', c => {
+    const actor = tenantActor(store, c, opts.now());
+    if (actor.role !== 'owner') throw new ApiError('forbidden');
+    return c.json(commerceStatement(c, store, actor.db, false));
   });
   app.get('/v1/commerce/account', async c => {
     const at = opts.now(), actor = tenantActor(store, c, at);

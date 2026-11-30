@@ -10,6 +10,7 @@
 | [data-model.md](data-model.md) | system 库和租户库的表 |
 | [capability-policy-v2.md](capability-policy-v2.md) | 模式化能力条目、签发流程、充值凭证及设备应用确认 |
 | [capability-contract.md](capability-contract.md) | 平台合约、租户配置、有效投影和下发 |
+| [pricing-and-reconciliation.md](pricing-and-reconciliation.md) | 官方锚价、渠道采购、租户售价与对账 |
 | [errors.md](errors.md) | 错误码 |
 
 通用约定：

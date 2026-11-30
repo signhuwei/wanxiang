@@ -1,4 +1,5 @@
 import { invalid } from './api';
+import { deriveSalesPrice, type AnchorPricing } from './anchor-sales';
 import { iso } from './credentials';
 import { int, enumField } from './management';
 import type { PolicyReader } from './policy-types';
@@ -7,7 +8,7 @@ import type { Store, Transaction } from './store';
 export const rateKeys = ['input_milli_per_mtok', 'output_milli_per_mtok', 'cache_read_milli_per_mtok', 'cache_write_milli_per_mtok'] as const;
 export const tiers = ['floor', 'standard', 'pro', 'advanced', 'top'] as const;
 export type ModelRate = Record<(typeof rateKeys)[number], number>;
-type ModelPrice = ModelRate & { model_id: string; source_rate_key?: string };
+type ModelPrice = ModelRate & { model_id: string; source_rate_key?: string; anchor_pricing?: AnchorPricing };
 export type Terms = {
   monthly_grant_milli: number; monthly_fee_fen: number;
   tiers: { from_milli: number; ratio_ppm: number }[]; commitment: { up_to_milli: number; ratio_ppm: number } | null;
@@ -40,26 +41,36 @@ export function inputMultiplierPpm(inputMilliPerMtok: number) {
   return int(inputMilliPerMtok * 1000, 'input_multiplier_ppm');
 }
 
-function parseModelPrice(sql: Get, row: Record<string, unknown>): ModelPrice {
+export function priceSource(sql: Get, modelId: string, key: unknown) {
+  if (key === undefined) return;
+  if (typeof key !== 'string' || !key.length || key.length > 128) invalid('source_rate_key');
+  const rates = sql.get<ModelRate>(`SELECT ${rateKeys.join(', ')} FROM platform_rate_versions
+    WHERE model_id = ? AND source_rate_key = ? AND status = 'available_to_sign'`, [modelId, key]);
+  if (!rates) invalid('source_rate_key');
+  return { key, rates };
+}
+
+function parseModelPrice(sql: Pick<Transaction, 'get' | 'all'>, row: Record<string, unknown>, at: string): ModelPrice {
   const model_id = modelId(sql, row.model_id);
-  const key = row.source_rate_key;
-  if (key === undefined) {
+  const source = priceSource(sql, model_id, row.source_rate_key);
+  if (row.anchor_pricing !== undefined) {
+    if (rateKeys.some(key => Object.hasOwn(row, key))) invalid('model_prices');
+    const price = deriveSalesPrice(sql, model_id, record(row.anchor_pricing, 'anchor_pricing'), at, true);
+    return { model_id, ...(source && { source_rate_key: source.key }), ...fourRates(price), anchor_pricing: price.anchor_pricing };
+  }
+  if (!source) {
     const rates = fourRates(row);
     inputMultiplierPpm(rates.input_milli_per_mtok);
     return { model_id, ...rates };
   }
-  if (typeof key !== 'string' || !key.length || key.length > 128) invalid('source_rate_key');
-  const source = sql.get<ModelRate>(`SELECT ${rateKeys.join(', ')} FROM platform_rate_versions
-    WHERE model_id = ? AND source_rate_key = ? AND status = 'available_to_sign'`, [model_id, key]);
-  if (!source) invalid('source_rate_key');
   const supplied = rateKeys.filter(field => Object.hasOwn(row, field)).length;
   if (supplied !== 0 && supplied !== rateKeys.length) invalid('model_prices');
-  const rates = fourRates(supplied ? row : source);
+  const rates = fourRates(supplied ? row : source.rates);
   inputMultiplierPpm(rates.input_milli_per_mtok);
-  return { model_id, source_rate_key: key, ...rates };
+  return { model_id, source_rate_key: source.key, ...rates };
 }
 
-export function parseTerms(sql: Get, value: unknown): Terms {
+export function parseTerms(sql: Pick<Transaction, 'get' | 'all'>, value: unknown, at: string): Terms {
   const t = record(value, 'terms');
   const allowed = ['monthly_grant_milli', 'monthly_fee_fen', 'tiers', 'commitment', 'model_prices', 'model_budgets', 'tool_prices'];
   if (Object.keys(t).some(k => !allowed.includes(k))) invalid('terms');
@@ -70,7 +81,7 @@ export function parseTerms(sql: Get, value: unknown): Terms {
   return {
     monthly_grant_milli: int(t.monthly_grant_milli ?? 0, 'monthly_grant_milli'), monthly_fee_fen: int(t.monthly_fee_fen ?? 0, 'monthly_fee_fen'), tiers: levels,
     commitment: commitment && { up_to_milli: int(commitment.up_to_milli, 'up_to_milli', 1), ratio_ppm: int(commitment.ratio_ppm, 'ratio_ppm', 0, 1_000_000) },
-    model_prices: rows(t.model_prices ?? [], 'model_prices', row => parseModelPrice(sql, row), row => row.model_id),
+    model_prices: rows(t.model_prices ?? [], 'model_prices', row => parseModelPrice(sql, row, at), row => row.model_id),
     model_budgets: rows(t.model_budgets ?? [], 'model_budgets', r => ({ model_id: modelId(sql, r.model_id), monthly_milli: int(r.monthly_milli, 'monthly_milli') }), r => r.model_id),
     tool_prices: rows(t.tool_prices ?? [], 'tool_prices', r => {
       if (typeof r.release_id !== 'string' || !sql.get("SELECT 1 FROM tool_releases WHERE id=? AND status='published' AND kind IN ('mcp','http_search')", [r.release_id])) invalid('release_id');
@@ -84,16 +95,17 @@ export function readPlan(store: Store, policy: CommercialPolicy | null) {
   const row = id && store.system.get<Row>('SELECT * FROM commerce_plans WHERE id=?', [id]);
   return row ? planRow(row) : null;
 }
+export function commerceRates<T extends { model_id: string }>(store: Store, policy: CommercialPolicy | null, rates: T[], plan = readPlan(store, policy)): T[] {
+  const prices = plan?.terms.model_prices;
+  if (!prices?.length) return rates;
+  const negotiated = new Map(prices.map(price => [price.model_id, price]));
+  return rates.map(rate => {
+    const price = negotiated.get(rate.model_id);
+    return price ? { ...rate, ...fourRates(price) } : rate;
+  });
+}
 export function commerceCatalog(sql: PolicyReader) {
   return sql.all<{ id: string; label: string }>("SELECT id,name || ' v' || version AS label FROM commerce_plans ORDER BY name,version DESC");
-}
-export function commerceRates<T extends { model_id: string }>(store: Store, policy: CommercialPolicy | null, rates: T[]): T[] {
-  const prices = readPlan(store, policy)?.terms.model_prices;
-  if (!prices?.length) return rates;
-  return rates.map(rate => {
-    const negotiated = prices.find(price => price.model_id === rate.model_id);
-    return negotiated ? { ...rate, ...fourRates(negotiated) } : rate;
-  });
 }
 type Tier = { model_id: string; tier: typeof tiers[number] };
 export function parseTiers(sql: Get, body: Record<string, unknown>) {

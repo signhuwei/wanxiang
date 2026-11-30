@@ -7,7 +7,7 @@
 | terms 字段 | 单位与结算行为 |
 | --- | --- |
 | monthly_grant_milli / monthly_fee_fen | 上海自然月发放额度、合同月费（人民币分）。月费作为包月收费记录列示。签发和每月维护幂等发放，同一月只产生一条月包。 |
-| model_prices | 每行指定平台模型 ID 和输入、输出、缓存读、缓存写四个 `*_milli_per_mtok` 单价。config.rates 使用协议价，账单保留实际模型与 Token 量。 |
+| model_prices | 每行指定平台模型 ID，使用四维单价、原可签费率或官方锚价参数。`config.rates` 使用签约费率，账单保留实际模型与 Token 量。详见[模型定价与对账](pricing-and-reconciliation.md#销售价展示档位与签约)。 |
 | tiers | 边际阶梯，每段从 `from_milli` 起适用 `ratio_ppm`。第一段之前按全价，多个折扣相乘。 |
 | commitment | `{up_to_milli,ratio_ppm}`。月度累计额度内适用承诺系数，超出部分按对应阶梯。 |
 | model_budgets | 每行 `{model_id,monthly_milli}`，跨设备共享；0 阻止该模型，未配置的模型受总租约与组织配额控制。 |

@@ -6,6 +6,7 @@ import { createLedger } from './ledger.js'
 import { button, detailPanel, el } from './panel.js'
 import { formatDateTime, formatMilli } from './format.js'
 import { idempotencyKey } from './idempotency.js'
+import { procurementOverride } from './procurement-pricing.js'
 import {
   DIMENSIONS, calculationLabel, conflictMessage, dimensionLabel, formatMicro, formatMultiplier, formatRatio, isoInput,
   parseMicro, parseMultiplier, parseRatio, pricingReason, submissionKeys, unitPriceText, asOfRound
@@ -111,6 +112,18 @@ function renderQuote(host, q) {
     ...operator(q)])
   const items = new Map((q.items ?? []).map(i => [i.dimension, i]))
   host.append(table(['计价维度', '单价'], DIMENSIONS.map(([key, label]) => [label, unitPriceText(items.get(key), q.currency)]), '报价条目'))
+  if (q.derivation) renderDerivation(host, q.derivation)
+}
+
+function renderDerivation(host, derivation) {
+  const methods = { channel_default: '账户默认倍率', model_ratio: '型号覆盖倍率', absolute: '型号固定单价' }
+  facts(host, [['签约型号', derivation.model_id], ['官方标价', derivation.official_price ?
+    derivation.official_price.model_reference + ' v' + derivation.official_price.revision : '—'],
+  ['账户采购配置', 'v' + derivation.channel_default?.revision], ['型号覆盖配置', 'v' + derivation.deployment_override_revision]])
+  host.append(table(['维度', '推导来源', '基价／百万 Token', '倍率'], (derivation.dimensions ?? []).map(row => [
+    dimensionLabel(row.dimension), methods[row.source] ?? row.source, formatMicro(row.base_rate_micro, row.base_currency),
+    formatMultiplier(row.multiplier_ppm)
+  ]), '采购报价推导依据'))
 }
 
 function quoteForm(sub, api, card, base, signal, done, refreshHead) {
@@ -183,17 +196,94 @@ function quoteForm(sub, api, card, base, signal, done, refreshHead) {
   sub.foot.replaceChildren(save)
 }
 
+function deriveQuoteForm(pane, api, path, base, signal, done) {
+  const notice = el('div')
+  const result = el('section')
+  result.setAttribute('aria-live', 'polite')
+  const keys = submissionKeys(idempotencyKey)
+  const model = el('select')
+  model.append(Object.assign(el('option', null, '请选择'), { value: '' }))
+  for (const item of base.eligibleModels) {
+    const id = typeof item === 'string' ? item : (item.model_id ?? item.id)
+    model.append(Object.assign(el('option', null, item.display_name ?? id), { value: id }))
+  }
+  if (model.options.length === 2) model.selectedIndex = 1
+  const from = input('valid_from', new Date().toISOString())
+  const until = input('valid_until')
+  const reason = input('reason', '', 'textarea')
+  const grid = el('div', 'form-grid')
+  grid.append(field('关联签约型号', model), field('生效时间（UTC）', from), field('失效时间（UTC，可空）', until), field('推导原因', reason))
+  pane.body.replaceChildren(notice, grid, result)
+  let ready, generation = 0
+  const publish = button('发布推导报价', async () => {
+    if (!ready) return
+    preview.disabled = publish.disabled = true
+    const body = { ...ready.request, preview_basis: ready.basis }
+    try {
+      const quote = await submit({ api, path: path + '/derive/publish', body, keys, notice, signal,
+        onConflict: (_, box) => {
+          ready = null
+          publish.hidden = true
+          box.append(el('p', null, '请返回报价列表刷新依据，然后重新试算。'))
+        }
+      })
+      if (quote && !signal.aborted) done(quote)
+    } finally { preview.disabled = publish.disabled = false }
+  }, 'primary')
+  publish.hidden = true
+  const preview = button('试算采购报价', async () => {
+    preview.disabled = true
+    publish.hidden = true
+    ready = null
+    notice.replaceChildren()
+    const mine = ++generation
+    try {
+      if (model.options.length > 1 && !model.value) throw new Error('请选择关联签约型号')
+      if (!reason.value.trim()) throw new Error('请填写推导原因')
+      const validUntil = isoInput(until.value, '失效时间', false)
+      const request = { deployment_revision: base.deploymentRevision, expected_quote_revision: base.head,
+        ...(model.value && { model_id: model.value }), valid_from: isoInput(from.value, '生效时间'),
+        ...(validUntil && { valid_until: validUntil }), reason: reason.value.trim() }
+      result.replaceChildren(el('p', 'muted', '正在试算报价…'))
+      const data = await api.post(path + '/derive/preview', request, { signal })
+      if (signal.aborted || mine !== generation) return
+      const dimensionItems = new Map((data.items ?? []).map(item => [item.dimension, item]))
+      const blockers = new Map((data.blocking ?? []).map(issue => [issue.dimension, pricingReason(issue.code)]))
+      result.replaceChildren(table(['维度', '采购报价', '待处理事项'], DIMENSIONS.filter(([dim]) => dim !== 'request').map(([dim, label]) => [
+        label, unitPriceText(dimensionItems.get(dim), data.currency), blockers.get(dim) ?? '—'
+      ]), '推导报价试算'))
+      if (data.derivation) renderDerivation(result, data.derivation)
+      for (const issue of data.blocking ?? []) if (!issue.dimension) result.append(el('p', 'notice error', pricingReason(issue.code)))
+      if (data.preview_basis && hasAction(data, 'publish_derived_quote')) {
+        ready = { request, basis: data.preview_basis }
+        publish.hidden = false
+      }
+    } catch (e) {
+      if (!signal.aborted && mine === generation) result.replaceChildren(el('p', 'notice error', errorText(e)))
+    } finally { preview.disabled = false }
+  })
+  grid.addEventListener('input', () => {
+    if (!ready && !preview.disabled) return
+    generation++
+    ready = null
+    publish.hidden = true
+    result.replaceChildren(el('p', 'notice', '表单已修改，请重新试算。'))
+  })
+  pane.foot.replaceChildren(preview, publish)
+}
+
 export function quotePanel(pane, api, card, signal) {
   pane.setTitle((card.display_name || card.id) + ' / 采购报价')
   pane.body.replaceChildren()
   pane.foot.replaceChildren()
   pane.body.classList.add('child-ledger')
-  const base = { head: 0, deploymentRevision: null, applicable: null, latest: null }
+  const base = { head: 0, deploymentRevision: null, applicable: null, latest: null, eligibleModels: [] }
   let ledger
   const open = detailPanel(pane.body, () => ledger)
   const path = '/platform/deployments/' + enc(card.id) + '/quotes'
   const absorb = page => Object.assign(base, { head: Number.isSafeInteger(page.head_revision) ? page.head_revision : 0,
-    deploymentRevision: Number.isSafeInteger(page.deployment_revision) ? page.deployment_revision : null, applicable: page.applicable ?? null })
+    deploymentRevision: Number.isSafeInteger(page.deployment_revision) ? page.deployment_revision : null,
+    applicable: page.applicable ?? null, eligibleModels: page.eligible_models ?? [] })
   const refreshHead = async () => {
     ledger.refresh() // 换时点前先重置游标：列表回到第一页并开启新一轮 as_of
     const page = await api.get(path, { params: { limit: 1, as_of: new Date().toISOString() }, signal })
@@ -209,6 +299,18 @@ export function quotePanel(pane, api, card, signal) {
     if (published) sub.body.append(el('p', 'notice', '已发布采购报价 v' + q.quote_revision + '。报价参与倍率建议须重新试算并发布可签倍率。'))
     renderQuote(sub.body, q)
   })
+  const done = (sub, res) => {
+    sub.changed()
+    ledger.refresh()
+    return read(sub, res.quote_id, res.quote_revision, true).catch(e => sub.body.replaceChildren(el('p', 'error-row', e.message)))
+  }
+  const derive = button('按官方标价推导', () => open('推导采购报价', sub => {
+    deriveQuoteForm(sub, api, path, { ...base }, AbortSignal.any([signal, sub.signal]), res => done(sub, res))
+  }))
+  const overrides = button('型号采购覆盖', () => open('型号采购覆盖', sub => {
+    return procurementOverride(sub, api, card, AbortSignal.any([signal, sub.signal]), () => sub.close())
+  }))
+  derive.hidden = overrides.hidden = true
   ledger = createLedger(pane.body, {
     title: '采购报价', searchable: false, signal, rowKey: 'key', createAction: 'publish_quote', createLabel: '发布新报价',
     emptyText: '尚无已发布报价',
@@ -222,16 +324,15 @@ export function quotePanel(pane, api, card, signal) {
     fetchPage: async ({ cursor, limit, signal: s }) => {
       const page = await api.get(path, { params: { cursor, limit, as_of: asOf(cursor) }, signal: s })
       absorb(page)
+      derive.hidden = !hasAction(page, 'derive_quote')
+      overrides.hidden = !hasAction(page, 'read_procurement_override') && !hasAction(card, 'read_procurement_override')
       if (!cursor) base.latest = page.items?.[0] ?? null
       return { ...page, items: (page.items ?? []).map(q => ({ ...q, key: q.quote_id + '@' + q.quote_revision })) }
     },
     onOpen: q => open('报价 v' + q.quote_revision, sub => read(sub, q.quote_id, q.quote_revision)),
-    onCreate: () => open('发布新报价', sub => quoteForm(sub, api, card, { ...base }, signal, res => {
-      sub.changed()
-      ledger.refresh() // 写成功：先重置游标，再以新时点读第一页
-      return read(sub, res.quote_id, res.quote_revision, true).catch(e => sub.body.replaceChildren(el('p', 'error-row', e.message)))
-    }, refreshHead))
+    onCreate: () => open('发布新报价', sub => quoteForm(sub, api, card, { ...base }, signal, res => done(sub, res), refreshHead))
   })
+  pane.body.querySelector('.toolbar').append(derive, overrides)
 }
 
 function renderFx(host, fx) {

@@ -15,6 +15,9 @@ export type RouteProcurementCharge = {
   provider_id: string; account_id: string; deployment_id: string; deployment_revision: number;
   quote_id: string; quote_revision: number; currency: string; amount_micro: string;
   fx_revision: number | null; amount_cny_micro: string | null; observed_at: string;
+  // Older pending receipts can be replayed without the expanded linkage fields.
+  lease_id?: string; usage_seq?: number; model_id?: string; projection_id?: string; pool_revision?: number;
+  sales_rate_version_id?: string; sales_cost_milli?: number; tokens?: RoutingTokenUsage;
 };
 export type PostRouteProcurement = (charge: RouteProcurementCharge) => Promise<void>;
 
@@ -91,7 +94,9 @@ function frozenProcurement(store: Store, tenant: string, device: string, row: Us
   }
   return { ...quote, tenant_id: tenant, device_id: device, request_id: row.request, attempt_id: row.attemptId,
     provider_id: row.provider, deployment_id: row.deploymentId, deployment_revision: row.deploymentRevision,
-    amount_micro: amount, amount_cny_micro: cny, observed_at: row.at };
+    amount_micro: amount, amount_cny_micro: cny, observed_at: row.at,
+    lease_id: row.lease!, usage_seq: row.seq, model_id: row.modelId, projection_id: row.projectionId,
+    pool_revision: poolRevision, sales_rate_version_id: row.rateId, sales_cost_milli: row.cost, tokens: tokens(row) };
 }
 
 function validateAttempts(sql: Transaction, device: string, plan: Plan, row: Usage, poolRevision: number) {

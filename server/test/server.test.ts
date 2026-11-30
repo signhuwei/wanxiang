@@ -798,7 +798,7 @@ test('tenant management enforces scope, revisions, pagination, and one-time invi
   const scoped = await f.select(global);
   expect((await f.request('/members', undefined, global)).status).toBe(403);
   expect(await (await f.request('/me', undefined, scoped)).json()).toMatchObject({
-    actions: ['create_member', 'create_group', 'create_invite', 'update_contract', 'assign_role:admin', 'assign_role:group_admin', 'assign_role:member', 'read_audit'],
+    actions: ['create_member', 'create_group', 'create_invite', 'update_contract', 'assign_role:admin', 'assign_role:group_admin', 'assign_role:member', 'read_audit', 'read_commerce_statement'],
   });
   expect(await (await f.request('/members?role=member&status=disabled', undefined, scoped)).json()).toMatchObject({
     items: [], total: 0, actions: ['create_member'],

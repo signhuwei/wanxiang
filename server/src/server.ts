@@ -27,6 +27,7 @@ import { platformRoutes } from './platform-management';
 import { modelPoolRoutes } from './model-pool';
 import { providerChannelRoutes } from './provider-channels';
 import { modelReferenceRoutes } from './model-reference';
+import { modelPricingRoutes } from './model-pricing';
 import { modelProbeRoutes } from './model-probe';
 import { channelBalanceRoutes } from './channel-balance';
 import type { ProviderChannelFetch, ProviderModelProbeFetch } from './channel-catalog-upstream';
@@ -142,6 +143,7 @@ export async function createServer(opts: Options) {
     modelPoolRoutes(app, store, management);
     providerChannelRoutes(app, store, management);
     modelReferenceRoutes(app, store, management);
+    modelPricingRoutes(app, store, management);
     modelProbeRoutes(app, store, management);
     channelBalanceRoutes(app, store, management);
     procurementRoutes(app, store, management);

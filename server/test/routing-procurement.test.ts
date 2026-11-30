@@ -44,7 +44,8 @@ test('quotes publish immutably, replay by key and read back exactly', async () =
     expect((await body(wrongDeployment)).error.detail).toMatchObject({ reason: 'revision_changed', changed: ['deployment_revision'] });
 
     const list = await body(await f.call(f.platform, '/deployments/dep_b/quotes'));
-    expect(list).toMatchObject({ total: 1, head_revision: 1, deployment_revision: 2, next_cursor: null, actions: ['publish_quote'] });
+    expect(list).toMatchObject({ total: 1, head_revision: 1, deployment_revision: 2, next_cursor: null,
+      actions: ['read_procurement_override', 'publish_quote', 'derive_quote'] });
     expect(list.applicable).toBeUndefined();
     const { lookup_until, superseded_from, ...listed } = list.items[0];
     expect(listed).toEqual(record);

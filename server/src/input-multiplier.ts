@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { ulid } from 'ulid';
+import { deriveSalesPrice } from './anchor-sales';
 import { ApiError, field, invalid, json, operation } from './api';
 import { hmac, iso } from './credentials';
 import { int, platformActor, type ManagementOptions } from './management';
@@ -56,7 +57,7 @@ export const rateHead = (sql: Reader, modelId: string) =>
   sql.get<{ source_rate_key: string }>('SELECT source_rate_key FROM platform_rate_heads WHERE model_id = ?', [modelId])?.source_rate_key ?? null;
 const version = (sql: Reader, key: string) => sql.get<VersionRow>('SELECT * FROM platform_rate_versions WHERE source_rate_key = ?', [key]) ?? null;
 
-/** Output and cache rates carry over unchanged: from the current signable version, otherwise the legacy platform rate. */
+/** Preserve existing output/cache rates. A model without a prior rate can start from its official price. */
 function salesBase(sql: Reader, modelId: string, headKey: string | null, at: string): SalesBase | null {
   if (headKey) {
     const row = version(sql, headKey)!;
@@ -66,8 +67,17 @@ function salesBase(sql: Reader, modelId: string, headKey: string | null, at: str
   const legacy = sql.get<{ output_milli_per_mtok: number; cache_read_milli_per_mtok: number; cache_write_milli_per_mtok: number; effective_from: string }>(
     `SELECT output_milli_per_mtok, cache_read_milli_per_mtok, cache_write_milli_per_mtok, effective_from FROM rates
      WHERE model_id = ? AND effective_from <= ? ORDER BY effective_from DESC LIMIT 1`, [modelId, at]);
-  return legacy ? { output_milli_per_mtok: legacy.output_milli_per_mtok, cache_read_milli_per_mtok: legacy.cache_read_milli_per_mtok,
-    cache_write_milli_per_mtok: legacy.cache_write_milli_per_mtok, source: `legacy_rate:${modelId}@${legacy.effective_from}` } : null;
+  if (legacy) return { output_milli_per_mtok: legacy.output_milli_per_mtok, cache_read_milli_per_mtok: legacy.cache_read_milli_per_mtok,
+    cache_write_milli_per_mtok: legacy.cache_write_milli_per_mtok, source: `legacy_rate:${modelId}@${legacy.effective_from}` };
+  try {
+    const { output_milli_per_mtok, cache_read_milli_per_mtok, cache_write_milli_per_mtok, anchor_pricing } =
+      deriveSalesPrice(sql, modelId, { input_price_mode: 'exact', discount_ppm: 1000000 }, at, false);
+    return { output_milli_per_mtok, cache_read_milli_per_mtok, cache_write_milli_per_mtok,
+      source: `official_price:${modelId}@${anchor_pricing.anchor_revision}:${anchor_pricing.fx_revision ?? 'CNY'}` };
+  } catch (error) {
+    if (!(error instanceof ApiError) || (error.code !== 'conflict' && error.code !== 'invalid')) throw error;
+    return null;
+  }
 }
 
 const ceilDiv = (numerator: bigint, denominator: bigint) => (numerator + denominator - 1n) / denominator;

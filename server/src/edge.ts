@@ -6,7 +6,7 @@ import { ApiError } from './api';
 import { deviceTtl } from './auth';
 import { initialLease, renewLease, requestLease } from './billing';
 import { parseRenew, renewRouteLease, requestRouteLease } from './route-lease';
-import { appendChannelEntry } from './channel-ledger';
+import { postRouteExpense } from './channel-ledger';
 import { ingestRouteUsage } from './route-runtime-usage';
 import type { DiagChannel } from './diag';
 import { ackCursor, eventItems, ingestEvents, ingestUsage, usageItems, type PublishSummary } from './ingest';
@@ -297,11 +297,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
           if (msg.type === 'usage' && isText(msg.id)) {
             const ack_seq = routePoolSelected && meteredRouteExecution(projector?.inputs)
               ? await ingestRouteUsage(store, tenantId, deviceId, userId, msg.batch, now(), async (charge) => {
-                await store.system.write(sql => appendChannelEntry(sql, charge.provider_id, charge.account_id, 'system:routing', now(), {
-                  kind: 'expense', currency: charge.currency, amount_micro: Number(charge.amount_micro),
-                  reference: [charge.tenant_id, charge.device_id, charge.request_id, charge.attempt_id].join('/'),
-                  note: `采购报价 ${charge.quote_id}@${charge.quote_revision}`,
-                }));
+                await store.system.write(sql => postRouteExpense(sql, charge, now()));
               }, canWrite, publish)
               : await ingestUsage(store, tenantId, deviceId, userId, now(), canWrite, usageItems(msg.batch), publish);
             send({ type: 'events_ack', re: msg.id, ack_seq });

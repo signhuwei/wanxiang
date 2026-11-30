@@ -275,7 +275,10 @@ const impactRow=object({device_id:text,user_id:text,os:text,arch:text,applied_po
   changed_clauses:listItems(text),unavailable:listItems(object({resource_id:text,reason:text}))});
 const impactMember = object({user_id:text,name:text,changed_clauses:listItems(text),device_count:sequence});
 const priceFields={input_milli_per_mtok:sequence,output_milli_per_mtok:sequence,cache_read_milli_per_mtok:sequence,cache_write_milli_per_mtok:sequence};
-const modelPrice = object({model_id:text,source_rate_key:text,...priceFields}, ['model_id',...Object.keys(priceFields)]);
+const anchorPricingFields = { anchor_revision: revision, fx_revision: nullable(revision), discount_ppm: { ...sequence, maximum: 1000000 },
+  input_price_mode: { enum: ['exact','integer'] }, input_price_erasers: nullable(sequence) };
+const anchorPricePin = object(anchorPricingFields);
+const modelPrice = object({model_id:text,source_rate_key:text,anchor_pricing:anchorPricePin,...priceFields}, ['model_id',...Object.keys(priceFields)]);
 const salesRateFields = {model_id:text,commerce_plan_id:text,source_rate_key:nullableText,terms_digest:text,...priceFields,
   input_multiplier_basis:{const:'cny_1_per_mtok_input'},input_multiplier_ppm:sequence};
 const signedSalesRates = listItems(object({...salesRateFields,rate_version_id:text,platform_revision:revision,
@@ -289,27 +292,47 @@ const commerceFields={monthly_grant_milli:sequence,monthly_fee_fen:sequence,
   tool_prices:listItems(object({release_id:text,per_call_milli:sequence}))};
 const commerceTerms=object(commerceFields);
 const commerceTermsInput=object({...commerceFields,model_prices:listItems({oneOf:[
-  {...object({model_id:text,source_rate_key:text}),additionalProperties:false},modelPrice,
+  {...object({model_id:text,source_rate_key:text}),additionalProperties:false},
+  {...object({model_id:text,source_rate_key:text,...priceFields},modelPrice.required),additionalProperties:false},
+  {...object({model_id:text,source_rate_key:text,anchor_pricing:anchorPricePin},['model_id','anchor_pricing']),additionalProperties:false},
 ]})}, []);
 const commercePlan=object({id:text,plan_id:text,version:revision,name:text,terms:commerceTerms,created_by:text,created_at:timestamp});
 const tierInput={floor_model_id:text,models:listItems(object({model_id:text,tier:{enum:['floor','standard','pro','advanced','top']}}))};
 const commerceAccount=object({tenant_id:text,month:text,plan:nullable(commercePlan),balance_milli:{type:'integer'},reserved_milli:sequence,
-  month_used_milli:sequence,permanent_available_milli:{type:'integer'},package_available_milli:sequence,packages:listItems({type:'object'}),
+  month_used_milli:sequence,permanent_available_milli:{type:'integer'},package_available_milli:sequence,packages:listItems({type:'object'}),actions,
   model_budgets:listItems({type:'object'}),tool_calls:listItems({type:'object'}),tiers:{type:'object'}},
   ['tenant_id','month','plan','balance_milli','reserved_milli','permanent_available_milli','package_available_milli','packages','model_budgets','tool_calls','tiers']);
 const targetParameters=[namedPath('user_id'),{name:'os',in:'query',required:true,schema:{enum:['darwin','win32','linux']}},
   {name:'arch',in:'query',required:true,schema:{enum:['arm64','x64']}}];
 const targetView=object({...policyHead,user_id:text,os:text,arch:text,models:listItems({type:'object'}),releases:listItems({type:'object'}),
   tools:listItems({type:'object'}),routes:listItems(object({model_id:text,candidates:listItems(object({provider_id:text,priority:sequence,source:text}))})),unavailable:listItems(object({resource_id:text,reason:text}))});
+const commerceStatementParams = [
+  { name:'kind',in:'query',schema:{ enum:['usage','ledger'],default:'usage' } },
+  ...['from','to'].map(name => ({ name,in:'query',schema:{ ...text,format:'date' },description:'上海时区，含该日' })),
+];
+const statementLedgerRow = object({ id:text,kind:text,amount_milli:{type:'integer'},lease_id:nullableText,request_ref:nullableText,
+  user_id:nullableText,at:timestamp,note:nullableText,actions });
+const statementUsageFields = { id:text,request_id:text,lease_id:nullableText,settlement_id:nullableText,settled_at:nullableTimestamp,
+  at:timestamp,user_id:text,model_id:text,model:text,input_tokens:sequence,output_tokens:sequence,cache_read_tokens:sequence,cache_write_tokens:sequence,
+  cost_milli:nullable(sequence),charged_milli:nullable(sequence),settlement_status:{enum:['settled','pending','unverified']},
+  rate_version_id:nullableText,platform_revision:nullable(revision),rates:nullable(object(priceFields)),rounding:nullableText,actions };
+const statementRows = (platform: boolean) => ({ oneOf:[statementLedgerRow,object({ ...statementUsageFields,
+  ...(platform && { procurement:nullable({type:'object'}) }) })] });
 const policyPaths = {
   [policyTenant+'/targets/{user_id}']:{get:policyDetail(targetView,targetParameters)},
   [policyContractPath+'/targets/{user_id}']:{get:policyDetail(targetView,[contractTenantPath,...targetParameters])},
   [policyContractPath+'/targets']:{get:listOf(object({user_id:text,name:text,actions}),[contractTenantPath])},
   '/v1/platform/commerce/plans':{get:listOf(commercePlan),post:policyWrite(object({name:text,expected_version:sequence,plan_id:text,terms:commerceTermsInput},['name','expected_version','terms']),commercePlan,'create')},
+  '/v1/platform/commerce/model-prices/preview':{post:{ security:bearer,
+    requestBody:requestBody(object({ model_id:text,source_rate_key:text,...anchorPricingFields },['model_id','discount_ppm','input_price_mode'])),
+    responses:{200:response('按官方锚价试算的合约售价',object({ ...modelPrice.properties,calculated_rates:object(priceFields),
+      input_tier_erasers:sequence,anchor_currency:text,actions },[...modelPrice.required,'anchor_pricing','calculated_rates','input_tier_erasers','anchor_currency','actions'])),...status} }},
   '/v1/platform/commerce/model-tiers':{get:detailOf(object({...tierInput,revision:sequence}),false),
     put:policyWrite(object({...tierInput,expected_revision:sequence}),object({...tierInput,revision}),'update')},
   '/v1/platform/commerce/tenants/{tenant_id}':{get:policyDetail(commerceAccount,[contractTenantPath])},
+  '/v1/platform/commerce/tenants/{tenant_id}/statement':{get:listOf(statementRows(true),[contractTenantPath,...commerceStatementParams])},
   '/v1/commerce/account':{get:detailOf(commerceAccount,false)},
+  '/v1/commerce/statement':{get:listOf(statementRows(false),commerceStatementParams)},
   [policyConfigPath+'/history']:{get:listOf(object({revision,platform_revision:revision,updated_at:timestamp,updated_by:text,
     restored_from_revision:nullable(revision)}),policyConfigParams)},
   [policyTenant+'/upstreams']:{get:listOf(upstreamView),post:policyWrite(object(upstreamWrite,['model_id','name','upstream_name','base_url','expected_revision','secret']),upstreamView,'create')},
@@ -458,12 +481,17 @@ const channelLedgerCommon = { account_id: routingId, currency: channelCurrency,
   reference: { ...text, minLength: 1, maxLength: 128 }, note: { ...text, minLength: 1, maxLength: 512 } };
 const channelLedgerEntry = object({ ...channelLedgerCommon, id: routingId, funding_id: routingId,
   kind: { type: 'string', enum: ['recharge', 'balance_observation', 'expense'] }, amount_micro: sequence, recorded_at: timestamp,
-  source: { ...text, enum: ['manual', 'upstream', 'routing'] } });
+  source: { ...text, enum: ['manual', 'upstream', 'routing'] }, recharge_batch: { type: 'object' }, cost_basis: { type: 'object' },
+  reconciliation: nullable({ type: 'object' }), actions }, [...Object.keys(channelLedgerCommon),'id','funding_id','kind','amount_micro','recorded_at','source']);
+const channelExpensePaths = [channelProviderId,namedPath('entry_id',routingId)];
+const channelExpenseDetail = object({ entry: channelLedgerEntry, allocations: listItems({ type: 'object' }), route: nullable({ type: 'object' }) });
 const channelWallet = object({ account_id: routingId, funding_id: routingId, label: text, status: text, currency: nullable(channelCurrency),
   balance_micro: { ...nullable({ type: 'integer' }), description: '最近一次余额观测，加上后续充值，减去后续费用。' },
   observed_balance_micro: nullable(sequence), observed_at: nullableTimestamp, credited_micro: sequence, spent_micro: sequence, actions });
-const channelLedgerWrite = (balance: boolean) => ({
-  ...write(object({ ...channelLedgerCommon, ...(balance ? { balance_micro: sequence } : { amount_micro: revision }) }), channelLedgerEntry, 'upsert'),
+const channelLedgerWrite = (kind: 'balance' | 'expense' | 'recharge') => ({
+  ...write(object({ ...channelLedgerCommon, ...(kind === 'balance' ? { balance_micro: sequence } : { amount_micro: kind === 'expense' ? sequence : revision }),
+    ...(kind === 'recharge' && { paid_cny_micro: revision }) },[...Object.keys(channelLedgerCommon),kind === 'balance' ? 'balance_micro' : 'amount_micro']),
+    channelLedgerEntry, 'upsert'),
   parameters: [channelProviderId, ...contractIdempotency],
 });
 const balanceAdapter = { ...text, enum: ['new_api', 'sub2api'] };
@@ -524,9 +552,12 @@ const channelStart = (input: object) => ({ security: bearer, parameters: [channe
 const routingPaths = {
   [channelLedgerPath]: { get: routingList(channelLedgerEntry, [channelProviderId, ...routingPagination,
     { name: 'account_id', in: 'query', schema: routingId }], actions, { accounts: listItems(channelWallet) }) },
-  [channelLedgerPath + '/recharges']: { post: channelLedgerWrite(false) },
-  [channelLedgerPath + '/observations']: { post: channelLedgerWrite(true) },
-  [channelLedgerPath + '/expenses']: { post: channelLedgerWrite(false) },
+  [channelLedgerPath + '/recharges']: { post: channelLedgerWrite('recharge') },
+  [channelLedgerPath + '/observations']: { post: channelLedgerWrite('balance') },
+  [channelLedgerPath + '/expenses']: { post: channelLedgerWrite('expense') },
+  [channelLedgerPath + '/expenses/{entry_id}/cost']: { get: policyDetail(channelExpenseDetail, channelExpensePaths) },
+  [channelLedgerPath + '/expenses/{entry_id}/reconcile']: { post: policyWrite(object({ actual_amount_micro: sequence,
+    actual_cny_micro: nullable(sequence), reference: text, note: text },['actual_amount_micro','reference','note']), channelExpenseDetail, 'update', channelExpensePaths) },
   [channelBalancePath + '/balance-profile']: { get: policyDetail(balanceProfile, channelBalanceParams),
     post: policyWrite(balanceProfileWrite, balanceProfile, 'update', channelBalanceParams) },
   [channelBalancePath + '/balance-profile/clear']: { post: policyWrite(object({ expected_profile_revision: revision }),
@@ -644,8 +675,11 @@ const procurementQuoteInputFields = { ...procurementQuoteFields, expected_quote_
 const procurementQuoteInput = { ...object(procurementQuoteInputFields,
   Object.keys(procurementQuoteInputFields).filter(field => field !== 'valid_until')), additionalProperties: false };
 const procurementQuoteRecord = { ...procurementQuoteFields, ...procurementPublication, quote_id: routingId, quote_revision: revision,
+  source: object({ ...procurementSourceFields, kind: { enum: ['manual','derived'] } }),
   deployment_id: routingId, provider_id: routingId, account_id: routingId };
-const procurementQuoteView = object({ ...procurementQuoteRecord, ...procurementLookupWindow });
+const procurementQuoteOutput = object({ ...procurementQuoteRecord, derivation:{type:'object'} },Object.keys(procurementQuoteRecord));
+const procurementQuoteView = object({ ...procurementQuoteOutput.properties, ...procurementLookupWindow },
+  [...procurementQuoteOutput.required,...Object.keys(procurementLookupWindow)]);
 
 const procurementFxFields = { base_currency: procurementFxBase, quote_currency: procurementFxTarget,
   rate_numerator: procurementPositiveDecimal, rate_denominator: procurementPositiveDecimal,
@@ -658,13 +692,54 @@ const procurementFxView = object({ ...procurementFxRecord, ...procurementLookupW
 const procurementDeploymentId = namedPath('deployment_id', routingId);
 const procurementQuotePath = '/v1/platform/deployments/{deployment_id}/quotes';
 const procurementFxPath = '/v1/platform/procurement/fx-rates';
+const officialPricingPath = '/v1/platform/models/{model_id}/official-prices';
+const officialModelId = namedPath('model_id', routingId);
+const priceAxes = ['input','output','cache_read','cache_write'];
+const priceAxisMap = (schema: object, required = priceAxes) => object(Object.fromEntries(priceAxes.map(key => [key,schema])),required);
+const officialPriceFields = { model_identity_revision:revision, model_reference:text, source_url:{...text,format:'uri'},
+  pricing_url:{...text,format:'uri'}, currency:procurementCurrency, prices:priceAxisMap(nullable(procurementUnsignedDecimal)),
+  valid_from:procurementStart, valid_until:nullable(procurementEnd) };
+const officialPrice = object({ ...officialPriceFields, model_id:routingId, revision, published_by:routingId, published_at:timestamp, actions },
+  [...Object.keys(officialPriceFields),'model_id','revision','published_by','published_at']);
+const procurementDefaults = { currency:nullable(procurementCurrency), multiplier_ppm:priceAxisMap(sequence) };
+const procurementOverrideRule = nullable({ oneOf:[object({kind:{const:'ratio'},ratio_ppm:sequence}),
+  object({kind:{const:'absolute'},currency:procurementCurrency,rate_micro:procurementUnsignedDecimal})] });
+const procurementOverrideFields = { deployment_revision:revision, overrides:priceAxisMap(procurementOverrideRule,[]) };
+const deriveQuoteInput = { model_id:routingId, deployment_revision:revision,expected_quote_revision:sequence,
+  valid_from:procurementStart,valid_until:nullable(procurementEnd),reason:procurementReason };
+const deriveQuoteRequired = ['deployment_revision','expected_quote_revision','valid_from','reason'];
+const deriveQuotePreview = object({currency:nullable(procurementCurrency),items:listItems(procurementQuoteItem),derivation:{type:'object'},
+  blocking:listItems(object({dimension:{enum:priceAxes},code:text})),preview_basis:text,actions});
 const procurementPaths = {
+  [officialPricingPath]: {
+    get:routingList(officialPrice,[officialModelId,...routingPagination,procurementAsOf],actions,
+      {head_revision:sequence,model_identity_revision:nullable(revision),applicable:nullable(officialPrice)}),
+    post:policyWrite(object({...officialPriceFields,expected_revision:sequence},[...Object.keys(officialPriceFields).filter(key=>key!=='valid_until'),'expected_revision']),
+      officialPrice,'create',[officialModelId]),
+  },
+  [officialPricingPath+'/{revision}']:{get:policyDetail(officialPrice,[officialModelId,namedPath('revision',revision)])},
+  [channelBalancePath+'/procurement-default']:{
+    get:policyDetail(object({ ...procurementDefaults,provider_id:routingId,account_id:routingId,revision:sequence,actions }),channelBalanceParams),
+    put:policyWrite(object({...procurementDefaults,expected_revision:sequence,
+      multiplier_ppm:{oneOf:[procurementDefaults.multiplier_ppm,sequence]}}),
+      object({...procurementDefaults,provider_id:routingId,account_id:routingId,revision,actions}),'update',channelBalanceParams),
+  },
+  '/v1/platform/deployments/{deployment_id}/procurement-override':{
+    get:policyDetail(object({...procurementOverrideFields,deployment_id:routingId,revision:sequence,actions}),[procurementDeploymentId]),
+    put:policyWrite(object({...procurementOverrideFields,expected_revision:sequence}),
+      object({...procurementOverrideFields,deployment_id:routingId,revision,actions}),'update',[procurementDeploymentId]),
+  },
   [procurementQuotePath]: {
     get: routingList(procurementQuoteView, [procurementDeploymentId, ...routingPagination, procurementAsOf],
-      { ...actions, enum: [[], ['publish_quote']] }, { deployment_revision: revision, head_revision: sequence },
+      actions, { deployment_revision: revision, head_revision: sequence,
+        eligible_models:listItems(object({model_id:routingId,model_identity_revision:revision,display_name:text})) },
       procurementApplicable(procurementQuoteView, ['missing_quote', 'quote_expired', 'quote_deployment_revision_changed'])),
-    post: policyWrite(procurementQuoteInput, object(procurementQuoteRecord), 'create', [procurementDeploymentId]),
+    post: policyWrite(procurementQuoteInput, procurementQuoteOutput, 'create', [procurementDeploymentId]),
   },
+  [procurementQuotePath+'/derive/preview']:{post:{security:bearer,parameters:[procurementDeploymentId],
+    requestBody:requestBody(object(deriveQuoteInput,deriveQuoteRequired)),responses:{200:response('推导报价试算',deriveQuotePreview),...status}}},
+  [procurementQuotePath+'/derive/publish']:{post:policyWrite(object({...deriveQuoteInput,preview_basis:text},[...deriveQuoteRequired,'preview_basis']),
+    procurementQuoteOutput,'create',[procurementDeploymentId])},
   [procurementQuotePath + '/{quote_id}/revisions/{quote_revision}']: {
     get: policyDetail(procurementQuoteView, [procurementDeploymentId, namedPath('quote_id', routingId), namedPath('quote_revision', revision)]),
   },

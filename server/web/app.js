@@ -1,5 +1,6 @@
 import { invitedRegistrationPage, platformRegistrations, registrationPage, tenantRegistrationProfile } from './registration.js'
 import { commercePage,commerceAccountPage } from './commerce.js'
+import { commerceStatementPage } from './commerce-statement.js'
 // 外壳：顶栏（工作域切换、租户与账号、登出）+ hash 路由。
 // 路由最多两层：#/login、#/tenant/members、#/platform、#/platform/releases。钻取状态留在内存里，不进 URL。
 
@@ -461,6 +462,8 @@ function route() {
           api, endpoint: tenantPolicy + '/recharges', tenantName: session.tenant.name,
           getBalance: () => api.get('/balance', { signal: local }), signal: local
         })],
+        ...(session.actions?.includes('read_commerce_statement')
+          ? [['statement', '账单明细', (area, local) => commerceStatementPage(area, api, local)]] : []),
         ...(session.role==='owner'?[['account','商业计费',(area,local)=>commerceAccountPage(area,api,local)]]:[])
       ], signal)
     }
