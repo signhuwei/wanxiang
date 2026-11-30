@@ -308,14 +308,36 @@ const targetView=object({...policyHead,user_id:text,os:text,arch:text,models:lis
   tools:listItems({type:'object'}),routes:listItems(object({model_id:text,candidates:listItems(object({provider_id:text,priority:sequence,source:text}))})),unavailable:listItems(object({resource_id:text,reason:text}))});
 const commerceStatementParams = [
   { name:'kind',in:'query',schema:{ enum:['usage','ledger'],default:'usage' } },
+  { name:'repricing_status',in:'query',schema:{enum:['recomputed','estimated','pending','none']} },
   ...['from','to'].map(name => ({ name,in:'query',schema:{ ...text,format:'date' },description:'上海时区，含该日' })),
 ];
 const statementLedgerRow = object({ id:text,kind:text,amount_milli:{type:'integer'},lease_id:nullableText,request_ref:nullableText,
   user_id:nullableText,at:timestamp,note:nullableText,actions });
+const repricingBasis = object({ anchor_revision:nullable(revision),fx_revision:nullable(revision),
+  pricing:{enum:['official_anchor','highest_known']},basis_note:nullableText,pricing_url:nullableText,model_reference:nullableText,
+  cache_write_duration:{enum:['1h','12h']},context_tier:{const:'long'} },
+  ['anchor_revision','fx_revision','pricing','basis_note','pricing_url','model_reference']);
+const repricedAmounts = {status:{enum:['recomputed','estimated','pending']},reason_code:nullableText,
+  original_charged_milli:nullable(sequence),recomputed_milli:nullable(sequence),delta_milli:nullable({type:'integer'}),
+  rates:nullable(object(priceFields)),sale_basis:nullable(repricingBasis)};
+const repricingSummary = {through:timestamp,reason:text,usage_count:sequence,repriced_count:sequence,pending_count:sequence,
+  old_attributable_rows:sequence,old_attributable_milli:sequence,repriced_milli:sequence,delta_comparable_rows:sequence,
+  delta_comparable_milli:{type:'integer'},by_status:object({recomputed:sequence,estimated:sequence,pending:sequence}),
+  pending_reasons:{type:'object',additionalProperties:sequence},actions};
+const repricingBatch = object({id:text,revision,published_at:timestamp,...repricingSummary});
+const repricingHistoryRow = object({id:text,request_id:text,model_id:text,at:timestamp,input_tokens:sequence,output_tokens:sequence,
+  cache_read_tokens:sequence,cache_write_tokens:sequence,...repricedAmounts,actions});
+const repricingDraft = object({through:timestamp,reason:text,prices:listItems(object({model_id:text,provider_id:text,
+  anchor_revision:revision,fx_revision:nullable(revision),discount_ppm:{...sequence,maximum:1000000},basis_note:text,
+  cache_write_duration:{const:'12h'},long_context:object({input_tokens_gt:sequence,
+    rate_multiplier_ppm:object({input:revision,output:revision,cache_read:revision,cache_write:revision}),basis_note:text},
+    ['input_tokens_gt','rate_multiplier_ppm'])},['model_id','provider_id','anchor_revision','fx_revision','discount_ppm']))});
+const repricingPath = '/v1/platform/commerce/tenants/{tenant_id}/statement/repricing';
 const statementUsageFields = { id:text,request_id:text,lease_id:nullableText,settlement_id:nullableText,settled_at:nullableTimestamp,
   at:timestamp,user_id:text,model_id:text,model:text,input_tokens:sequence,output_tokens:sequence,cache_read_tokens:sequence,cache_write_tokens:sequence,
   cost_milli:nullable(sequence),charged_milli:nullable(sequence),settlement_status:{enum:['settled','pending','unverified']},
-  rate_version_id:nullableText,platform_revision:nullable(revision),rates:nullable(object(priceFields)),rounding:nullableText,actions };
+  rate_version_id:nullableText,platform_revision:nullable(revision),rates:nullable(object(priceFields)),rounding:nullableText,
+  repricing:nullable(object({batch_id:text,batch_revision:revision,...repricedAmounts})),actions };
 const statementRows = (platform: boolean) => ({ oneOf:[statementLedgerRow,object({ ...statementUsageFields,
   ...(platform && { procurement:nullable({type:'object'}) }) })] });
 const policyPaths = {
@@ -331,6 +353,13 @@ const policyPaths = {
     put:policyWrite(object({...tierInput,expected_revision:sequence}),object({...tierInput,revision}),'update')},
   '/v1/platform/commerce/tenants/{tenant_id}':{get:policyDetail(commerceAccount,[contractTenantPath])},
   '/v1/platform/commerce/tenants/{tenant_id}/statement':{get:listOf(statementRows(true),[contractTenantPath,...commerceStatementParams])},
+  [repricingPath]:{ get:listOf(repricingBatch,[contractTenantPath]),
+    post:policyWrite(repricingDraft,repricingBatch,'create',[contractTenantPath]) },
+  [repricingPath+'/preview']:{post:{security:bearer,parameters:[contractTenantPath],requestBody:requestBody(repricingDraft),
+    responses:{200:response('历史重算预览',object(repricingSummary)),404:error('租户不存在'),...status}}},
+  [repricingPath+'/{batch_id}']:{get:{...listOf(repricingHistoryRow,[contractTenantPath,namedPath('batch_id')]),
+    responses:{...listOf(repricingHistoryRow).responses,404:error('重算批次不存在'),200:response('批次和请求明细',
+      object({batch:repricingBatch,items:listItems(repricingHistoryRow),total:sequence,next_cursor:nullableText,actions}))}}},
   '/v1/commerce/account':{get:detailOf(commerceAccount,false)},
   '/v1/commerce/statement':{get:listOf(statementRows(false),commerceStatementParams)},
   [policyConfigPath+'/history']:{get:listOf(object({revision,platform_revision:revision,updated_at:timestamp,updated_by:text,

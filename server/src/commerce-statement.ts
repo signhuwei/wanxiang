@@ -12,7 +12,9 @@ type Usage = RoutingTokenUsage & Partial<ModelRate> & {
   lease_id: string | null; lease_status: string | null; used_milli: number | null; settlement_id: string | null;
   settled_at: string | null; complete: number; exact_route: number; cost_milli: number | null;
   rate_version_id: string | null; platform_revision: number | null; procurement_state: string | null; procurement_json: string | null;
+  repricing_json: string | null;
 };
+export type StatementAttribution = Pick<Usage, 'complete' | 'exact_route' | 'cost_milli' | 'lease_status' | 'lease_id' | 'used_milli'>;
 
 function dateBound(c: Context, name: 'from' | 'to') {
   const value = c.req.query(name);
@@ -44,7 +46,7 @@ function measuredRates(row: Usage) {
   }
 }
 
-function attributed(sql: Reader, row: Usage, verifiedLeases: Map<string, boolean>) {
+export function attributedUsage(sql: Reader, row: StatementAttribution, verifiedLeases: Map<string, boolean>) {
   if (!row.complete || row.cost_milli === null || row.lease_status !== 'settled' || !row.lease_id) return false;
   if (row.exact_route) return true;
   if (!verifiedLeases.has(row.lease_id)) {
@@ -69,29 +71,40 @@ export function commerceStatement(c: Context, store: Store, sql: Reader, platfor
       ORDER BY x.at DESC,x.id DESC LIMIT ? OFFSET ?`, [...values, paging.limit, paging.offset]);
     return paging.page(items.map(row => ({ ...row, actions: ['read'] })), total, ['read']);
   }
-  const filters = `WHERE ${dateFilter} AND instr(lower(x.request_id || ' ' || x.model_id || ' ' || coalesce(x.model,'')),lower(?))>0`;
-  const total = sql.get<{ n: number }>(`SELECT count(*) n FROM usage x ${filters}`, values)!.n;
+  const requestedStatus = c.req.query('repricing_status');
+  const repricingStatus = requestedStatus === undefined ? null : enumField(requestedStatus, 'repricing_status', ['recomputed','estimated','pending','none'] as const);
+  const repricingJoin = `LEFT JOIN commerce_repricing_rows h ON h.device_id=x.device_id AND h.seq=x.seq AND h.batch_revision=(
+    SELECT b.batch_revision FROM commerce_repricing_rows b WHERE b.device_id=x.device_id AND b.seq=x.seq ORDER BY b.batch_revision DESC LIMIT 1)`;
+  const statusFilter = repricingStatus ? " AND coalesce(h.status,'none')=?" : '';
+  const filters = `WHERE ${dateFilter} AND instr(lower(x.request_id || ' ' || x.model_id || ' ' || coalesce(x.model,'')),lower(?))>0${statusFilter}`;
+  const queryValues = repricingStatus ? [...values, repricingStatus] : values;
+  const total = sql.get<{ n: number }>(`SELECT count(*) n FROM usage x ${repricingStatus ? repricingJoin : ''} ${filters}`, queryValues)!.n;
   const items = sql.all<Usage>(`SELECT x.device_id || '/' || x.seq id,x.request_id,x.lease_id,x.at,d.user_id,x.model_id,
     coalesce(x.model,x.model_id) model,x.input_tokens,x.output_tokens,x.cache_read_tokens,x.cache_write_tokens,x.cost_milli,x.complete,
     l.status lease_status,l.used_milli,s.id settlement_id,coalesce(s.at,cl.closed_at) settled_at,(r.rate_version_id IS NOT NULL) exact_route,
-    p.rate_version_id,p.platform_revision,${rateKeys.map(key => 'p.' + key).join(',')},r.procurement_json,r.procurement_state
+    p.rate_version_id,p.platform_revision,${rateKeys.map(key => 'p.' + key).join(',')},r.procurement_json,r.procurement_state,
+    CASE WHEN h.batch_revision IS NOT NULL THEN json_object('batch_id',hb.id,'batch_revision',h.batch_revision,
+      'status',h.status,'reason_code',h.reason_code,'original_charged_milli',h.original_charged_milli,'recomputed_milli',h.recomputed_milli,
+      'delta_milli',h.recomputed_milli-h.original_charged_milli,'rates',json(h.rates_json),'sale_basis',json(h.sale_basis_json)) END repricing_json
     FROM usage x JOIN devices d ON d.id=x.device_id LEFT JOIN leases l ON l.id=x.lease_id
     LEFT JOIN route_runtime_usage r ON r.device_id=x.device_id AND r.seq=x.seq LEFT JOIN commerce_leases cl ON cl.lease_id=x.lease_id
     LEFT JOIN sales_rate_snapshots p ON p.model_id=x.model_id AND (p.rate_version_id=r.rate_version_id
       OR (r.rate_version_id IS NULL AND p.platform_revision=cl.platform_revision))
     LEFT JOIN ledger s ON s.id=(SELECT id FROM ledger WHERE lease_id=x.lease_id AND kind='settle' ORDER BY at,id LIMIT 1)
-    ${filters} ORDER BY x.at DESC,x.device_id DESC,x.seq DESC LIMIT ? OFFSET ?`, [...values, paging.limit, paging.offset]);
+    ${repricingJoin}
+    LEFT JOIN commerce_repricing_batches hb ON hb.revision=h.batch_revision
+    ${filters} ORDER BY x.at DESC,x.device_id DESC,x.seq DESC LIMIT ? OFFSET ?`, [...queryValues, paging.limit, paging.offset]);
   const verifiedLeases = new Map<string, boolean>();
   return paging.page(items.map(row => {
     const rates = measuredRates(row);
-    const settled = attributed(sql, row, verifiedLeases);
+    const settled = attributedUsage(sql, row, verifiedLeases);
     return { id: row.id, request_id: row.request_id, lease_id: row.lease_id, settlement_id: row.settlement_id,
       settled_at: row.settled_at, at: row.at, user_id: row.user_id, model_id: row.model_id, model: row.model,
       input_tokens: row.input_tokens, output_tokens: row.output_tokens, cache_read_tokens: row.cache_read_tokens,
       cache_write_tokens: row.cache_write_tokens, cost_milli: row.cost_milli, charged_milli: settled ? row.cost_milli : null,
       settlement_status: settled ? 'settled' : row.lease_status === 'active' ? 'pending' : 'unverified',
       rate_version_id: rates ? row.rate_version_id : null, platform_revision: rates ? row.platform_revision : null,
-      rates, rounding: rates ? 'ceil_milli_per_request' : null, actions: ['read'],
+      rates, rounding: rates ? 'ceil_milli_per_request' : null, repricing: row.repricing_json ? JSON.parse(row.repricing_json) : null, actions: ['read'],
       ...(platform && { procurement: linkedExpense(store, row.procurement_json, row.procurement_state) }) };
   }), total, ['read']);
 }

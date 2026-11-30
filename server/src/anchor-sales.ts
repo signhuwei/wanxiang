@@ -1,7 +1,7 @@
 import { ApiError, invalid } from './api';
 import type { ModelRate } from './commerce-data';
 import { enumField, int } from './management';
-import { applicableOfficialPrice, priceDimensions, readOfficialPrice } from './model-pricing';
+import { applicableOfficialPrice, priceDimensions, readOfficialPrice, type PriceDimension } from './model-pricing';
 import { applicableFx } from './procurement';
 import type { Transaction } from './store';
 
@@ -36,7 +36,8 @@ function exchange(sql: Reader, currency: string, revision: unknown, at: string, 
   return match.fx;
 }
 
-export function deriveSalesPrice(sql: Reader, modelId: string, draft: Record<string, unknown>, at: string, pinned: boolean) {
+export function deriveSalesPrice(sql: Reader, modelId: string, draft: Record<string, unknown>, at: string, pinned: boolean,
+  multiplierPpm?: Record<PriceDimension, number>) {
   const discount = int(draft.discount_ppm, 'discount_ppm', 0, 1_000_000);
   const mode = enumField(draft.input_price_mode, 'input_price_mode', ['exact', 'integer'] as const);
   let anchor;
@@ -60,7 +61,8 @@ export function deriveSalesPrice(sql: Reader, modelId: string, draft: Record<str
   const calculated_rates = Object.fromEntries(priceDimensions.map(dimension => {
     const price = anchor.prices[dimension];
     if (price === null) throw new ApiError('conflict', { reason: 'official_price_incomplete', dimension });
-    return [`${dimension}_milli_per_mtok`, rounded(BigInt(price) * numerator, denominator)];
+    const multiplier = BigInt(multiplierPpm?.[dimension] ?? 1_000_000);
+    return [`${dimension}_milli_per_mtok`, rounded(BigInt(price) * numerator * multiplier, denominator * 1_000_000n)];
   })) as ModelRate;
   const input_tier_erasers = rounded(BigInt(calculated_rates.input_milli_per_mtok), 1000n);
   let input_price_erasers = null;

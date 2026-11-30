@@ -39,3 +39,9 @@
 平台读取 `GET /v1/platform/commerce/tenants/:tenant_id/statement`，有效租户的户主读取 `GET /v1/commerce/statement`。两接口分页，支持 `kind=usage|ledger`、可选上海自然日 `from` 和 `to`（均包含端点日期）和 `q` 搜索。`ledger` 读钱包流水，`usage` 列出 `lease_id`、`request_id`、用量、结清引用和可核实的冻结费率。平台可在用量行读取采购、报价和供应商确认的关联，租户户主只读自己的销售信息。
 
 正式计量路由以同一请求中完成的实际部署尝试关联采购费用。费用凭证由租户、设备、请求和尝试定位，同时保存所用报价版本。销售端在原租约结清后才给请求标记 `settled` 并列 `charged_milli`。可核验费率时按冻结的四维费率及 Token 数合计，每请求向上取整至整数毫橡皮。旧路由用量须有完整记录且租约下各请求费用之和等于结清值，才归属为该请求扣款。尚在活动租约的用量标记 `pending`，缺凭据或无法核对的记录标记 `unverified`，两者 `charged_milli` 为空。历史账本维持原结清金额，缺失的费率、成本和采购链路按现有证据显示为空。
+
+### 历史重算批次
+
+Master 通过 `/v1/platform/commerce/tenants/:tenant_id/statement/repricing/preview` 预览，向 `/statement/repricing` 提交同一表单和 `Idempotency-Key` 发布。表单包含 `through`（含当时刻的 UTC 截止时间）、`reason` 和 `prices`。每条价格指定模型、渠道、官方锚价修订、销售汇率修订和销售系数。可注明缓存写入时长、官方计价说明和按输入总量触发的长上下文倍率。已知渠道采用对应规则，渠道缺失时逐维用可核验报价的最高售价。Claude 的未知缓存写入时长采用官方 1 小时档。估算依据、官方价目和缺失原因与请求结果一并保存。
+
+批次冻结原实扣可核金额、原始四维 Token、重算费率、金额和差额。仅完整用量可重算，原实扣只从可归属账本取得。差额以重算减原实扣计算。Master 可分页回查批次及其请求快照，户主与 Master 网页用量可按 `repricing_status=recomputed|estimated|pending|none` 筛选。发布只登记核算依据和结果，余额、历史扣款、租约与实时签约费率继续按原账本和合约执行。

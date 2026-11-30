@@ -94,6 +94,24 @@ test('the same signed sale stays fixed across distinct reconciled supplier costs
     expect(await owner()).toEqual(initialTenant);
     const ledger = await api(tenantPath + '?kind=ledger&q=settle', undefined, undefined, info.owner_session);
     expect(ledger.items.filter((row: { kind: string }) => row.kind === 'settle').map((row: { amount_milli: number }) => row.amount_milli)).toEqual([64, 64]);
+
+    await api(`/platform/models/${info.model_id}/official-prices`, { expected_revision: 0, model_identity_revision: 1,
+      model_reference: 'fixture', source_url: 'https://maker.fixture.test/model', pricing_url: 'https://maker.fixture.test/prices',
+      currency: 'CNY', prices: { input: '1000000', output: '2000000', cache_read: '0', cache_write: '0' }, valid_from: iso(Date.now() - 60_000) });
+    const prices = config.routes.map((route: { provider_id: string }) => ({ model_id: info.model_id, provider_id: route.provider_id,
+      anchor_revision: 1, fx_revision: null, discount_ppm: 1_000_000 }));
+    const recomputed = await api(platformPath + '/repricing', { prices, through: iso(Date.now()), reason: 'Historical sales review' });
+    expect(recomputed).toMatchObject({ usage_count: 2, repriced_milli: 28, old_attributable_milli: 128, delta_comparable_milli: -100 });
+    const priced = await owner();
+    for (const row of priced.items) {
+      expect(row).toMatchObject({ charged_milli: 64, repricing: { status: 'recomputed', original_charged_milli: 64, recomputed_milli: 14 } });
+      for (const field of ['procurement', 'provider_id', 'account_id', 'deployment_id', 'quote_id', 'actual_cny_micro']) {
+        expect(row).not.toHaveProperty(field);
+        expect(row.repricing).not.toHaveProperty(field);
+        expect(row.repricing.sale_basis).not.toHaveProperty(field);
+      }
+    }
+    expect(await api(tenantPath + '?kind=ledger&q=settle', undefined, undefined, info.owner_session)).toEqual(ledger);
   } finally {
     edge.close();
     await fixture.close();

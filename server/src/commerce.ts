@@ -7,6 +7,7 @@ import { balance } from './billing';
 import { iso, monthBounds } from './credentials';
 import { int, pagination, platformActor, tenantActor, type ManagementOptions } from './management';
 import { commerceMonth, grantPackage, modelId, modelUsage, packageFunds, parseTerms, parseTiers, planRow, priceSource, readPlan, tierTable, type Plan } from './commerce-data';
+import { commerceRepricingRoutes } from './commerce-repricing';
 import { commerceStatement } from './commerce-statement';
 import { settlePendingTools } from './commerce-tools';
 import { readEffective } from './policy-data';
@@ -47,6 +48,7 @@ function account(store: Store, tenant: string, sql: Transaction, at: number) {
 }
 type PlanRow = Parameters<typeof planRow>[0];
 export function commerceRoutes(app: Hono, store: Store, opts: ManagementOptions) {
+  commerceRepricingRoutes(app, store, opts);
   const path = '/v1/platform/commerce/plans';
   app.post('/v1/platform/commerce/model-prices/preview', async c => {
     const at = opts.now();
