@@ -133,6 +133,8 @@ pub struct Snapshot {
     pub policy_pending: bool,
     pub notices: Vec<PolicyNotice>,
     pub local_usage: Option<LocalUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_units: Vec<String>,
     pub settings: Settings,
 }
 
@@ -225,6 +227,8 @@ struct Inner {
     launching: Option<(&'static str, Instant)>,
     selecting_workspace: Option<&'static str>,
     diagnostics: diagnostics::Session,
+    recent_units: profile::RecentUnits,
+    last_server_origin: String,
 }
 
 struct WorkspaceSelection<'a>(&'a Mutex<Inner>);
@@ -315,6 +319,7 @@ impl Bridge {
         let require_daemon_version = crate::macos_daemon_update::installed_target(&version).is_some();
         #[cfg(not(target_os = "macos"))]
         let require_daemon_version = false;
+        let recent_units = profile::RecentUnits::load(&socket_path);
         Self {
             socket_path,
             version,
@@ -326,7 +331,7 @@ impl Bridge {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("build http client"),
-            inner: Mutex::new(Inner { hide_on_close: true, ..Default::default() }),
+            inner: Mutex::new(Inner { hide_on_close: true, recent_units, ..Default::default() }),
             mutation: tokio::sync::Mutex::new(()),
             #[cfg(target_os = "macos")]
             daemon_transition: tokio::sync::Mutex::new(()),
@@ -633,7 +638,7 @@ impl Bridge {
         let tenant = tenant.trim();
         let username = username.trim();
         if tenant.is_empty() || username.is_empty() || password.is_empty() {
-            return Err(invalid("请输入租户、用户名和密码"));
+            return Err(invalid("请输入单位、用户名和密码"));
         }
         if self.inner.lock().unwrap().phase != Phase::SignedOut {
             return Err(forbidden());
@@ -648,7 +653,7 @@ impl Bridge {
             .map_err(|_| unavailable())?;
         let reply = map_http_error(resp).await?;
         let scoped_token = str_field(&reply, "token")?;
-        let result = async {
+        let mut result = async {
             let tenants: Vec<Tenant> = serde_json::from_value(reply["tenants"].clone()).map_err(|_| unavailable())?;
             let [tenant] = tenants.as_slice() else { return Err(unavailable()) };
             let user_name = reply.pointer("/user/name").and_then(Value::as_str).unwrap_or(username).to_owned();
@@ -656,6 +661,17 @@ impl Bridge {
             self.complete_login(&server, &scoped_token, tenant.clone(), user_name, user_id).await
         }
         .await;
+        if let Ok(snapshot) = &mut result
+            && snapshot.phase == "ready"
+        {
+            let mut inner = self.inner.lock().unwrap();
+            // Saving a login suggestion is best-effort after the device is ready.
+            let _ = inner.recent_units.remember(&self.socket_path, &server, tenant);
+            if inner.last_server_origin.is_empty() {
+                inner.last_server_origin.clone_from(&server);
+            }
+            snapshot.recent_units = inner.recent_units.for_server(&inner.last_server_origin);
+        }
         self.end_login_session(&server, &scoped_token).await;
         result
     }
@@ -1107,7 +1123,10 @@ impl Bridge {
     /// 把内部状态和 daemon 状态裁剪成对外安全快照：只给白名单字段，不转发 daemon 原始对象。
     async fn snapshot(&self, status: Option<&Value>) -> Reply {
         let server_origin = self.server_origin().await.unwrap_or_default();
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
+        if !server_origin.is_empty() {
+            inner.last_server_origin.clone_from(&server_origin);
+        }
         let connection = status.and_then(|s| s["ws"].as_str()).unwrap_or("idle");
         let connection = match connection {
             "connected" => "connected",
@@ -1161,6 +1180,7 @@ impl Bridge {
             policy,
             notices,
             local_usage,
+            recent_units: inner.recent_units.for_server(&inner.last_server_origin),
             settings: Settings { server_origin, hide_on_close: inner.hide_on_close },
         })
     }

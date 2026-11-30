@@ -75,6 +75,9 @@ async fn fake_server_with_device(two_tenants: bool, device: Option<Value>) -> (S
                         Json(json!({"token":"global","user":{"id":"usr_a","name":"示例员工"},"tenants":tenants}))
                             .into_response()
                     }
+                    "/v1/auth/password-login" if b["password"] == "rejected-password" => {
+                        (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"unauthenticated"}}))).into_response()
+                    }
                     "/v1/auth/password-login" => {
                         Json(json!({"token":"scoped_password","user":{"id":"usr_a","name":"示例员工"},
                         "tenants":[{"id":"ten_a","name":"甲公司"}]}))
@@ -202,6 +205,14 @@ async fn full_login_select_tenant_and_logout() {
 async fn password_login_registers_directly_and_returns_only_display_fields() {
     let (url, seen) = fake_server(false).await;
     let (bridge, dir, _task) = test_daemon(Some(url)).await;
+    let failed = Op::PasswordLogin {
+        tenant: "Never remember this".into(),
+        username: "zhangwei".into(),
+        password: "rejected-password".into(),
+    };
+    assert_eq!(bridge.call(failed).await.unwrap_err().code, "unauthenticated");
+    assert!(bridge.call(Op::State).await.unwrap().recent_units.is_empty());
+    assert!(!dir.path().join("desktop-unit-history.json").exists());
     let login =
         Op::PasswordLogin { tenant: "OneC".into(), username: "zhangwei".into(), password: "form-password".into() };
     let ready = bridge.call(login.clone()).await.unwrap();
@@ -209,26 +220,38 @@ async fn password_login_registers_directly_and_returns_only_display_fields() {
     assert_eq!(ready.tenant.as_ref().unwrap().id, "ten_a");
     assert_eq!(ready.user.as_ref().unwrap().name, "示例员工");
     assert!(ready.tenants.is_empty());
+    assert_eq!(ready.recent_units, ["OneC"]);
     let serialized = serde_json::to_string(&ready).unwrap();
     for private in ["form-password", "scoped_password", "dtok"] {
         assert!(!serialized.contains(private));
     }
     {
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.calls.len(), 2);
+        assert_eq!(seen.calls.len(), 3);
         assert_eq!(
-            seen.calls[0],
+            seen.calls[1],
             (
                 "/v1/auth/password-login".into(),
                 json!({"tenant":"OneC","username":"zhangwei","password":"form-password","kind":"desktop"})
             )
         );
-        assert_eq!(seen.calls[1].0, "/v1/devices");
+        assert_eq!(seen.calls[2].0, "/v1/devices");
         assert_eq!(seen.device_auth.as_deref(), Some("Bearer scoped_password"));
     }
     let stored = std::fs::read_to_string(dir.path().join("desktop-profile.json")).unwrap();
     assert!(!stored.contains("form-password") && !stored.contains("scoped_password"));
+    let unit_history = std::fs::read_to_string(dir.path().join("desktop-unit-history.json")).unwrap();
+    for private in ["form-password", "scoped_password", "zhangwei", "Never remember this", "rejected-password"] {
+        assert!(!unit_history.contains(private));
+    }
     assert_eq!(bridge.call(login).await.unwrap_err().code, "forbidden");
+    let reopened = Bridge::new(dir.path().join("onexd.sock"));
+    let signed_out = reopened.call(Op::State).await.unwrap();
+    assert_eq!(signed_out.phase, "signed_out");
+    assert_eq!(signed_out.recent_units, ["OneC"]);
+    let logged_out = bridge.call(Op::Logout).await.unwrap();
+    assert_eq!(logged_out.phase, "signed_out");
+    assert_eq!(logged_out.recent_units, ["OneC"]);
 }
 
 #[tokio::test]

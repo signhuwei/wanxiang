@@ -1,5 +1,5 @@
 // 用管理端已锁定的浏览器测试依赖；不把测试资源打入 Tauri 窗口。
-import { chromium } from '../../server/web/tests/node_modules/playwright/index.mjs'
+import { chromium, webkit } from '../../server/web/tests/node_modules/playwright/index.mjs'
 import assert from 'node:assert/strict'
 const files=new Set(['index.html','app.js','app.css','mock.js'])
 const sharedFiles=new Set(['theme.css','logo.png'])
@@ -9,7 +9,7 @@ const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
   if(sharedFiles.has(name)) return new Response(Bun.file(new URL('../../server/web/'+name,import.meta.url)))
   return (files.has(name)||agentIcon.test(name))?new Response(Bun.file(new URL('../'+name,import.meta.url))):new Response(null,{status:404})
 }})
-const b=await chromium.launch({channel:'chrome'})
+const b=process.argv.includes('--webkit') ? await webkit.launch() : await chromium.launch({channel:'chrome'})
 try{
   const p=await b.newPage({viewport:{width:620,height:580}});p.setDefaultTimeout(5000)
   await p.goto(server.url.href);await p.getByText('未连接桌面服务',{exact:true}).waitFor()
@@ -17,7 +17,9 @@ try{
   await p.getByText('版本 0.1.0-demo',{exact:true}).waitFor()
   assert(await p.locator('header .brand-mark').evaluate(mark=>mark.complete&&mark.naturalWidth>0))
   assert.equal(await p.locator('html').evaluate(html=>getComputedStyle(html).backgroundColor),'rgb(246, 248, 246)')
-  await p.getByLabel('租户名称或 ID').fill('demo')
+  const demoUnit=p.getByLabel('单位', {exact:true})
+  assert.equal(await demoUnit.getAttribute('placeholder'),'单位代码/全称')
+  await demoUnit.fill('demo')
   await p.getByLabel('用户名').fill('employee')
   const password = p.getByLabel('密码', {exact:true})
   assert.equal(await password.getAttribute('type'), 'password')
@@ -103,6 +105,63 @@ try{
   await mockMenu.getByRole('button', {name:'退出登录'}).click()
   await p.getByText('登录 OneX', {exact:true}).waitFor()
   assert.equal(await p.evaluate(() => localStorage.length), 0)
+
+  const unitPage=await b.newPage({viewport:{width:420,height:600}})
+  unitPage.setDefaultTimeout(5000)
+  await unitPage.addInitScript(()=>{
+    let recent=['OneC','示例单位全称']
+    let ready=false
+    window.__TAURI__={core:{invoke:async (_, {request})=>{
+      if (request.op==='password_login') {
+        if (request.password!=='test-pass') return {ok:false,error:{code:'unauthenticated'}}
+        recent=[request.tenant,...recent.filter(unit=>unit.toLowerCase()!==request.tenant.toLowerCase())]
+        ready=true
+      }
+      if (request.op==='logout') ready=false
+      const tenant=ready?{id:'ten_fixture',name:'登录验证单位'}:null
+      return {ok:true,state:{version:'test',phase:ready?'ready':'signed_out',tenant,user:ready?{name:'桌面测试员'}:null,
+        tenants:[],agents:[],connection:'idle',recent_units:recent,settings:{server_origin:'https://example.invalid',hide_on_close:true}}}
+    }}}
+  })
+  await unitPage.goto(server.url.href)
+  const unit=unitPage.getByRole('combobox',{name:'单位',exact:true})
+  const unitList=unitPage.getByRole('listbox',{name:'最近使用的单位'})
+  const historyToggle=unitPage.getByRole('button',{name:'显示最近使用的单位'})
+  assert.equal(await unit.inputValue(),'OneC')
+  assert.equal(await unit.getAttribute('placeholder'),'单位代码/全称')
+  await unit.focus()
+  await unit.press('ArrowDown')
+  assert.equal(await unit.getAttribute('aria-expanded'),'true')
+  await unit.press('ArrowDown')
+  assert.equal(await unitList.getByRole('option',{selected:true}).textContent(),'示例单位全称')
+  await unit.press('Enter')
+  assert.equal(await unit.inputValue(),'示例单位全称')
+  await unitList.waitFor({state:'hidden'})
+  await historyToggle.click()
+  await unitList.getByRole('option',{name:'OneC',exact:true}).click()
+  assert.equal(await unit.inputValue(),'OneC')
+  await unit.fill('未登录过的单位')
+  await unitPage.getByLabel('用户名').fill('test-user')
+  await unitPage.getByLabel('密码',{exact:true}).fill('bad-password')
+  await unitPage.getByRole('button',{name:'登录',exact:true}).click()
+  await unitPage.getByText('登录凭据无效或已过期',{exact:true}).waitFor()
+  await historyToggle.click()
+  assert.deepEqual(await unitList.getByRole('option').allTextContents(),['OneC','示例单位全称'])
+  await unit.press('Escape')
+  await unitList.waitFor({state:'hidden'})
+  await unit.fill('全称')
+  assert.deepEqual(await unitList.getByRole('option').allTextContents(),['示例单位全称'])
+  await unitList.getByRole('option',{name:'示例单位全称',exact:true}).click()
+  await unitPage.getByLabel('密码',{exact:true}).fill('test-pass')
+  await unitPage.getByRole('button',{name:'登录',exact:true}).click()
+  await unitPage.getByRole('button',{name:/登录验证单位.*桌面测试员/}).click()
+  await unitPage.getByRole('button',{name:'退出登录',exact:true}).click()
+  await unit.waitFor()
+  assert.equal(await unit.inputValue(),'示例单位全称')
+  assert.equal(await unitPage.getByLabel('密码',{exact:true}).inputValue(),'')
+  assert.equal(await unitPage.evaluate(()=>localStorage.length),0)
+  await unitPage.close()
+
   const bridge=await b.newPage();bridge.setDefaultTimeout(3000)
   await bridge.addInitScript(()=>{
     let attempts=0

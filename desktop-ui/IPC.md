@@ -17,7 +17,7 @@ UI 是本地静态 HTML/ESM，不直连 Server、daemon socket 或上游。edge 
 | `install_update` | `version` | 用户确认标题栏当前显示的目标版本后请求更新。原生层复核发行并启动更新，保持正在运行的 Agent 纳管 |
 | `send_code` | `target` | 向配置好的 Server 请求验证码；限流错误原样分类 |
 | `login` | `target,code,invite_code?` | `kind:desktop`；邀请码仅用于入租。返回选租户快照，不返回令牌 |
-| `password_login` | `tenant,username,password` | 接受租户 ID 或简称。以 `kind:desktop` 验证账号，沿用当前设备、恢复该账号的原设备或注册新设备，完成后注销该用户会话。快照只含公开显示信息 |
+| `password_login` | `tenant,username,password` | 单位栏接受单位代码或全称，也支持原有 ID 或简称。以 `kind:desktop` 验证账号，沿用当前设备、恢复该账号的原设备或注册新设备，完成后注销该用户会话。快照只含公开显示信息 |
 | `select_tenant` | `tenant_id` | 只能选择返回的稳定 ID。原生层换取租户会话，再验证或恢复设备 |
 | `download` | `agent_id` | 后台下载及校验当前获准的发行。onexd 自行确定版本、来源和摘要，接受后通过快照报告实际进度 |
 | `launch` | `agent_id` | 原生层验证设备与授权。CLI Agent 通过系统窗口选择工作目录后交给随包 CLI，桌面 Agent 使用自己的工作区选择器。下载及校验由 onexd 完成。重复点击不另启进程 |
@@ -34,6 +34,8 @@ UI 是本地静态 HTML/ESM，不直连 Server、daemon socket 或上游。edge 
 从 Desktop 启动 CLI Agent 时，选中的工作目录由原生层传给终端，取消选择返回 `launch_cancelled`。通过终端运行 `onex run` 时，沿用该终端的工作目录。
 
 `phase`：`signed_out | choose_tenant | ready`。登录前 `user/tenant` 为 null，目录为空。选择态 `tenants:[{id,name}]`、`tenant:null`；包括单租户，用户确认后再进入。`ready` 目录仅含当前身份允许查看的 Agent。`connection: idle | connecting | connected | backoff`；短时失联不是注销。顶层 `version` 是 Desktop 的完整打包版本，所有阶段均返回，设置页展示。原生窗口启动时也会提供同一版本，Logo 下方无需等待 daemon 即可显示。`agents[].status: available | update_available | not_downloaded | downloading | verifying | starting | running | download_failed | policy_pending | failed`；`update_available` 在 S1 仅作提示，`actions:[]`，页面不提供启动或更新。失败可带中文 `message`。快照不含验证码、令牌、安装路径、Provider 密钥、对话内容或完整日志；`server_origin` 无用户信息/query/fragment。错误用契约码及可展示中文，桥不可将敏感原始异常转发给 UI。
+
+`recent_units` 是当前服务地址下最近成功用于密码登录的单位标识数组，按最近使用顺序返回，空数组可省略。原生 Desktop 本地最多保存 8 条单位标识，按服务地址和忽略大小写的标识去重。退出登录后仍可选择历史单位。历史只记录单位标识和对应服务地址，用户名和密码继续由用户输入。
 
 `agents[].launch_blocked` 可为 `daemon_update_pending` 或 `launch_in_progress`，只在具备启动条件的 Agent 暂需等待时返回。页面显示禁用的「启动」和等待原因，正在运行的 Agent 仍显示运行状态及实例数。`actions` 含 `launch` 时启动操作才可执行。
 

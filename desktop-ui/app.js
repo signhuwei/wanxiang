@@ -128,18 +128,124 @@ function launchStage(agent) {
   return '正在准备启动'
 }
 
+function unitLoginField(form) {
+  const field = styled('div', 'unit-field')
+  const label = node('label', '单位')
+  const control = styled('div', 'unit-control')
+  const input = node('input')
+  const list = styled('ul', 'unit-history')
+  input.id = label.htmlFor = 'desktop-login-unit'
+  input.type = 'text'
+  input.placeholder = '单位代码/全称'
+  input.autocomplete = 'off'
+  input.setAttribute('role', 'combobox')
+  input.setAttribute('aria-autocomplete', 'list')
+  input.setAttribute('aria-controls', 'desktop-unit-history')
+  input.setAttribute('aria-expanded', 'false')
+  list.id = 'desktop-unit-history'
+  list.setAttribute('role', 'listbox')
+  list.setAttribute('aria-label', '最近使用的单位')
+  list.hidden = true
+  let history = [], matches = [], active = -1, edited = false
+
+  function close() {
+    list.hidden = true
+    input.setAttribute('aria-expanded', 'false')
+    input.removeAttribute('aria-activedescendant')
+    active = -1
+  }
+  function choose(value) {
+    edited = true
+    input.value = value
+    close()
+    input.focus()
+  }
+  function show(values) {
+    close()
+    matches = values
+    list.replaceChildren(...matches.map((value, index) => {
+      const option = node('li', value)
+      option.id = `desktop-unit-option-${index}`
+      option.setAttribute('role', 'option')
+      option.setAttribute('aria-selected', 'false')
+      option.onclick = () => choose(value)
+      return option
+    }))
+    list.hidden = !matches.length
+    input.setAttribute('aria-expanded', String(!list.hidden))
+  }
+  const toggle = button('', () => {
+    const open = list.hidden
+    input.focus()
+    if (open) show(history)
+    else close()
+  })
+  toggle.className = 'unit-history-toggle'
+  toggle.setAttribute('aria-label', '显示最近使用的单位')
+  toggle.tabIndex = -1
+  toggle.hidden = true
+  toggle.append(styled('span', 'down-chevron'))
+  // Keep keyboard focus on the input while a pointer uses its attached history.
+  toggle.onmousedown = list.onmousedown = event => event.preventDefault()
+  input.oninput = event => {
+    edited = true
+    if (event.isComposing) return
+    const query = input.value.trim().toLowerCase()
+    show(history.filter(value => value.toLowerCase().includes(query)))
+  }
+  input.onkeydown = event => {
+    if (event.isComposing) return
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && history.length) {
+      event.preventDefault()
+      if (list.hidden) show(history)
+      const forward = event.key === 'ArrowDown'
+      if (active < 0) active = forward ? 0 : matches.length - 1
+      else active = (active + (forward ? 1 : -1) + matches.length) % matches.length
+      for (const [index, option] of Array.from(list.children).entries()) option.setAttribute('aria-selected', String(index === active))
+      const option = list.children[active]
+      input.setAttribute('aria-activedescendant', option.id)
+      option.scrollIntoView({ block: 'nearest' })
+    } else if (event.key === 'Enter' && !list.hidden && active >= 0) {
+      event.preventDefault()
+      choose(matches[active])
+    } else if (event.key === 'Escape' && !list.hidden) {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
+  }
+  field.onfocusout = event => { if (!field.contains(event.relatedTarget)) close() }
+  control.append(input, toggle, list)
+  field.append(label, control)
+  form.append(field)
+  return { input, update(recent = []) {
+    if (history.length === recent.length && history.every((value, index) => value === recent[index])) return
+    history = recent
+    if (!edited) input.value = history[0] ?? ''
+    toggle.hidden = !history.length
+    control.dataset.hasHistory = String(!toggle.hidden)
+    close()
+  } }
+}
+
+let refreshLoginUnits
 function paintLogin(content) {
   $('title').textContent = '登录 OneX'
+  if (content.firstElementChild?.classList.contains('login-form')) {
+    refreshLoginUnits(state.recent_units)
+    return
+  }
   const form = styled('form', 'surface form-surface login-form')
-  content.append(form)
-  if (demo) form.append(styled('p', 'demo-help', '演示账号 · 租户 demo · 用户名 employee · 密码 Demo-Only-246810'))
+  content.replaceChildren(form)
+  if (demo) form.append(styled('p', 'demo-help', '演示账号 · 单位 demo · 用户名 employee · 密码 Demo-Only-246810'))
 
-  const tenant = field(form, '租户名称或 ID', 'text')
+  const {input: tenant, update} = unitLoginField(form)
+  refreshLoginUnits = update
+  refreshLoginUnits(state.recent_units)
   const username = field(form, '用户名', 'text')
   username.placeholder = '姓名、用户 ID、邮箱或手机号'
   const password = field(form, '密码', 'password')
   tenant.required = username.required = password.required = true
-  tenant.autocomplete = 'organization'
   username.autocomplete = 'username'
   password.autocomplete = 'current-password'
   tenant.spellcheck = username.spellcheck = false
@@ -205,12 +311,13 @@ function paint(){
   paintStatusBar()
   renderMessages()
   const c=$('content')
-  c.replaceChildren()
   $('page-heading').hidden=state.phase==='ready'
   if(state.phase==='signed_out'){
     paintLogin(c)
     return
   }
+  refreshLoginUnits=undefined
+  c.replaceChildren()
   if(state.phase==='choose_tenant') {
     $('title').textContent='选择租户'
     const list=styled('div','surface form-surface tenant-list')

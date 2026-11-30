@@ -216,6 +216,20 @@ h1 { font-size: 20px; line-height: 1.25; letter-spacing: -.3px; font-weight: 680
 }
 .login-form input:hover { border-color: #9eb5a4 }
 .login-form button { justify-self: start; min-width: 73px }
+.unit-field { display: grid; gap: 5px }
+.unit-control { position: relative }
+.unit-control[data-has-history="true"] input { padding-inline-end: 42px }
+.login-form .unit-history-toggle {
+  position: absolute; inset: 1px 1px 1px auto; display: grid; place-items: center;
+  min-width: 0; min-height: 0; width: 35px; padding: 0; border: 0; border-radius: 4px; color: var(--muted);
+}
+.unit-history {
+  position: absolute; z-index: 3; inset: calc(100% + 4px) 0 auto; max-height: 180px; overflow-y: auto;
+  margin: 0; padding: 3px; list-style: none; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--surface); box-shadow: 0 5px 15px #1e352320;
+}
+.unit-history li { cursor: pointer; padding: 7px 9px; border-radius: 3px; overflow-wrap: anywhere }
+.unit-history li:hover, .unit-history li[aria-selected="true"] { background: var(--tint); color: var(--green-dark) }
 .demo-help, .inline-notice {
   padding: 7px 9px;
   border: 1px solid #e9ddc7;
