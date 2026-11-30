@@ -269,6 +269,26 @@ async function setPassword(f: ServerFixture, tenantId: string, userId: string, s
   });
 }
 
+test('unit name login normalizes legacy full names and preserves unit code precedence', async () => {
+  const f = await fixture();
+  const displayName = '上海 ＡＣＭＥ 科技';
+  const old = await seedTenant(f.store, { target: f.owner, name: displayName });
+  const duplicate = await seedTenant(f.store, { target: f.owner, name: 'Primary' });
+  const password = 'Test unit alias password!';
+  await setPassword(f, old.tenantId, old.userId, 'Acme-Legacy', 'owner', password);
+  await setPassword(f, f.tenantId, f.userId, 'PRIMARY', 'owner', password);
+  await setPassword(f, duplicate.tenantId, duplicate.userId, 'Other', 'owner', password);
+  const login = async (tenant: string, kind: 'web' | 'desktop', expectedId: string) => {
+    const response = await f.request(passwordLogin, { tenant, kind, username: 'owner', password });
+    expect(response.status).toBe(200);
+    expect((await response.json() as { tenants: { id: string }[] }).tenants).toMatchObject([{ id: expectedId }]);
+  };
+  await login(' 上海 acme 科技 ', 'desktop', old.tenantId);
+  await login('acme-legacy', 'web', old.tenantId);
+  await login('Primary', 'web', f.tenantId);
+  await login(duplicate.tenantId, 'web', duplicate.tenantId);
+});
+
 test('tenant password changes retain the current session and leave other credentials and tenants valid', async () => {
   const f = await fixture();
   const second = await seedTenant(f.store, { target: f.owner });

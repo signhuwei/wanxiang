@@ -1,6 +1,7 @@
 import { Database, type SQLQueryBindings, type Statement } from 'bun:sqlite';
 import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { loginKey } from './registration-fields';
 import { sqliteTransaction } from './sqlite-transaction';
 
 type Params = SQLQueryBindings[];
@@ -28,6 +29,9 @@ export class QueuedDatabase implements Reader {
       run: (sql, params = []) => this.withStatement(sql, (statement) => statement.run(...params)),
     };
     try {
+      if (kind === 'system') {
+        this.db.function('onex_login_key', { deterministic: true }, (value: unknown) => loginKey(value)?.key ?? null);
+      }
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       const dir = join(import.meta.dir, '../migrations', kind);
       const files = readdirSync(dir).filter((name) => /^\d+_.+\.sql$/.test(name)).sort();

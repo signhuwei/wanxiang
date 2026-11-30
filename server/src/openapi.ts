@@ -963,9 +963,9 @@ export const openapi = {
         requestBody:requestBody(object({...organizationContact,revision:sequence},['revision'])),
         responses:{200:response('单位档案',{type:'object'}),...status}}
     },
-    '/v1/auth/password-login': { post: { summary: '使用租户标识、用户标识和密码登录',
+    '/v1/auth/password-login': { post: { summary: '使用单位标识、用户标识和密码登录',
       requestBody: requestBody(object({
-        tenant: { ...text, minLength: 1, maxLength: 254, description: '单位中文名称、租户 ID 简记或系统租户 ID' },
+        tenant: { ...text, minLength: 1, maxLength: 254, description: '单位代码、单位全称或系统租户 ID' },
         username: { ...text, minLength: 1, maxLength: 254, description: '姓名、用户 ID、邮箱或手机号' },
         password: { ...text, format: 'password', minLength: 1, maxLength: 256, writeOnly: true },
         kind: { ...kind, default: 'web' },

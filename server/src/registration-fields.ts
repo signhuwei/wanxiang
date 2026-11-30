@@ -102,14 +102,18 @@ export function loginCandidates(sql: Reader, tenantRef: { display: string; key: 
   const keys = memberLoginKeys(username);
   const legacy = normalizeLoginName(username)?.key ?? null;
   const slots = keys.map(() => '?').join(',');
-  return sql.all<Candidate>(`SELECT a.tenant_id,a.user_id,a.password_hash FROM tenant_login_accounts a
+  const lookup = (match: string, values: string[]) => sql.all<Candidate>(`SELECT a.tenant_id,a.user_id,a.password_hash FROM tenant_login_accounts a
     JOIN tenants t ON t.id=a.tenant_id
-    WHERE t.status='active' AND ${byId ? 't.id = ?' : `(t.short_name_key=? OR
-      EXISTS(SELECT 1 FROM tenant_registration_names n JOIN tenant_registrations r ON r.id=n.registration_id
-      WHERE n.login_key=? AND r.tenant_id=t.id AND r.status='approved'))`}
+    WHERE t.status='active' AND (${match})
     AND (a.username_key=? OR EXISTS(SELECT 1 FROM tenant_member_login_names n
       WHERE n.tenant_id=a.tenant_id AND n.user_id=a.user_id AND n.login_key IN (${slots})))
-    ORDER BY a.tenant_id,a.user_id LIMIT 17`, [...(byId ? [tenantRef.display] : [tenantRef.key,tenantRef.key]),legacy,...keys]);
+    ORDER BY a.tenant_id,a.user_id LIMIT 17`, [...values,legacy,...keys]);
+  if (byId) return lookup('t.id=?', [tenantRef.display]);
+  const registered = lookup(`t.short_name_key=? OR EXISTS(
+    SELECT 1 FROM tenant_registration_names n JOIN tenant_registrations r ON r.id=n.registration_id
+    WHERE n.login_key=? AND r.tenant_id=t.id AND r.status='approved')`, [tenantRef.key,tenantRef.key]);
+  // Keep existing code and registered alias matches ahead of legacy display names.
+  return registered.length ? registered : lookup('onex_login_key(t.name)=?', [tenantRef.key]);
 }
 
 // Existing code-based invitations and user-ID attachment still use the same tenant namespace.

@@ -10,6 +10,37 @@ function el(tag, className, text) {
 }
 
 const ROLE_TEXT = { owner: '户主', admin: '管理员', group_admin: '组管', member: '成员' }
+const unitHistoryLimit = 8
+
+function uniqueUnits(entries) {
+  const units = new Map()
+  for (const entry of entries) {
+    if (typeof entry !== 'string') continue
+    const unit = entry.trim()
+    if (!unit || unit.length > 512) continue
+    const key = unit.normalize('NFKC').toLowerCase()
+    if (!units.has(key)) units.set(key, unit)
+    if (units.size === unitHistoryLimit) break
+  }
+  return [...units.values()]
+}
+
+function recentUnits(key) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key))
+    return Array.isArray(stored) ? uniqueUnits(stored) : []
+  } catch {
+    return []
+  }
+}
+
+function rememberUnit(key, unit) {
+  try {
+    localStorage.setItem(key, JSON.stringify(uniqueUnits([unit, ...recentUnits(key)])))
+  } catch {
+    // 禁用站点存储时仍可手工填写单位并登录。
+  }
+}
 
 export function bindTokenLoginTrigger(button, label, open) {
   button.type = 'button'
@@ -97,10 +128,35 @@ export function renderLogin(host, { api, mockOn, signal, tenantPrefill, setPendi
   const tenantInput = el('input')
   tenantInput.type = 'text'
   tenantInput.name = 'tenant'
-  tenantInput.placeholder = '租户中文名称或 ID'
+  tenantInput.placeholder = '单位代码/全称'
+  tenantInput.setAttribute('aria-label', '单位')
+  tenantInput.autocomplete = 'off'
   tenantInput.autocapitalize = 'off'
   tenantInput.spellcheck = false
-  if (tenantPrefill) tenantInput.value = tenantPrefill
+  const historyKey = mockOn ? 'onex.recent-units.mock' : 'onex.recent-units'
+  const history = recentUnits(historyKey)
+  tenantInput.value = tenantPrefill || history[0] || ''
+  const tenantHistory = el('select')
+  tenantHistory.setAttribute('aria-label', '最近登录的单位')
+  tenantHistory.style.maxWidth = '7rem'
+  tenantHistory.hidden = history.length === 0
+  const chooseUnit = el('option', null, '最近单位')
+  chooseUnit.value = ''
+  chooseUnit.disabled = true
+  tenantHistory.append(chooseUnit)
+  for (const unit of history) {
+    const option = el('option', null, unit)
+    option.value = unit
+    tenantHistory.append(option)
+  }
+  tenantHistory.selectedIndex = 0
+  tenantHistory.addEventListener('change', () => {
+    tenantInput.value = tenantHistory.value
+    tenantHistory.selectedIndex = 0
+    tenantInput.focus()
+  })
+  const tenantRow = el('div', 'code-row')
+  tenantRow.append(tenantInput, tenantHistory)
 
   const usernameInput = el('input')
   usernameInput.type = 'text'
@@ -193,7 +249,7 @@ export function renderLogin(host, { api, mockOn, signal, tenantPrefill, setPendi
     useMaster.hidden = tab === 'master'
     useCode.hidden = tab !== 'token'
     if (tab === 'password') {
-      fieldsBox.append(field('租户', tenantInput), field('姓名、用户 ID、邮箱或手机号', usernameInput), field('密码', passwordInput))
+      fieldsBox.append(field('单位', tenantRow), field('姓名、用户 ID、邮箱或手机号', usernameInput), field('密码', passwordInput))
       return
     }
     if (tab === 'master') {
@@ -287,7 +343,7 @@ export function renderLogin(host, { api, mockOn, signal, tenantPrefill, setPendi
       const password = passwordInput.value
       if (!tenant || !username || !password) {
         const missing = !tenant ? tenantInput : !username ? usernameInput : passwordInput
-        setHint('请输入租户名称或 ID、用户标识和密码', true)
+        setHint('请输入单位代码或全称、用户标识和密码', true)
         missing.focus()
         return
       }
@@ -340,7 +396,10 @@ export function renderLogin(host, { api, mockOn, signal, tenantPrefill, setPendi
     try {
       const loginRes = await api.post(path, body, { signal })
       const session = await afterLogin(loginRes)
-      if (session) onSession(session)
+      if (session && !signal?.aborted) {
+        if (path === '/auth/password-login') rememberUnit(historyKey, body.tenant)
+        onSession(session)
+      }
     } catch (e) {
       setPendingToken(null)
       setHint(e.message || '登录失败，请重试', true)

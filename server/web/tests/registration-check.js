@@ -29,7 +29,7 @@ try {
     return page
   }
   async function login(page, username, credential, tenantName) {
-    if (tenantName) await page.getByPlaceholder('租户中文名称或 ID').fill(tenantName)
+    if (tenantName) await page.getByPlaceholder('单位代码/全称').fill(tenantName)
     await page.getByPlaceholder('用户名').fill(username)
     await page.getByPlaceholder('密码').fill(credential)
     await page.getByRole('button',{name:'登录',exact:true}).click()
@@ -72,6 +72,7 @@ try {
   await admin.getByRole('button',{name:'复制邀请链接',exact:true}).click()
   await admin.getByRole('status').filter({hasText:/邀请链接已复制|已选中邀请链接/}).waitFor()
   const invited=await openPage()
+  await invited.addInitScript(() => localStorage.setItem('onex.recent-units', JSON.stringify(['previous-unit'])))
   await invited.goto(inviteLink)
   await invited.getByLabel('租户 ID 简记',{exact:true}).fill('incorrect-unit')
   await invited.getByRole('button',{name:'验证邀请',exact:true}).click()
@@ -88,7 +89,8 @@ try {
   await invited.getByLabel('户主初始密码',{exact:true}).fill(password)
   await invited.getByRole('button',{name:'开通并前往户主登录',exact:true}).click()
   await invited.waitForURL(/#\/login\?tenant=invited-unit$/)
-  assert.equal(await invited.getByPlaceholder('租户中文名称或 ID').inputValue(),'invited-unit')
+  assert.equal(await invited.getByPlaceholder('单位代码/全称').inputValue(),'invited-unit')
+  assert.equal(await invited.getByRole('combobox',{name:'最近登录的单位',exact:true}).locator('option[value="previous-unit"]').count(),1)
   await login(invited,'invited-owner',password)
   await invited.waitForURL(/#\/tenant\/members$/)
   await invited.goto(inviteLink)
