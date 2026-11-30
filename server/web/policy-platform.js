@@ -10,15 +10,11 @@ import { rechargePage } from './policy-recharge.js'
 import { planDirectory, salesRateTable } from './routing-rates.js'
 
 const contracts = platformPolicy + '/contracts'
+const signedModelNames = data => data.entries?.find(entry => entry.definition?.binding?.adapter === 'access.models')?.display
 
 function signedRoutePools(data) {
   if (!data.route_pools?.length) return null
-  const names = new Map()
-  for (const entry of data.entries ?? []) {
-    if (entry.clause_ref?.id === 'access.models') {
-      for (const [id, label] of Object.entries(entry.display ?? {})) names.set(id, label)
-    }
-  }
+  const names = signedModelNames(data) ?? {}
   const section = el('section')
   const table = el('table')
   table.setAttribute('aria-label', '签约模型池')
@@ -27,7 +23,7 @@ function signedRoutePools(data) {
   head.append(titles)
   for (const pool of data.route_pools) {
     const row = el('tr')
-    row.append(...[names.get(pool.model_id) ?? pool.model_id, 'v' + pool.pool_revision, String(pool.member_count),
+    row.append(...[names[pool.model_id] ?? pool.model_id, 'v' + pool.pool_revision, String(pool.member_count),
       pool.mode === 'follow' ? '跟随活动池' : '固定本版'].map(value => el('td', null, value)))
     tbody.append(row)
   }
@@ -90,7 +86,7 @@ function signedForm(body, data) {
     rows.append(row)
   }
   body.append(el('h3', null, '签发信息'), info, el('h3', null, '合约条目'), rows,
-    salesRateTable(data.sales_rate_snapshots, { title: '已签售价（冻结）', label: '已签售价', empty: '该版本未冻结售价' }),
+    salesRateTable(data.sales_rate_snapshots, { title: '已签售价（冻结）', label: '已签售价', modelNames: signedModelNames(data), empty: '该版本未冻结售价' }),
     el('p', 'muted', '已签售价是该签发版本冻结的值；设备是否已应用以设备回执为准，在途旧租约按原授权结清。'))
   const routePools = signedRoutePools(data)
   if (routePools) body.append(routePools)
@@ -144,7 +140,7 @@ function appendImpactList(body, title, moreLabel, page, load, label) {
 function signaturePreview(value, nextPage) {
   const body = previewEntries(value, 'signed_value')
   // 拟签售价来自所选商业方案（含其引用的可签费率版本），签发时按此冻结。
-  body.append(salesRateTable(value.sales_rate_snapshots, { title: '拟签售价', label: '拟签售价', frozen: false,
+  body.append(salesRateTable(value.sales_rate_snapshots, { title: '拟签售价', label: '拟签售价', frozen: false, modelNames: signedModelNames(value),
     empty: '所选条目不冻结售价（未选商业方案或方案不含所签型号）' }))
   const routePools = signedRoutePools(value)
   if (routePools) body.append(routePools)

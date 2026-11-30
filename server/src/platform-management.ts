@@ -113,7 +113,7 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
       const base = view(row);
       const pricing = modelPricingSummary(store.system, String(row.id), row.status === 'active', iso(opts.now()));
       return { ...base, ...modelPoolSummary(store.system, String(row.id)), current_source_rate_key: pricing.current_source_rate_key,
-        input_multiplier_ppm: pricing.input_multiplier_ppm, actions: [...base.actions, ...pricing.actions] };
+        input_multiplier_ppm: pricing.input_multiplier_ppm, actions: [...base.actions, ...pricing.actions, 'read_channel_pricing'] };
     },
     parse: (body, row, sql) => {
       const provider_id = text(body, row, 'provider_id');

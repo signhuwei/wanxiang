@@ -3,7 +3,8 @@ import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import { hmac, iso } from './credentials';
 import { int, platformActor, type ManagementOptions } from './management';
-import { applicableOfficialPrice, priceDimensions, procurementDeployment, readProcurementDefault, readProcurementOverride,
+import { assessMember, currentIdentity, headRevision, poolMembers } from './model-pool';
+import { applicableOfficialPrice, priceDimensions, procurementDeployment, purchaseRules, readProcurementDefault, readProcurementOverride,
   unitMultiplierPpm, type PriceDimension } from './model-pricing';
 import { boundPage, canonical, conflict, currencyCode, decimalText, queryValue, replay, requirePlatformAdmin, routeId, strictObject, utcTime } from './routing-http';
 import type { Store, Transaction } from './store';
@@ -224,18 +225,18 @@ function priceDerivation(sql: Reader, deployment: Deployment, draft: ReturnType<
   const official = 'reason_code' in anchor ? null : anchor.price;
   const channel = readProcurementDefault(sql, deployment.provider_id, deployment.account_id);
   const model = readProcurementOverride(sql, deployment);
+  const rules = purchaseRules(channel, model.overrides);
   const firstAbsolute = Object.values(model.overrides).find(rule => rule?.kind === 'absolute');
   const currency = channel.currency ?? official?.currency ?? (firstAbsolute?.kind === 'absolute' ? firstAbsolute.currency : null);
   const items: QuoteItem[] = [];
   const blocking: { dimension: PriceDimension; code: string }[] = [];
   const dimensions: Record<string, unknown>[] = [];
   for (const dimension of priceDimensions) {
-    const rule = model.overrides[dimension];
-    const absolute = rule?.kind === 'absolute' ? rule : null;
-    const source = absolute ? 'absolute' : rule?.kind === 'ratio' ? 'model_ratio' : 'channel_default';
-    const baseRate = absolute?.rate_micro ?? official?.prices[dimension];
-    const baseCurrency = absolute?.currency ?? official?.currency;
-    const multiplier = absolute ? unitMultiplierPpm : rule?.kind === 'ratio' ? rule.ratio_ppm : channel.multiplier_ppm[dimension];
+    const rule = rules[dimension];
+    const { source } = rule;
+    const baseRate = rule.rate_micro ?? official?.prices[dimension];
+    const baseCurrency = rule.currency ?? official?.currency;
+    const multiplier = rule.multiplier_ppm ?? unitMultiplierPpm;
     if (baseRate == null || !currency || !baseCurrency) {
       blocking.push({ dimension, code: 'reason_code' in anchor ? anchor.reason_code : 'missing_official_dimension' });
       continue;
@@ -266,8 +267,62 @@ function priceDerivation(sql: Reader, deployment: Deployment, draft: ReturnType<
   return { currency, items, derivation, blocking, preview_basis, actions: blocking.length ? [] : ['publish_derived_quote'] };
 }
 
+type Channel = { provider_id: string; provider_name: string; provider_status: string; account_id: string | null; raw_model: string | null };
+type DeploymentPrice = Pick<Deployment, 'deployment_id' | 'current_revision' | 'status'> & { deployment_revision: number };
+
+function channelPricing(sql: Reader, channel: Channel, deployment: DeploymentPrice | null, at: string) {
+  const account_default = channel.account_id ? readProcurementDefault(sql, channel.provider_id, channel.account_id) : null;
+  const deployment_override = deployment && deployment.current_revision === deployment.deployment_revision && channel.account_id
+    ? readProcurementOverride(sql, { ...deployment, account_id: channel.account_id, provider_id: channel.provider_id }) : null;
+  const current = deployment && applicableQuote(sql, deployment.deployment_id, deployment.deployment_revision, at);
+  return { ...channel, account_default, deployment_id: deployment?.deployment_id ?? null, deployment_revision: deployment?.deployment_revision ?? null,
+    deployment_override, purchase_rules: purchaseRules(account_default, deployment_override?.overrides),
+    quote: current && 'items' in current ? quoteView(sql, current.quote) : null,
+    quote_reason: current && 'reason_code' in current ? current.reason_code : null };
+}
+
+function modelChannelPricing(sql: Reader, modelId: string, poolRevision: number, at: string) {
+  const legacy = sql.get<Channel & { endpoint_id: string | null }>(`SELECT p.id provider_id,p.name provider_name,p.status provider_status,
+    dc.account_id,dc.endpoint_id,m.upstream_name raw_model FROM models m JOIN providers p ON p.id=m.provider_id
+    LEFT JOIN provider_channel_defaults dc ON dc.provider_id=p.id WHERE m.id=?`, [modelId]);
+  if (!legacy || (poolRevision && !sql.get('SELECT 1 FROM model_pool_revisions WHERE model_id=? AND pool_revision=?', [modelId, poolRevision]))) {
+    throw new ApiError('not_found');
+  }
+  const { endpoint_id, ...channel } = legacy;
+  const exact = endpoint_id && channel.account_id ? sql.all<DeploymentPrice>(`SELECT d.deployment_id,d.status,d.current_revision,
+    d.current_revision deployment_revision FROM model_deployments d JOIN model_deployment_revisions r ON r.deployment_id=d.deployment_id
+      AND r.deployment_revision=d.current_revision JOIN provider_endpoints e ON e.endpoint_id=d.endpoint_id
+    JOIN provider_accounts a ON a.account_id=d.account_id JOIN provider_account_endpoints l ON l.account_id=d.account_id AND l.endpoint_id=d.endpoint_id
+    WHERE d.provider_id=? AND d.account_id=? AND d.endpoint_id=? AND d.status='active' AND a.status='active' AND e.status='active'
+      AND l.state='enabled' AND r.endpoint_revision=e.current_revision AND r.upstream_model=? LIMIT 2`,
+    [channel.provider_id, channel.account_id, endpoint_id, channel.raw_model]) : [];
+  const deployment_match = exact.length === 1 ? 'exact' : exact.length ? 'ambiguous' : 'missing';
+  const direct = channelPricing(sql, channel, exact.length === 1 ? exact[0]! : null, at);
+  const identity = currentIdentity(sql, modelId);
+  const pool = poolMembers(sql, modelId, poolRevision).map(member => {
+    const { deployment, codes } = assessMember(sql, modelId, identity, member, at);
+    if (!deployment) throw new Error('Missing published model pool deployment');
+    const provider = sql.get<{ name: string }>('SELECT name FROM providers WHERE id=?', [deployment.provider_id])!;
+    const pricing = channelPricing(sql, { provider_id: deployment.provider_id, provider_name: provider.name,
+      provider_status: deployment.provider_status, account_id: deployment.account_id, raw_model: deployment.upstream_model },
+    { ...deployment, deployment_revision: member.deployment_revision }, at);
+    return { ...pricing, priority: member.priority, eligible: codes.length === 0, reasons: codes };
+  });
+  return { model_id: modelId, legacy: { ...direct, deployment_match }, pool_revision: poolRevision || null, pool, actions: ['read'] };
+}
+
 export function procurementRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   const P = '/v1/platform';
+
+  app.get(`${P}/models/:model_id/channel-pricing`, c => {
+    const now = opts.now();
+    platformActor(store, c, now);
+    const model = routeId(c.req.param('model_id'), 'model_id');
+    const revision = queryValue(c, 'pool_revision');
+    if (revision !== undefined && !/^[1-9]\d{0,15}$/.test(revision)) invalid('pool_revision');
+    const pool = revision === undefined ? headRevision(store.system, model) : int(Number(revision), 'pool_revision', 1);
+    return c.json(modelChannelPricing(store.system, model, pool, iso(now)));
+  });
 
   app.post(`${P}/deployments/:deployment_id/quotes`, async (c) => {
     const body = await json(c);

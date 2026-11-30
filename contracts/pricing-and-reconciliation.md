@@ -11,12 +11,16 @@
 | `GET /models/:model_id/official-prices` | 返回历史记录、发布头 `head_revision`、当前模型身份修订和 `applicable`。`as_of` 指定查询时点。`GET /models/:model_id/official-prices/:revision` 回读准确历史版本。 |
 | `POST /models/:model_id/official-prices` | 提交 `expected_revision,model_identity_revision,model_reference,source_url,pricing_url,currency,prices,valid_from,valid_until?`。来源与价目链接须为 HTTPS。发布版本绑定精确模型身份，原价由平台登记。 |
 | `GET/PUT /providers/:provider_id/accounts/:account_id/procurement-default` | 采购渠道默认配置。写入 `expected_revision,currency,multiplier_ppm`。`currency:null` 继承锚价币种，未配置时四项倍率均为 `1000000` ppm，即 1 倍。 |
+| `GET /providers/:provider_id/channel` | `accounts` 每项带 `procurement_default`，包含账户和渠道 ID、默认配置修订、采购币种与四维倍率。账户动作 `read_procurement_default` 可进入默认配置。 |
 | `GET/PUT /deployments/:deployment_id/procurement-override` | 单部署覆盖。写入 `expected_revision,deployment_revision,overrides`。各维度可用 `{kind:"absolute",currency,rate_micro}`、`{kind:"ratio",ratio_ppm}` 或 `null` 继承。部署升版后须为新版登记覆盖。 |
+| `GET /models/:model_id/channel-pricing` | 返回 `model_id`、`legacy`、`pool_revision`、`pool` 与 `actions`。可传 `pool_revision` 读取指定已发布模型池修订，省略时读取当前发布头。型号列表中的 `read_channel_pricing` 动作提供入口。 |
 | `POST /deployments/:deployment_id/quotes/derive/preview` 和 `/publish` | 基于人工审核匹配的当前模型身份，以 `{model_id?,deployment_revision,expected_quote_revision,valid_from,valid_until?,reason}` 试算。唯一已审核匹配时可省略 `model_id`。发布附预览的 `preview_basis`，重验版本、价格和换算依据，有阻塞项或依据变化时需修正后重新预览。 |
 
 各维度为 `input`、`output`、`cache_read`、`cache_write`。官方价格使用三位币种代码和每百万 Token 的原币微单位十进制字符串。`"0"` 表示官方明确免费，`null` 表示该维度缺价。当前适用价按模型身份和 `valid_from` 选择，UTC 有效区间左闭右开，后版截断前版适用区间，后版到期后前版不恢复。
 
 采购推导逐维采用单部署绝对价、单部署倍率乘官方锚价、渠道默认倍率乘官方锚价的优先顺序。报价币种按渠道配置、适用锚价、首个绝对价的币种依次查找。遇到跨币种时，按报价 `valid_from` 的两条原币兑人民币汇率以有理数换算，并对每维最终原币微单位向上取整一次。同币种无需换算，人民币用 `1/1`。缺价或缺失、过期的必需汇率阻止推导发布。发布固化绝对单价、模型身份、锚价和规则修订、各维度采用的公式与有理数汇率。手填采购报价及历史回读继续使用[原报价接口](routing-pricing-and-staging.md#采购报价和汇率)。
+
+`legacy` 使用型号直连配置的渠道与其默认账户。部署必须在该账户的当前默认端点上精确匹配原始型号，`deployment_match` 记录唯一匹配 `exact`、缺匹配 `missing` 或多重匹配 `ambiguous`。`pool` 来自指定修订实际发布的成员，逐项返回当前 `eligible`、原因 `reasons` 与路由 `priority`。每个渠道条目包含账户默认值 `account_default`、适用的部署覆盖 `deployment_override` 及四维 `purchase_rules`。每维给出规则来源和对应的倍率或固定原币单价，例如 `75100` ppm 表示按官方标价的 7.51% 计算采购价。`quote` 载明查询时点适用的已发布报价及其冻结依据。存在目标部署但缺适用报价时，`quote_reason` 给出原因。已发布倍率版本引用的历史采购报价和折算仍可通过其 `source_rate_key` 回读。
 
 正式计量模型池仍从 `POST /models/:model_id/input-multiplier/preview` 试算，并经 `POST /models/:model_id/input-multiplier/revisions` 发布 `source_rate_key`，将当时的采购报价及折算引用固定到对应模型池修订。缺少既有输出与缓存售价时，以已生效官方价及汇率作为三项初始售价。商业方案要用于该模型池时，以同模型的 `source_rate_key` 关联已发布的池和渠道报价。采购建议输入倍率和租户签约价各有依据。正式计量入口还要求明确签发固定池与受管 Codex CLI、设备加入 `ONEX_ROUTE_POOL_DEVICES` 及其他[路由门禁](routing-one-chain.md#正式运行入口)。
 
@@ -27,6 +31,8 @@
 预览返回参与比较的 `calculated_rates`、展示用整数 `input_tier_erasers`、拟签四维单价和精确锚价参数 `anchor_pricing`。`exact` 模式使用计算出的毫橡皮输入单价。`integer` 模式可从建议档位选定整粒，也可明确指定 `input_price_erasers`，锁定后的输入单价为整粒数乘 1,000，输出和缓存读写仍使用计算价。输入建议档位与原有按输出价格比较的商业展示档位分别计算。[商业计费协议](capability-commerce.md#条款版本和签发)
 
 发布 `POST /v1/platform/commerce/plans` 时，`terms.model_prices` 的锚价行使用 `{model_id,source_rate_key?,anchor_pricing:{anchor_revision,fx_revision,discount_ppm,input_price_mode,input_price_erasers}}`。整数模式须明确给出锁定值，精确模式的锁定值为 `null`。Server 按固定锚价及汇率修订计算并保存最终四维费率和依据。发布结果包含最终费率与锚价参数，金额和版本由 Server 校验。签发方案时，销售费率再以租户签发修订和 `rate_version_id` 留存，投影与租约关联该次签发。之后更新锚价、报价、汇率或方案版本时，已签费率和历史结算维持原值。已有手工四维费率及原可签费率写法继续支持。兼容设备继续接收既有 `config.rates` 四维费率结构。
+
+Master 预览、签发和回读具体合约签发修订时，`sales_rate_snapshots` 的每条销售费率均带 `anchor_pricing`。预览读取所选方案的锚价依据。历史签发从摘要匹配的冻结方案版本回读同一依据。手工费率或缺少可核验依据时为 `null`。租户签发详情继续返回已签四维费率和有效期。
 
 ## 渠道充值批次与供应商确认
 

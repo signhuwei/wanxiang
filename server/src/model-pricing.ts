@@ -121,6 +121,17 @@ export function readProcurementOverride(sql: Reader, deployment: DeploymentHead)
     overrides: row?.deployment_revision === deployment_revision ? JSON.parse(row.overrides_json) as Overrides : mapDimensions(() => null) };
 }
 
+export function purchaseRules(channel: ChannelDefault | null, overrides?: Overrides) {
+  return mapDimensions(dimension => {
+    const rule = overrides?.[dimension];
+    if (rule?.kind === 'absolute') return {
+      source: 'absolute' as const, currency: rule.currency, rate_micro: rule.rate_micro, multiplier_ppm: null,
+    };
+    return { source: rule?.kind === 'ratio' ? 'model_ratio' as const : channel ? 'channel_default' as const : 'unavailable' as const,
+      currency: null, rate_micro: null, multiplier_ppm: rule?.ratio_ppm ?? channel?.multiplier_ppm[dimension] ?? null };
+  });
+}
+
 function overrideDraft(body: Record<string, unknown>) {
   strictObject(body, 'body', ['expected_revision', 'deployment_revision', 'overrides']);
   const overrides = strictObject(body.overrides, 'overrides', priceDimensions);

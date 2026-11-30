@@ -60,7 +60,8 @@ test('real HTTP channel actions retain all pages and publish a one-to-many pool 
     const a = await make('A', '/a/v1', keyA);
     const b = await make('B', '/b', keyB);
     const channel = await api(`/providers/${a.id}/channel`);
-    expect(channel.accounts).toMatchObject([{ name: '默认渠道', balance_mode: 'prepaid' }]);
+    expect(channel.accounts).toMatchObject([{ name: '默认渠道', balance_mode: 'prepaid', procurement_default: { provider_id: a.id, revision: 0,
+      currency: null, multiplier_ppm: { input: 1_000_000, output: 1_000_000, cache_read: 1_000_000, cache_write: 1_000_000 } } }]);
     expect(channel.accounts[0].funding_id).toBe(channel.accounts[0].account_id);
     await api(`/providers/${a.id}/channel`, undefined, 403, undefined, tenantToken);
     const test = await api(`/providers/${a.id}/probes`, { revision: a.revision, kind: 'connectivity' }, 202);

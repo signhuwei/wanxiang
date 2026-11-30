@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { ApiError } from '../src/api';
 import { commerceRates, commerceRoutes } from '../src/commerce';
 import { hash, randomToken } from '../src/credentials';
+import { modelPricingRoutes } from '../src/model-pricing';
 import { policyRoutes } from '../src/policy-routes';
 import { ensureUser, seedTenant } from '../src/seed';
 import { Store, type Transaction } from '../src/store';
@@ -44,7 +45,7 @@ test('immutable plan prices survive repricing, signature replay, tenant narrowin
     const db = store.tenant(tenantId), app = new Hono(), opts = {codeSecret:'test', now:()=>clock, dataDir:dir};
     await db.write(sql=>sql.run("INSERT INTO members (user_id,role,status) VALUES (?,'admin','active')",[adminId]));
     app.onError((err,c) => err instanceof ApiError ? c.json(err.body(),err.status) : c.json({error:'write failed'},500));
-    commerceRoutes(app,store,opts); policyRoutes(app,store,opts);
+    commerceRoutes(app,store,opts); policyRoutes(app,store,opts); modelPricingRoutes(app,store,opts);
     const call = (path:string, payload?:unknown, key=randomToken(), token=platform, method=payload?'POST':'GET') =>
       app.request('/v1'+path, {method, headers:{authorization:'Bearer '+token, 'content-type':'application/json', 'idempotency-key':key},
         ...(payload!==undefined && {body:JSON.stringify(payload)})});
@@ -107,7 +108,13 @@ test('immutable plan prices survive repricing, signature replay, tenant narrowin
     expect(count()).toBe(1);
 
     await store.system.write(sql=>insertPublishedRate(sql,'prate_5',5000));
-    const latest=await body(await plan([{...modelPrice,source_rate_key:'prate_5', ...rates,input_milli_per_mtok:4500}]));
+    const anchor = { expected_revision: 0, model_identity_revision: 1, model_reference: 'fixture-signed-model',
+      source_url:'https://maker.example.test/model',pricing_url:'https://maker.example.test/pricing',currency:'CNY', valid_from:minutes(-10),
+      prices:{input:'30000000',output:'40000000',cache_read:'3000000',cache_write:'6000000'} };
+    const official = '/platform/models/mdl_m/official-prices';
+    expect((await call(official,anchor)).status).toBe(201);
+    const anchor_pricing = { anchor_revision:1,fx_revision:null,discount_ppm:150000,input_price_mode:'exact',input_price_erasers:null };
+    const latest=await body(await plan([{...modelPrice,source_rate_key:'prate_5',anchor_pricing}]));
     expect(latest.terms.model_prices[0].input_milli_per_mtok).toBe(4500);
     const next=terms(latest.id,1);
     const changed=await call('/policy/configurations/tenant/'+tenantId,{
@@ -117,7 +124,7 @@ test('immutable plan prices survive repricing, signature replay, tenant narrowin
     expect(changed.status).toBe(200);
     next.expected_policy_revision=2;
     expect((await body(await call(contract+'/preview',terms(first.id,1,2)))).sales_rate_snapshots[0].input_multiplier_ppm).toBe(4000000);
-    expect((await body(await call(contract+'/preview',next))).sales_rate_snapshots[0].input_multiplier_ppm).toBe(4500000);
+    expect((await body(await call(contract+'/preview',next))).sales_rate_snapshots[0]).toMatchObject({input_multiplier_ppm:4500000,anchor_pricing});
     await db.write(sql=>sql.run(`CREATE TRIGGER fail_signature_audit BEFORE INSERT ON audit
       WHEN NEW.action='policy.signature.publish' BEGIN SELECT RAISE(ABORT,'injected failure'); END`));
     expect((await call(signatures,next,'retry')).status).toBe(500);
@@ -129,7 +136,10 @@ test('immutable plan prices survive repricing, signature replay, tenant narrowin
     expect(newIssue.status).toBe(201);
     const current=await body(newIssue);
     expect(current.sales_rate_snapshots[0]).toMatchObject({model_id:'mdl_m',commerce_plan_id:latest.id,
-      source_rate_key:'prate_5',platform_revision:2,input_multiplier_ppm:4500000,input_milli_per_mtok:4500});
+      source_rate_key:'prate_5',platform_revision:2,input_multiplier_ppm:4500000,input_milli_per_mtok:4500,anchor_pricing});
+    expect((await call(official,{...anchor,expected_revision:1,valid_from:minutes(-5)})).status).toBe(201);
+    expect((await body(await call(signatures+'/2'))).sales_rate_snapshots[0]).toEqual(current.sales_rate_snapshots[0]);
+    expect((await body(await call(signatureHistory+'/2',undefined,'tenant-anchored-signature',tenant))).sales_rate_snapshots[0]).not.toHaveProperty('anchor_pricing');
     expect(current.sales_rate_snapshots[0].rate_version_id).not.toBe(snapshot.rate_version_id);
     expect(count()).toBe(2);
     expect((await body(await call(signatures+'/1'))).sales_rate_snapshots).toEqual(issued.sales_rate_snapshots);

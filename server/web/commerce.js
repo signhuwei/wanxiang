@@ -6,7 +6,7 @@ import { formatDateTime, formatMilli } from './format.js'
 import { idempotencyKey } from './idempotency.js'
 import { inputField } from './policy-controls.js'
 import { commerceStatementPage } from './commerce-statement.js'
-import { dimensionLabel, formatMultiplier, modelPriceBody, priceRowFromSaved, pricingReason, rateAmountsText, rateBlocks, rateSourceOptions } from './routing-format.js'
+import { dimensionLabel, formatMultiplier, formatPricePercent, modelPriceBody, parsePricePercent, priceRowFromSaved, pricingReason, rateAmountsText, rateBlocks, rateSourceOptions } from './routing-format.js'
 
 const base = '/platform/commerce'
 const prices = ['input', 'output', 'cache_read', 'cache_write']
@@ -54,7 +54,9 @@ function anchorEditor(api, signal, model, source, value) {
   result.setAttribute('aria-live', 'polite')
   const discount = el('input'), mode = el('select'), tier = el('input')
   const saved = value.anchor_pricing
-  discount.value = saved ? String(saved.discount_ppm / 1000000) : '1'
+  discount.value = saved ? formatPricePercent(saved.discount_ppm).slice(0, -1) : '100'
+  discount.inputMode = 'decimal'
+  discount.placeholder = '如 15'
   for (const [id, name] of [['exact', '精算输入价（取整仅用于档位展示）'], ['integer', '按整数输入价签发']]) {
     mode.append(Object.assign(el('option', null, name), { value: id }))
   }
@@ -64,10 +66,12 @@ function anchorEditor(api, signal, model, source, value) {
   tier.placeholder = '留空使用试算建议'
   const tierField = inputField('签发整数输入价（粒／百万 Token）', tier)
   tierField.hidden = mode.value !== 'integer'
-  grid.append(inputField('官方标价折扣系数（0 至 1）', discount), inputField('输入价签发方式', mode), tierField)
+  const discountField = inputField('签约售价占官方标价（%）', discount)
+  discountField.append(el('small', 'field-hint', '15% 表示按官方标价的 15% 签约'))
+  grid.append(discountField, inputField('输入价签发方式', mode), tierField)
   let pricing = saved, generation = 0
   function render(settings, rates, calculated, display) {
-    result.replaceChildren(el('p', 'muted', '官方标价 v' + settings.anchor_revision +
+    result.replaceChildren(el('p', 'muted', '签约售价为官方标价的 ' + formatPricePercent(settings.discount_ppm) + ' · 标价 v' + settings.anchor_revision +
       (settings.fx_revision ? ' · 汇率 v' + settings.fx_revision : '') +
       (display == null ? '' : ' · 精算展示档位 ' + display + '×') +
       (settings.input_price_mode === 'integer' ? ' · 签发输入价 ' + settings.input_price_erasers + ' 粒／百万 Token' : '')))
@@ -92,7 +96,9 @@ function anchorEditor(api, signal, model, source, value) {
       const text = tier.value.trim()
       const integer = mode.value === 'integer' && text ? Number(text) : null
       if (integer !== null && (!/^\d+$/.test(text) || !Number.isSafeInteger(integer))) throw new Error('整数输入价须是非负整数')
-      const body = { model_id: model.value, discount_ppm: coefficient(discount.value), input_price_mode: mode.value,
+      const discountPpm = parsePricePercent(discount.value, '签约售价比例')
+      if (discountPpm > 1000000) throw new Error('签约售价比例须介于 0% 与 100% 之间')
+      const body = { model_id: model.value, discount_ppm: discountPpm, input_price_mode: mode.value,
         ...(source.value && { source_rate_key: source.value }), ...(integer !== null && { input_price_erasers: integer }) }
       result.replaceChildren(el('p', 'muted', '正在试算售价…'))
       const data = await api.post(base + '/model-prices/preview', body, { signal })
@@ -144,7 +150,7 @@ function priceRows(host, api, signal, models, initial) {
     model.value = value.model_id ?? ''
     const strategy = el('select')
     strategy.append(Object.assign(el('option', null, '平台费率引用或手填'), { value: 'manual' }),
-      Object.assign(el('option', null, '按官方标价折扣'), { value: 'anchor' }))
+      Object.assign(el('option', null, '按官方标价百分比定售价'), { value: 'anchor' }))
     strategy.value = value.anchor_pricing ? 'anchor' : 'manual'
     const anchor = anchorEditor(api, signal, model, source, value)
     const inputs = Object.fromEntries(prices.map(key => {

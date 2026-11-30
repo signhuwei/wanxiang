@@ -121,6 +121,47 @@ test('derived quotes combine absolute and ratio exceptions with channel defaults
     expect(await body(await publish(updated.preview_basis, 'derived'))).toEqual(quote);
     const { lookup_until, superseded_from, ...exact } = await body(await f.call(f.platform, `${quotes}/${quote.quote_id}/revisions/1`));
     expect(exact).toEqual(quote);
+    expect((await body(await f.call(f.platform, '/models/mdl_m/channel-pricing'))).pool[0]).toMatchObject({
+      quote: { quote_id: quote.quote_id, quote_revision: 1, derivation: updated.derivation }, quote_reason: null,
+      purchase_rules: { input: { source: 'absolute', rate_micro: '1250000', currency: 'CNY', multiplier_ppm: null },
+        output: { source: 'model_ratio', multiplier_ppm: 500_000 }, cache_read: { source: 'channel_default', multiplier_ppm: 300_000 } },
+    });
     expect(f.configChanges()).toBe(0);
+  } finally { await f.close(); }
+});
+
+test('the Master model price view distinguishes the exact legacy origin from the manifest pool', async () => {
+  const f = await setup();
+  try {
+    const model = '/models/mdl_m/channel-pricing';
+    await f.store.system.write(sql => {
+      sql.run(`INSERT INTO provider_channel_defaults(provider_id,account_id,endpoint_id,credential_scope) VALUES ('prv_a','acct_a','ep_a','fixture')`);
+      sql.run(`INSERT INTO model_pool_deployments(model_id,pool_revision,deployment_id,deployment_revision,approved_match_id,priority,evidence_ids_json)
+        VALUES ('mdl_m',6,'dep_b',2,'mt_b',20,'["ev_b"]')`);
+    });
+    expect((await f.call(f.tenant, model)).status).toBe(403);
+    expect((await f.call(f.outsider, model)).status).toBe(403);
+    expect((await f.call(f.platform, '/models/missing/channel-pricing')).status).toBe(404);
+    expect((await f.call(f.platform, model + '?pool_revision=5')).status).toBe(404);
+    const setDefault = (path: string, multiplier_ppm: number, key: string) =>
+      f.call(f.platform, path, { expected_revision: 0, currency: null, multiplier_ppm }, key, 'PUT');
+    expect((await setDefault(channelPath, 75100, 'channel-a')).status).toBe(200);
+    expect((await setDefault('/providers/prv_b/accounts/acct_b/procurement-default', 250000, 'channel-b')).status).toBe(200);
+    expect((await f.call(f.platform, '/deployments/dep_b/procurement-override', { expected_revision: 0, deployment_revision: 2,
+      overrides: { input: { kind: 'ratio', ratio_ppm: 180000 }, output: null, cache_read: null, cache_write: null } }, 'model-b', 'PUT')).status).toBe(200);
+    const result = await body(await f.call(f.platform, model + '?pool_revision=6'));
+    expect(result).toMatchObject({ model_id: 'mdl_m', pool_revision: 6, legacy: {
+      provider_id: 'prv_a', account_id: 'acct_a', raw_model: 'vendor-a/m-20261121', deployment_id: 'dep_a', deployment_match: 'exact',
+      account_default: { revision: 1, multiplier_ppm: { input: 75100 } }, purchase_rules: { input: { source: 'channel_default', multiplier_ppm: 75100 } },
+      quote: null, quote_reason: 'missing_quote',
+    }, pool: [
+      { provider_id: 'prv_a', deployment_id: 'dep_a', deployment_revision: 3, eligible: true, priority: 10 },
+      { provider_id: 'prv_b', account_id: 'acct_b', deployment_id: 'dep_b', deployment_revision: 2, eligible: true, priority: 20,
+        account_default: { revision: 1, multiplier_ppm: { input: 250000 } }, purchase_rules: { input: { source: 'model_ratio', multiplier_ppm: 180000 },
+          output: { source: 'channel_default', multiplier_ppm: 250000 } } },
+    ] });
+    await f.store.system.write(sql => sql.run(`UPDATE models SET upstream_name='different-legacy-model' WHERE id='mdl_m'`));
+    expect(await body(await f.call(f.platform, model))).toMatchObject({ legacy: { deployment_match: 'missing', deployment_id: null,
+      provider_id: 'prv_a', account_default: { multiplier_ppm: { input: 75100 } }, quote: null }, pool: result.pool });
   } finally { await f.close(); }
 });

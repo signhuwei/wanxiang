@@ -20,7 +20,8 @@ test('A/B sample recommends 3x, publishes a manual 4x and reads back its basis w
   try {
     await publishPoolV7(f);
     const legacy = (await body(await f.call(f.platform, '/models'))).items.find((row: Json) => row.id === 'mdl_m');
-    expect(legacy).toMatchObject({ current_source_rate_key: null, input_multiplier_ppm: 3_500_000, actions: ['read', 'update', 'preview_input_multiplier'] });
+    expect(legacy).toMatchObject({ current_source_rate_key: null, input_multiplier_ppm: 3_500_000,
+      actions: ['read', 'update', 'preview_input_multiplier', 'read_channel_pricing'] });
     await publishSamplePricing(f);
 
     const suggested = await body(await preview(f, base));
@@ -178,6 +179,7 @@ test('multiplier routes are platform-only and closed for disabled models', async
     }
     await f.store.system.write((sql) => sql.run("UPDATE models SET status = 'disabled' WHERE id = 'mdl_m'"));
     expect((await preview(f, base)).status).toBe(403);
-    expect((await body(await f.call(f.platform, '/models'))).items.find((row: Json) => row.id === 'mdl_m').actions).toEqual(['read', 'update']);
+    expect((await body(await f.call(f.platform, '/models'))).items.find((row: Json) => row.id === 'mdl_m').actions)
+      .toEqual(['read', 'update', 'read_channel_pricing']);
   } finally { await f.close(); }
 });

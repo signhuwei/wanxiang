@@ -1,4 +1,5 @@
 import { ulid } from 'ulid';
+import type { AnchorPricing } from './anchor-sales';
 import { invalid } from './api';
 import { inputMultiplierPpm, rateKeys, readPlan, type ModelRate } from './commerce-data';
 import { hash } from './credentials';
@@ -14,7 +15,7 @@ type Snapshot = SalesRate & {
 };
 
 // Freeze the signed ceiling even when the tenant or a member currently selects fewer models.
-export function signatureSalesRates(store: Store, entries: SignedEntry[]): SalesRate[] {
+export function signatureSalesRates(store: Store, entries: SignedEntry[]): (SalesRate & { anchor_pricing: AnchorPricing | null })[] {
   const signed = new Map(entries.map(entry => [entry.definition.binding?.adapter, entry.signed_value]));
   const selectedPlan = signed.get('billing.plan');
   const selectedModels = signed.get('access.models');
@@ -24,7 +25,7 @@ export function signatureSalesRates(store: Store, entries: SignedEntry[]): Sales
   const models = new Set(selectedModels);
   const terms_digest = hash(JSON.stringify(plan.terms));
   return plan.terms.model_prices.filter(price => models.has(price.model_id)).map(price => ({
-    ...price, source_rate_key: price.source_rate_key ?? null, commerce_plan_id: plan.id, terms_digest,
+    ...price, source_rate_key: price.source_rate_key ?? null, commerce_plan_id: plan.id, terms_digest, anchor_pricing: price.anchor_pricing ?? null,
     input_multiplier_basis: 'cny_1_per_mtok_input' as const,
     input_multiplier_ppm: inputMultiplierPpm(price.input_milli_per_mtok),
   })).sort((a, b) => a.model_id < b.model_id ? -1 : a.model_id > b.model_id ? 1 : 0);
@@ -43,4 +44,18 @@ export function insertSalesRateSnapshots(sql: Transaction, revision: number, val
 
 export function readSalesRateSnapshots(sql: PolicyReader, revision: number): Snapshot[] {
   return sql.all<Snapshot>('SELECT * FROM sales_rate_snapshots WHERE platform_revision = ? ORDER BY model_id', [revision]);
+}
+
+export function readPlatformSalesRateSnapshots(store: Store, sql: PolicyReader, revision: number) {
+  const plans = new Map<string, { digest: string; prices: Map<string, AnchorPricing | null> } | null>();
+  return readSalesRateSnapshots(sql, revision).map(rate => {
+    const id = rate.commerce_plan_id;
+    if (!plans.has(id)) {
+      const plan = readPlan(store, { commerce_plan_id: id });
+      plans.set(id, plan && { digest: hash(JSON.stringify(plan.terms)),
+        prices: new Map(plan.terms.model_prices.map(row => [row.model_id, row.anchor_pricing ?? null])) });
+    }
+    const plan = plans.get(id);
+    return { ...rate, anchor_pricing: plan?.digest === rate.terms_digest ? plan.prices.get(rate.model_id) ?? null : null };
+  });
 }

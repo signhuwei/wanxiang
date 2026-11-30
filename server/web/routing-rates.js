@@ -54,7 +54,7 @@ async function readPages(api, endpoint, signal) {
   return { items, actions }
 }
 
-export function salesRateTable(rates, { title, label, tenant = false, frozen = true, empty }) {
+export function salesRateTable(rates, { title, label, tenant = false, frozen = true, modelNames = {}, empty }) {
   const node = el('section', 'sales-rates')
   node.append(el('h3', null, title))
   if (!Array.isArray(rates) || !rates.length) {
@@ -71,7 +71,10 @@ export function salesRateTable(rates, { title, label, tenant = false, frozen = t
   thead.append(head)
   for (const rate of rates) {
     const tr = el('tr')
-    for (const cell of salesRateRow(rate, { tenant, frozen })) tr.append(el('td', null, cell))
+    const [id, ...values] = salesRateRow(rate, { tenant, frozen })
+    const model = el('td', null, modelNames[id] ?? id)
+    if (modelNames[id]) model.title = id
+    tr.append(model, ...values.map(value => el('td', null, value)))
     tbody.append(tr)
   }
   table.append(thead, tbody)

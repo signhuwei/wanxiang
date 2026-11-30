@@ -1,5 +1,5 @@
 import { refreshCommerce } from './commerce';
-import { insertSalesRateSnapshots, readSalesRateSnapshots, signatureSalesRates } from './sales-rate-snapshots';
+import { insertSalesRateSnapshots, readPlatformSalesRateSnapshots, readSalesRateSnapshots, signatureSalesRates } from './sales-rate-snapshots';
 import { readSignedPools, signatureRoutingPools, writeSignedPools } from './signed-routing-pools';
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
@@ -110,7 +110,7 @@ export function policyRoutes(app:Hono, store:Store, opts:ManagementOptions) {
   function signatureView(sql:PolicyReader,tenantId:string,row:Signature) {
     const head=readHead(sql)??noPolicy;
     return {...head,...row,tenant_id:tenantId,current:row.revision===head.platform_revision,
-      sales_rate_snapshots:readSalesRateSnapshots(sql,row.revision),route_pools:readSignedPools(sql,row.revision),actions:['read','sign']};
+      sales_rate_snapshots:readPlatformSalesRateSnapshots(store,sql,row.revision),route_pools:readSignedPools(sql,row.revision),actions:['read','sign']};
   }
   function signingDraft(sql:PolicyReader, body:Record<string,unknown>) {
     object(body,'body',['expected_policy_revision','expected_platform_revision','base_revision','entries','reason','route_pools']);

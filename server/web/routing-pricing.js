@@ -6,9 +6,9 @@ import { createLedger } from './ledger.js'
 import { button, detailPanel, el } from './panel.js'
 import { formatDateTime, formatMilli } from './format.js'
 import { idempotencyKey } from './idempotency.js'
-import { procurementOverride } from './procurement-pricing.js'
+import { procurementOverride, purchaseRatioSummary } from './procurement-pricing.js'
 import {
-  DIMENSIONS, calculationLabel, conflictMessage, dimensionLabel, formatMicro, formatMultiplier, formatRatio, isoInput,
+  DIMENSIONS, calculationLabel, conflictMessage, dimensionLabel, formatMicro, formatMultiplier, formatPricePercent, formatRatio, isoInput,
   parseMicro, parseMultiplier, parseRatio, pricingReason, submissionKeys, unitPriceText, asOfRound
 } from './routing-format.js'
 
@@ -119,10 +119,11 @@ function renderDerivation(host, derivation) {
   const methods = { channel_default: '账户默认倍率', model_ratio: '型号覆盖倍率', absolute: '型号固定单价' }
   facts(host, [['签约型号', derivation.model_id], ['官方标价', derivation.official_price ?
     derivation.official_price.model_reference + ' v' + derivation.official_price.revision : '—'],
-  ['账户采购配置', 'v' + derivation.channel_default?.revision], ['型号覆盖配置', 'v' + derivation.deployment_override_revision]])
-  host.append(table(['维度', '推导来源', '基价／百万 Token', '倍率'], (derivation.dimensions ?? []).map(row => [
+  ['账户采购配置', derivation.channel_default ? 'v' + derivation.channel_default.revision + ' · ' + purchaseRatioSummary(derivation.channel_default) : '—'],
+  ['型号覆盖配置', 'v' + derivation.deployment_override_revision]])
+  host.append(table(['维度', '推导来源', '基价／百万 Token', '采购价比例'], (derivation.dimensions ?? []).map(row => [
     dimensionLabel(row.dimension), methods[row.source] ?? row.source, formatMicro(row.base_rate_micro, row.base_currency),
-    formatMultiplier(row.multiplier_ppm)
+    row.source === 'absolute' ? '—' : formatPricePercent(row.multiplier_ppm)
   ]), '采购报价推导依据'))
 }
 

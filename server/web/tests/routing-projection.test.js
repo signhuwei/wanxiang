@@ -42,9 +42,10 @@ test('sales rate rows: platform shows source, tenant view drops platform-only fi
   const rate = { rate_version_id: 'rate_m_12', model_id: 'mdl_m', commerce_plan_id: 'cpl_1', source_rate_key: 'prate_m_2', terms_digest: 'x',
     input_multiplier_basis: 'cny_1_per_mtok_input', input_multiplier_ppm: fixture.pricing.signed_input_multiplier_ppm,
     valid_from: '2026-11-22T02:00:00.000Z', valid_until: null, ...four }
-  expect(salesRateRow(rate)).toEqual(['mdl_m', '4×', '4', '12', '1', '5', 'prate_m_2', 'cpl_1', '2026-11-22 02:00:00 UTC 起 · 长期', 'rate_m_12'])
+  expect(salesRateRow(rate)).toEqual(['mdl_m', '—', '4×', '4', '12', '1', '5', 'prate_m_2', 'cpl_1', '2026-11-22 02:00:00 UTC 起 · 长期', 'rate_m_12'])
   expect(salesRateRow(rate, { tenant: true })).toEqual(['mdl_m', '4×', '4', '12', '1', '5', '2026-11-22 02:00:00 UTC 起 · 长期', 'rate_m_12'])
-  expect(salesRateRow({ ...rate, source_rate_key: null }, { frozen: false })).toEqual(['mdl_m', '4×', '4', '12', '1', '5', '方案手填', 'cpl_1'])
+  expect(salesRateRow({ ...rate, source_rate_key: null, anchor_pricing: { discount_ppm: 150000, anchor_revision: 1, fx_revision: 2 } }, { frozen: false }))
+    .toEqual(['mdl_m', '15%', '4×', '4', '12', '1', '5', '官方锚价 v1 · 汇率 v2', 'cpl_1'])
   expect(salesRateHead({ tenant: true })).not.toContain('费率来源')
   expect(salesRateHead({ tenant: true }).length).toBe(salesRateRow(rate, { tenant: true }).length)
   expect(salesRateHead({ frozen: false }).length).toBe(salesRateRow(rate, { frozen: false }).length)

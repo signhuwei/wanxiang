@@ -4,6 +4,7 @@ import { ApiError, field, invalid, json, operation } from './api';
 import { channelCapabilities, discoverProviderCatalog, type CatalogResult, type CatalogTarget, type ProviderChannelFetch } from './channel-catalog-upstream';
 import { iso } from './credentials';
 import { enumField, int, platformActor, type ManagementOptions } from './management';
+import { readProcurementDefault } from './model-pricing';
 import { latestModelTest } from './model-probe';
 import { modelReferenceSuggestions } from './model-reference';
 import { decryptProviderSecret } from './provider-secret';
@@ -271,9 +272,10 @@ export function providerChannelRoutes(app: Hono, store: Store, opts: ManagementO
   app.get(`${providerPath}/channel`, (c) => {
     platformActor(store, c, opts.now());
     const provider = getProvider(store.system, routeId(c.req.param('provider_id'), 'provider_id'));
-    const accounts = store.system.all<Record<string, unknown>>(`SELECT a.account_id, a.name, a.balance_mode, a.funding_id, d.endpoint_id
+    const accounts = store.system.all<{ account_id: string } & Record<string, unknown>>(`SELECT a.account_id, a.name, a.balance_mode, a.funding_id, d.endpoint_id
       FROM provider_accounts a LEFT JOIN provider_channel_defaults d ON d.account_id = a.account_id
-      WHERE a.provider_id = ? ORDER BY a.name, a.account_id`, [provider.id]).map(row => ({ ...row, actions: ['read_procurement_default'] }));
+      WHERE a.provider_id = ? ORDER BY a.name, a.account_id`, [provider.id]).map(row => ({ ...row,
+      procurement_default: readProcurementDefault(store.system, provider.id, row.account_id), actions: ['read_procurement_default'] }));
     const channel = getDefault(store.system, provider.id);
     function view(job: Job | null) {
       return job ? jobView(job) : null;

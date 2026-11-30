@@ -262,7 +262,7 @@ export function channelFunding(pane, api, provider, signal, back, initial = {}) 
         }, 'primary'))
       }
       if (hasAction(account, 'read_procurement_default')) {
-        pane.foot.append(button('账户采购倍率', () => openRecord((active, resume) =>
+        pane.foot.append(button('渠道采购折扣', () => openRecord((active, resume) =>
           procurementDefault(pane, api, provider, account, active, resume))))
       }
     }

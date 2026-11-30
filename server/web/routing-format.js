@@ -115,7 +115,7 @@ export const DIMENSIONS = [['input', '普通输入', 'token'], ['output', '输�
   ['cache_write', '缓存写', 'token'], ['request', '按次', 'request']]
 export const dimensionLabel = key => DIMENSIONS.find(([k]) => k === key)?.[1] ?? key
 const PRICING_REASONS = {
-  missing_input_quote: '缺输入报价', quote_expired: '报价已过期', invalid_input_unit: '报价单位无效',
+  missing_input_quote: '缺输入报价', missing_quote: '尚无生效采购报价', quote_expired: '报价已过期', invalid_input_unit: '报价单位无效',
   missing_fx_rate: '缺汇率', missing_fx: '缺汇率', fx_expired: '汇率已过期',
   missing_official_price: '缺官方标价', official_price_expired: '官方标价已过期', missing_official_dimension: '官方未公布该维度',
   derived_price_out_of_range: '推导单价超出范围',
@@ -189,6 +189,18 @@ export function formatMultiplier(ppm) {
   return decimal(BigInt(ppm), 6, 0) + '×'
 }
 
+export function formatPricePercent(ppm) {
+  return Number.isSafeInteger(ppm) ? decimal(BigInt(ppm), 4, 0) + '%' : '—'
+}
+
+export function parsePricePercent(value, label) {
+  const match = String(value ?? '').trim().match(/^(\d+)(?:\.(\d{1,4}))?\s*%?$/)
+  if (!match) throw new Error(label + '须为非负百分数，最多 4 位小数')
+  const ppm = Number(BigInt(match[1]) * 10000n + BigInt((match[2] ?? '').padEnd(4, '0')))
+  if (!Number.isSafeInteger(ppm)) throw new Error(label + '超出范围')
+  return ppm
+}
+
 // "4" → 4000000；最多三位小数，存储值是 1000 的整数倍。
 export function parseMultiplier(text) {
   const m = String(text ?? '').trim().match(/^(\d+)(?:\.(\d{1,3}))?$/)
@@ -250,7 +262,7 @@ export function planRateSummary(plan) {
   const prices = plan?.terms?.model_prices ?? []
   if (!prices.length) return '不含模型协议价'
   return prices.map(p => p.model_id + ' ' + formatMultiplier(p.input_milli_per_mtok * 1000) + ' · ' +
-    (p.anchor_pricing ? '官方标价 v' + p.anchor_pricing.anchor_revision + ' · ' + p.anchor_pricing.discount_ppm / 10000 + '% · ' +
+    (p.anchor_pricing ? '签约售价为官方标价的 ' + formatPricePercent(p.anchor_pricing.discount_ppm) + ' · 标价 v' + p.anchor_pricing.anchor_revision + ' · ' +
       (p.anchor_pricing.input_price_mode === 'integer' ? '按整数输入价签发' : '按精算价签发') : p.source_rate_key ?? '方案手填')).join('；')
 }
 
@@ -258,13 +270,19 @@ export const rateAmountsText =rate => RATE_FIELDS.map(([key, label]) => label + 
 
 // 售价表行。tenant=true 时只取户主可见字段，忽略多余字段。
 export function salesRateRow(rate, { tenant = false, frozen = true } = {}) {
-  const cells = [rate.model_id, formatMultiplier(rate.input_multiplier_ppm), ...RATE_FIELDS.map(([key]) => blocks(rate[milliKey(key)]))]
-  if (!tenant) cells.push(rate.source_rate_key ?? '方案手填', rate.commerce_plan_id ?? '—')
+  const anchor = rate.anchor_pricing
+  const cells = [rate.model_id, ...(!tenant ? [formatPricePercent(anchor?.discount_ppm)] : []),
+    formatMultiplier(rate.input_multiplier_ppm), ...RATE_FIELDS.map(([key]) => blocks(rate[milliKey(key)]))]
+  if (!tenant) {
+    const basis = anchor && ('官方锚价 v' + anchor.anchor_revision + (anchor.fx_revision == null ? '' : ' · 汇率 v' + anchor.fx_revision))
+    cells.push([basis, rate.source_rate_key].filter(Boolean).join(' · ') || '方案手填', rate.commerce_plan_id ?? '—')
+  }
   if (frozen) cells.push(validRange(rate.valid_from, rate.valid_until), rate.rate_version_id ?? '—')
   return cells
 }
 export function salesRateHead({ tenant = false, frozen = true } = {}) {
-  return ['型号', '输入倍率', ...RATE_FIELDS.map(([, label]) => label), ...(tenant ? [] : ['费率来源', '商业方案']), ...(frozen ? ['生效区间', '费率版本'] : [])]
+  return ['型号', ...(!tenant ? ['签约售价占官方标价'] : []), '输入倍率', ...RATE_FIELDS.map(([, label]) => label),
+    ...(tenant ? [] : ['费率来源', '商业方案']), ...(frozen ? ['生效区间', '费率版本'] : [])]
 }
 function validRange(from, until) {
   const t = value => value ? String(value).replace('T', ' ').replace(/(\.\d+)?Z$/, ' UTC') : null

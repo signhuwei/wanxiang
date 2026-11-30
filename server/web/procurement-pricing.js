@@ -1,12 +1,12 @@
 import { createLedger } from './ledger.js'
 import { button, detailPanel, editForm, el } from './panel.js'
 import { formatDateTime } from './format.js'
-import { formatMicro, formatMultiplier, isoInput, parseMicro, RATE_FIELDS } from './routing-format.js'
+import { formatMicro, formatPricePercent, isoInput, parseMicro, parsePricePercent, pricingReason, RATE_FIELDS, unitPriceText } from './routing-format.js'
 import { hasAction } from './policy-controls.js'
 
 const enc = encodeURIComponent
 const microText = value => value == null ? '' : formatMicro(value, null, 0).trim()
-const ratioText = value => Number.isSafeInteger(value) ? formatMultiplier(value).slice(0, -1) : ''
+const percentInput = value => Number.isSafeInteger(value) ? formatPricePercent(value).slice(0, -1) : ''
 const range = (row) => formatDateTime(row.valid_from) + ' 至 ' + (row.valid_until ? formatDateTime(row.valid_until) : '不限')
 
 function currency(value) {
@@ -15,11 +15,22 @@ function currency(value) {
   return code
 }
 
-function ratio(value, field) {
-  const parsed = parseMicro(value, field)
-  const ppm = Number(parsed)
-  if (parsed === null || !Number.isSafeInteger(ppm) || ppm < 0) throw new Error('请填写有效的' + field)
-  return ppm
+function accountMultiplier(config, dimension) {
+  const value = config?.multiplier_ppm
+  return typeof value === 'number' ? value : value?.[dimension]
+}
+
+function uniformMultiplier(config) {
+  const factor = accountMultiplier(config, 'input')
+  return Number.isSafeInteger(factor) && RATE_FIELDS.every(([dim]) => accountMultiplier(config, dim) === factor) ? factor : null
+}
+
+export function purchaseRatioSummary(config) {
+  if (!config) return '—'
+  const factor = uniformMultiplier(config)
+  return factor === null
+    ? RATE_FIELDS.map(([dim,label]) => label + ' ' + formatPricePercent(accountMultiplier(config, dim))).join(' · ')
+    : '统一采购价比例 ' + formatPricePercent(factor)
 }
 
 function safeLink(raw) {
@@ -107,29 +118,119 @@ export function officialPricesTab(host, api, model, signal) {
   })
 }
 
-export async function procurementDefault(pane, api, provider, account, signal, back) {
+function ruleText(rule) {
+  if (rule?.source === 'absolute') return formatMicro(rule.rate_micro, rule.currency) + '／百万 Token'
+  return formatPricePercent(rule?.multiplier_ppm)
+}
+
+function effectivePurchaseRatio(row) {
+  const factor = row.purchase_rules?.input?.multiplier_ppm
+  if (Number.isSafeInteger(factor) && RATE_FIELDS.every(([dim]) => row.purchase_rules[dim]?.multiplier_ppm === factor)) {
+    return formatPricePercent(factor)
+  }
+  return RATE_FIELDS.map(([dim,label]) => label + ' ' + ruleText(row.purchase_rules?.[dim])).join(' · ')
+}
+
+const purchaseSource = { absolute: '型号固定单价', model_ratio: '型号覆盖比例', channel_default: '渠道默认', unavailable: '待配置' }
+const deploymentMatch = { exact: '精确匹配', missing: '暂无精确匹配的部署', ambiguous: '多个部署符合名称，待确认' }
+
+function quoteStatus(row) {
+  if (row.quote) return 'v' + row.quote.quote_revision
+  return row.quote_reason ? pricingReason(row.quote_reason) : '—'
+}
+
+export function modelChannelPricingTab(host, api, model, signal) {
+  const path = '/platform/models/' + enc(model.id) + '/channel-pricing'
+  let ledger
+  const open = detailPanel(host, () => ledger)
+  ledger = createLedger(host, {
+    title: '关联渠道采购折扣', signal, searchable: false, emptyText: '该签约型号尚未关联采购渠道',
+    columns: [
+      { key: 'provider_name', title: '供应渠道' }, { key: 'association', title: '关联来源' },
+      { title: '渠道默认采购折扣', render: row => purchaseRatioSummary(row.account_default) },
+      { title: '型号有效采购配置', render: effectivePurchaseRatio },
+      { title: '当前生效报价', render: quoteStatus }
+    ],
+    async fetchPage({ signal }) {
+      const data = await api.get(path, { signal })
+      const access = hasAction(data, 'read') ? ['read'] : []
+      const rows = (data.pool ?? []).map(row => ({ ...row, id: 'pool:' + row.deployment_id, actions: access,
+        association: '模型池 v' + data.pool_revision + ' · 优先级 ' + row.priority }))
+      if (data.legacy) rows.unshift({ ...data.legacy, id: 'legacy', actions: access, association: '直接关联' })
+      return { items: rows, total: rows.length, next_cursor: null }
+    },
+    onOpen: row => open(row.provider_name ?? row.provider_id, pane => {
+      const rules = row.purchase_rules
+      const quote = row.quote
+      facts(pane.body, [
+        ['关联来源', row.association], ['渠道账户', row.account_id], ['渠道默认采购折扣', purchaseRatioSummary(row.account_default)],
+        ['渠道原始型号', row.raw_model],
+        ['部署匹配', deploymentMatch[row.deployment_match]], ['部署', row.deployment_id ? row.deployment_id + ' v' + row.deployment_revision : '—'],
+        ['型号覆盖修订', row.deployment_override && row.deployment_override.override_deployment_revision === row.deployment_revision
+          ? 'v' + row.deployment_override.revision : '—'],
+        ['当前生效报价', quoteStatus(row)]
+      ])
+      const items = new Map((quote?.items ?? []).map(item => [item.dimension, item]))
+      const table = el('table')
+      table.setAttribute('aria-label', '型号各维度采购配置')
+      table.createTHead().insertRow().append(...['计价维度', '配置来源', '采购价比例或固定价', '当前报价'].map(label => el('th', null, label)))
+      const body = table.createTBody()
+      for (const [dim, label] of RATE_FIELDS) {
+        const rule = rules?.[dim]
+        body.insertRow().append(...[label, purchaseSource[rule?.source] ?? '—', ruleText(rule),
+          quote ? unitPriceText(items.get(dim), quote.currency) : '—'].map(value => el('td', null, value)))
+      }
+      const wrap = el('div', 'routing-table')
+      wrap.append(table)
+      pane.body.append(wrap)
+    })
+  })
+}
+
+export async function procurementDefault(pane, api, provider, account, signal, back, backLabel = '返回渠道资金') {
   const path = '/platform/providers/' + enc(provider.id) + '/accounts/' + enc(account.account_id) + '/procurement-default'
-  pane.setTitle(account.label + ' / 账户采购倍率')
-  pane.headActions.replaceChildren(button('返回渠道资金', back))
+  pane.setTitle((account.label ?? account.name) + ' / 渠道采购折扣')
+  pane.headActions.replaceChildren(button(backLabel, () => back()))
   pane.foot.replaceChildren()
-  pane.body.replaceChildren(el('p', 'muted', '正在读取采购倍率…'))
+  pane.body.replaceChildren(el('p', 'muted', '正在读取采购折扣…'))
   try {
     const current = await api.get(path, { signal })
     if (signal.aborted) return
-    const values = { currency: current.currency, ...Object.fromEntries(RATE_FIELDS.map(([dim]) =>
-      [dim, ratioText(current.multiplier_ppm?.[dim] ?? current.multiplier_ppm)])) }
-    const fields = [
-      { key: 'currency', label: '采购币种', hint: '留空沿用官方标价币种', nullText: '沿用官方标价币种' },
-      ...RATE_FIELDS.map(([dim,label]) => ({ key: dim, label: label + '采购倍率', placeholder: '如 0.8' }))
+    const factor = uniformMultiplier(current)
+    const values = { currency: current.currency, mode: factor === null ? 'dimensions' : 'uniform',
+      unified: percentInput(factor), ...Object.fromEntries(RATE_FIELDS.map(([dim]) => [dim, percentInput(accountMultiplier(current, dim))])) }
+    const currencyField = { key: 'currency', label: '采购币种', hint: '留空沿用官方标价币种', nullText: '沿用官方标价币种' }
+    const dimensionFields = RATE_FIELDS.map(([key,label]) => ({ key, label: label + '采购价比例（%）', placeholder: '如 7.51' }))
+    const fields = [currencyField,
+      { key: 'mode', label: '采购价配置方式', type: 'select', allowEmpty: false,
+        options: [{ value: 'uniform', label: '输入、输出、缓存读写统一' }, { value: 'dimensions', label: '各维度分别设置' }] },
+      { key: 'unified', label: '统一采购价比例（%）', placeholder: '如 7.51', hint: '7.51% 表示采购单价为官方标价的 7.51%' },
+      ...dimensionFields
     ]
     function paint(edit) {
-      editForm(pane, { fields, values, mode: edit ? 'edit' : 'view', label: '保存采购倍率',
+      if (!edit) {
+        pane.body.replaceChildren()
+        pane.foot.replaceChildren()
+        facts(pane.body, [['渠道默认采购折扣', purchaseRatioSummary(current)], ['采购币种', current.currency ?? currencyField.nullText]])
+        if (hasAction(current, 'update_procurement_default')) pane.foot.append(button('编辑渠道采购折扣', () => paint(true), 'primary'))
+        return
+      }
+      editForm(pane, { fields, values, label: '保存渠道采购折扣',
         submit: (v, opts) => api.put(path, { expected_revision: current.revision, currency: v.currency?.trim() ? currency(v.currency) : null,
-          multiplier_ppm: Object.fromEntries(RATE_FIELDS.map(([dim,label]) => [dim, ratio(v[dim], label + '采购倍率')])) }, { ...opts, signal }),
-        done: () => { if (!signal.aborted) back('已保存账户采购倍率') }
+          multiplier_ppm: v.mode === 'uniform' ? parsePricePercent(v.unified, '统一采购价比例') :
+            Object.fromEntries(dimensionFields.map(({ key, label }) => [key, parsePricePercent(v[key], label)])) }, { ...opts, signal }),
+        done: () => { if (!signal.aborted) back('已保存渠道采购折扣') }
       })
-      if (!edit && hasAction(current, 'update_procurement_default')) pane.foot.append(button('编辑账户采购倍率', () => paint(true), 'primary'))
-      if (edit) pane.foot.prepend(button('取消', () => paint(false)))
+      const field = key => pane.body.querySelector('[data-field="' + key + '"]')
+      const mode = field('mode')
+      function showMode() {
+        const uniform = mode.value === 'uniform'
+        field('unified').closest('.field').hidden = !uniform
+        for (const { key } of dimensionFields) field(key).closest('.field').hidden = uniform
+      }
+      mode.addEventListener('change', showMode)
+      showMode()
+      pane.foot.prepend(button('取消', () => paint(false)))
     }
     paint(false)
   } catch (e) {
@@ -144,15 +245,17 @@ export async function procurementOverride(pane, api, deployment, signal, back) {
   try {
     const current = await api.get(path, { signal })
     if (signal.aborted) return
-    const kinds = [{ value: 'default', label: '继承账户默认' }, { value: 'ratio', label: '覆盖倍率' }, { value: 'absolute', label: '固定原币单价' }]
+    const kinds = [{ value: 'default', label: '继承渠道默认' }, { value: 'ratio', label: '覆盖采购价比例' }, { value: 'absolute', label: '固定原币单价' }]
     const fields = [], values = {}
     for (const [dim, label] of RATE_FIELDS) {
       const override = current.overrides?.[dim]
       fields.push({ key: dim + '_kind', label: label + '覆盖方式', type: 'select', allowEmpty: false, options: kinds },
-        { key: dim + '_amount', label: label + '覆盖数值', hint: '固定单价的单位为原币／百万 Token' },
+        { key: dim + '_ratio', label: label + '覆盖采购价比例（%）', placeholder: '如 7.51' },
+        { key: dim + '_amount', label: label + '固定采购单价（原币／百万 Token）' },
         { key: dim + '_currency', label: label + '固定价币种' })
       values[dim + '_kind'] = override?.kind ?? 'default'
-      values[dim + '_amount'] = override?.kind === 'ratio' ? ratioText(override.ratio_ppm) : microText(override?.rate_micro)
+      values[dim + '_ratio'] = percentInput(override?.ratio_ppm)
+      values[dim + '_amount'] = microText(override?.rate_micro)
       values[dim + '_currency'] = override?.currency
     }
     function paint(edit) {
@@ -162,7 +265,7 @@ export async function procurementOverride(pane, api, deployment, signal, back) {
           for (const [dim,label] of RATE_FIELDS) {
             const kind = v[dim + '_kind'], value = v[dim + '_amount']
             overrides[dim] = null
-            if (kind === 'ratio') overrides[dim] = { kind, ratio_ppm: ratio(value, label + '采购倍率') }
+            if (kind === 'ratio') overrides[dim] = { kind, ratio_ppm: parsePricePercent(v[dim + '_ratio'], label + '采购价比例') }
             if (kind === 'absolute') {
               const rate_micro = parseMicro(value, label + '固定采购单价')
               if (rate_micro === null) throw new Error('请填写' + label + '固定采购单价')
@@ -172,6 +275,19 @@ export async function procurementOverride(pane, api, deployment, signal, back) {
           return api.put(path, { expected_revision: current.revision, deployment_revision: current.deployment_revision, overrides }, { ...opts, signal })
         }, done: () => { if (!signal.aborted) back() }
       })
+      for (const [dim] of RATE_FIELDS) {
+        const field = suffix => pane.body.querySelector('[data-field="' + dim + '_' + suffix + '"]')
+        const kind = field('kind')
+        function showKind() {
+          const selected = edit ? kind.value : values[dim + '_kind']
+          field('ratio').closest('.field').hidden = selected !== 'ratio'
+          field('amount').closest('.field').hidden = selected !== 'absolute'
+          field('currency').closest('.field').hidden = selected !== 'absolute'
+        }
+        if (edit) kind.addEventListener('change', showKind)
+        else if (values[dim + '_kind'] === 'ratio') field('ratio').textContent += '%'
+        showKind()
+      }
       pane.foot.prepend(button(edit ? '取消' : '返回报价', edit ? () => paint(false) : back))
       if (!edit && hasAction(current, 'update_procurement_override')) pane.foot.append(button('编辑型号采购覆盖', () => paint(true), 'primary'))
     }

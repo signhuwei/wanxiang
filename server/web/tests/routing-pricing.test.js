@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test'
 import fixture from '../../../tests/fixtures/routing/p0-ab.json'
 import {
-  parseMicro, formatMicro, unitPriceText, parseRatio, formatRatio, formatMultiplier, parseMultiplier, pricingReason,
+  parseMicro, formatMicro, unitPriceText, parseRatio, formatRatio, formatMultiplier, parseMultiplier, formatPricePercent, parsePricePercent, pricingReason,
   calculationLabel, isoInput, submissionKeys, asOfRound
 } from '../routing-format.js'
 
@@ -32,6 +32,11 @@ test('pricing: decimal strings, rational FX and multipliers from the shared A/B 
   expect(parseMultiplier('4')).toBe(fixture.pricing.signed_input_multiplier_ppm)
   expect(parseMultiplier('0.001')).toBe(1000)
   expect(() => parseMultiplier('1.2345')).toThrow('3 位小数')
+  expect(parsePricePercent('7.51%', '采购比例')).toBe(75100)
+  expect(formatPricePercent(75100)).toBe('7.51%')
+  expect(parsePricePercent('15', '售价比例')).toBe(150000)
+  expect(formatPricePercent(1000000)).toBe('100%')
+  expect(() => parsePricePercent('7.51001', '采购比例')).toThrow('4 位小数')
   expect(pricingReason('fx_expired')).toBe('汇率已过期')
   expect(calculationLabel('partial')).toBe('部分试算（有缺项）')
   expect(isoInput('2026-11-22T00:00:00Z', 't')).toBe('2026-11-22T00:00:00.000Z')

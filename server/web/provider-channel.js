@@ -5,6 +5,7 @@ import { formatDateTime, formatMilli, parseEraserMilli } from './format.js'
 import { idempotencyKey } from './idempotency.js'
 import { hasAction, inputField } from './policy-controls.js'
 import { capabilityList } from './routing-format.js'
+import { purchaseRatioSummary } from './procurement-pricing.js'
 
 const enc = encodeURIComponent
 const capabilities = [
@@ -155,7 +156,7 @@ function discoveryResults(host, api, job, signal, onReview, onTest) {
   load()
 }
 
-export function channelOperations(host, api, provider, signal, onReview, onTest) {
+export function channelOperations(host, api, provider, signal, onReview, onTest, onProcurement) {
   const base = '/platform/providers/' + enc(provider.id)
   const operations = el('section', 'deployment-section channel-overview')
   operations.setAttribute('aria-label', '渠道管理')
@@ -163,9 +164,10 @@ export function channelOperations(host, api, provider, signal, onReview, onTest)
   notice.setAttribute('role', 'status')
   const tools = el('div', 'actions')
   const summary = el('dl', 'policy-facts')
+  const procurement = el('section')
   const directory = el('div')
   operations.append(el('h3', null, '渠道管理'), notice, tools,
-    el('p', 'muted', '连通测试仅访问授权目录接口。拉取范围为当前渠道授权凭据可见的全部模型。'), summary, directory)
+    el('p', 'muted', '连通测试仅访问授权目录接口。拉取范围为当前渠道授权凭据可见的全部模型。'), summary, procurement, directory)
   host.append(operations)
   let busy = false, lastDirectory, directoryController, request = 0
 
@@ -177,6 +179,20 @@ export function channelOperations(host, api, provider, signal, onReview, onTest)
       const row = el('div')
       row.append(el('dt', null, label), el('dd', null, value))
       summary.append(row)
+    }
+    procurement.replaceChildren()
+    const accounts = (state.accounts ?? []).filter(account => hasAction(account, 'read_procurement_default'))
+    if (accounts.length) {
+      const prices = el('dl', 'policy-facts')
+      for (const account of accounts) {
+        const row = el('div'), value = el('dd')
+        const name = account.name ?? account.account_id
+        value.append(el('span', null, purchaseRatioSummary(account.procurement_default)))
+        if (onProcurement) value.append(' ', button('查看采购折扣 · ' + name, () => onProcurement(account), 'link'))
+        row.append(el('dt', null, name), value)
+        prices.append(row)
+      }
+      procurement.append(el('h4', null, '渠道默认采购折扣'), prices)
     }
     tools.replaceChildren()
     if (hasAction(state, 'probe_connectivity')) tools.append(button('测试连通性', () => run('probe', state.revision)))

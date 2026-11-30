@@ -14,7 +14,7 @@ import {
 } from './routing-format.js'
 import { mountTabs } from './policy-controls.js'
 import { multiplierTab } from './routing-pricing.js'
-import { officialPricesTab } from './procurement-pricing.js'
+import { modelChannelPricingTab, officialPricesTab } from './procurement-pricing.js'
 import { rolloutSection } from './routing-rollouts.js'
 
 const enc = encodeURIComponent
@@ -509,6 +509,7 @@ export function signedModelsPage(host, api, signal) {
       pane.body.classList.add('policy-contract-workspace')
       mountTabs(pane.body, [
         ['pool', '模型池版本', (area, s) => poolPanel(area, api, row, s, () => pane.changed())],
+        ...(hasAction(row, 'read_channel_pricing') ? [['purchase', '渠道采购折扣', (area, s) => modelChannelPricingTab(area, api, row, s)]] : []),
         ['official-prices', '官方标价', (area, s) => officialPricesTab(area, api, row, s)],
         ['multiplier', '输入倍率', (area, s) => multiplierTab(area, api, row, s, () => pane.changed())],
         ['sales', '基础销售费率', (area, s) => catalog(area, api, null, 'rate', row, s)],

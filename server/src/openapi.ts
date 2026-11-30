@@ -287,7 +287,8 @@ const anchorPricingFields = { anchor_revision: revision, fx_revision: nullable(r
 const anchorPricePin = object(anchorPricingFields);
 const modelPrice = object({model_id:text,source_rate_key:text,anchor_pricing:anchorPricePin,...priceFields}, ['model_id',...Object.keys(priceFields)]);
 const salesRateFields = {model_id:text,commerce_plan_id:text,source_rate_key:nullableText,terms_digest:text,...priceFields,
-  input_multiplier_basis:{const:'cny_1_per_mtok_input'},input_multiplier_ppm:sequence};
+  input_multiplier_basis:{const:'cny_1_per_mtok_input'},input_multiplier_ppm:sequence,
+  anchor_pricing:{...nullable(anchorPricePin),description:'已选商业方案中的冻结锚价参数。没有可核验的锚价依据时为 null。'}};
 const signedSalesRates = listItems(object({...salesRateFields,rate_version_id:text,platform_revision:revision,
   valid_from:timestamp,valid_until:nullable(timestamp)}));
 const tenantSignedSalesRates = listItems(object({rate_version_id:text,model_id:text,
@@ -513,6 +514,10 @@ const channelLedgerPath = channelProvider + '/channel-ledger';
 const channelBalancePath = channelProvider + '/accounts/{account_id}';
 const channelBalanceParams = [channelProviderId, namedPath('account_id', routingId)];
 const channelCurrency = { ...text, pattern: '^[A-Z]{3}$' };
+const priceAxes = ['input','output','cache_read','cache_write'];
+const priceAxisMap = (schema: object, required = priceAxes) => object(Object.fromEntries(priceAxes.map(key => [key,schema])),required);
+const procurementDefaults = { currency:nullable(channelCurrency), multiplier_ppm:priceAxisMap(sequence) };
+const procurementDefaultView = object({ ...procurementDefaults,provider_id:routingId,account_id:routingId,revision:sequence });
 const channelLedgerCommon = { account_id: routingId, currency: channelCurrency,
   reference: { ...text, minLength: 1, maxLength: 128 }, note: { ...text, minLength: 1, maxLength: 512 } };
 const channelLedgerEntry = object({ ...channelLedgerCommon, id: routingId, funding_id: routingId,
@@ -545,7 +550,8 @@ const balanceObservation = object({ id: routingId, status: { ...text, enum: ['ok
 const channelJob = object({ id: routingId, kind: { enum: ['connectivity', 'discovery'] }, status: { enum: ['succeeded', 'partial', 'failed'] },
   location: text, scope: object({ provider_id: routingId, provider_revision: revision, account_id: routingId, endpoint_id: routingId, endpoint_revision: revision }),
   observed_at: timestamp, summary: object({ model_count: sequence, reason: nullableText }), actions });
-const channelAccount = object({ account_id: routingId, name: text, balance_mode: text, funding_id: nullableText, endpoint_id: nullableText });
+const channelAccount = object({ account_id: routingId, name: text, balance_mode: text, funding_id: nullableText, endpoint_id: nullableText,
+  procurement_default:procurementDefaultView, actions:{...actions,const:['read_procurement_default']} });
 const modelReference = object({ id: text, maker_id: text, model_family: text, model_variant: text, model_snapshot: nullableText,
   display_name: text, context_tokens: nullable(revision), output_tokens: nullable(revision), capabilities_claim: listItems(text),
   source: text, source_url: text, aliases: listItems(text), provider_names: listItems(text) });
@@ -716,6 +722,7 @@ const procurementQuoteRecord = { ...procurementQuoteFields, ...procurementPublic
 const procurementQuoteOutput = object({ ...procurementQuoteRecord, derivation:{type:'object'} },Object.keys(procurementQuoteRecord));
 const procurementQuoteView = object({ ...procurementQuoteOutput.properties, ...procurementLookupWindow },
   [...procurementQuoteOutput.required,...Object.keys(procurementLookupWindow)]);
+const procurementQuoteReasons = ['missing_quote','quote_expired','quote_deployment_revision_changed'];
 
 const procurementFxFields = { base_currency: procurementFxBase, quote_currency: procurementFxTarget,
   rate_numerator: procurementPositiveDecimal, rate_denominator: procurementPositiveDecimal,
@@ -730,23 +737,38 @@ const procurementQuotePath = '/v1/platform/deployments/{deployment_id}/quotes';
 const procurementFxPath = '/v1/platform/procurement/fx-rates';
 const officialPricingPath = '/v1/platform/models/{model_id}/official-prices';
 const officialModelId = namedPath('model_id', routingId);
-const priceAxes = ['input','output','cache_read','cache_write'];
-const priceAxisMap = (schema: object, required = priceAxes) => object(Object.fromEntries(priceAxes.map(key => [key,schema])),required);
 const officialPriceFields = { model_identity_revision:revision, model_reference:text, source_url:{...text,format:'uri'},
   pricing_url:{...text,format:'uri'}, currency:procurementCurrency, prices:priceAxisMap(nullable(procurementUnsignedDecimal)),
   valid_from:procurementStart, valid_until:nullable(procurementEnd) };
 const officialPrice = object({ ...officialPriceFields, model_id:routingId, revision, published_by:routingId, published_at:timestamp, actions },
   [...Object.keys(officialPriceFields),'model_id','revision','published_by','published_at']);
-const procurementDefaults = { currency:nullable(procurementCurrency), multiplier_ppm:priceAxisMap(sequence) };
 const procurementOverrideRule = nullable({ oneOf:[object({kind:{const:'ratio'},ratio_ppm:sequence}),
   object({kind:{const:'absolute'},currency:procurementCurrency,rate_micro:procurementUnsignedDecimal})] });
 const procurementOverrideFields = { deployment_revision:revision, overrides:priceAxisMap(procurementOverrideRule,[]) };
+const procurementOverrideView = object({ deployment_id:routingId, deployment_revision:revision, revision:sequence,
+  override_deployment_revision:nullable(revision), overrides:priceAxisMap(procurementOverrideRule) });
+const purchaseRule = object({ source:{...text,enum:['absolute','model_ratio','channel_default','unavailable']},
+  multiplier_ppm:nullable(sequence), rate_micro:nullable(procurementUnsignedDecimal), currency:nullable(procurementCurrency) });
+const modelChannelPricingFields = { provider_id:routingId, provider_name:text, provider_status:{...text,enum:['active','disabled']},
+  account_id:nullable(routingId), raw_model:nullableText, account_default:nullable(procurementDefaultView),
+  deployment_id:nullable(routingId), deployment_revision:nullable(revision), deployment_override:nullable(procurementOverrideView),
+  purchase_rules:priceAxisMap(purchaseRule), quote:nullable(procurementQuoteView),
+  quote_reason:nullable({...text,enum:procurementQuoteReasons}) };
+const modelChannelPricing = object({ model_id:routingId, pool_revision:nullable(revision), actions:readActions,
+  legacy:object({...modelChannelPricingFields,deployment_match:{...text,enum:['exact','missing','ambiguous']}}),
+  pool:listItems(object({...modelChannelPricingFields,priority:sequence,eligible:boolean,reasons:listItems(text)})) });
 const deriveQuoteInput = { model_id:routingId, deployment_revision:revision,expected_quote_revision:sequence,
   valid_from:procurementStart,valid_until:nullable(procurementEnd),reason:procurementReason };
 const deriveQuoteRequired = ['deployment_revision','expected_quote_revision','valid_from','reason'];
 const deriveQuotePreview = object({currency:nullable(procurementCurrency),items:listItems(procurementQuoteItem),derivation:{type:'object'},
   blocking:listItems(object({dimension:{enum:priceAxes},code:text})),preview_basis:text,actions});
+const modelChannelPricingDetail = policyDetail(modelChannelPricing, [officialModelId,
+  { name:'pool_revision',in:'query',schema:revision,description:'指定已发布的模型池修订。省略时读取当前发布头。' }]);
 const procurementPaths = {
+  '/v1/platform/models/{model_id}/channel-pricing':{
+    get:{...modelChannelPricingDetail,summary:'读取旧直连与已发布模型池各渠道的采购规则和当前报价',
+      responses:{...modelChannelPricingDetail.responses,422:status[422]}},
+  },
   [officialPricingPath]: {
     get:routingList(officialPrice,[officialModelId,...routingPagination,procurementAsOf],actions,
       {head_revision:sequence,model_identity_revision:nullable(revision),applicable:nullable(officialPrice)}),
@@ -755,21 +777,21 @@ const procurementPaths = {
   },
   [officialPricingPath+'/{revision}']:{get:policyDetail(officialPrice,[officialModelId,namedPath('revision',revision)])},
   [channelBalancePath+'/procurement-default']:{
-    get:policyDetail(object({ ...procurementDefaults,provider_id:routingId,account_id:routingId,revision:sequence,actions }),channelBalanceParams),
+    get:policyDetail(object({ ...procurementDefaultView.properties,actions }),channelBalanceParams),
     put:policyWrite(object({...procurementDefaults,expected_revision:sequence,
       multiplier_ppm:{oneOf:[procurementDefaults.multiplier_ppm,sequence]}}),
       object({...procurementDefaults,provider_id:routingId,account_id:routingId,revision,actions}),'update',channelBalanceParams),
   },
   '/v1/platform/deployments/{deployment_id}/procurement-override':{
-    get:policyDetail(object({...procurementOverrideFields,deployment_id:routingId,revision:sequence,actions}),[procurementDeploymentId]),
+    get:policyDetail(object({...procurementOverrideView.properties,actions}),[procurementDeploymentId]),
     put:policyWrite(object({...procurementOverrideFields,expected_revision:sequence}),
-      object({...procurementOverrideFields,deployment_id:routingId,revision,actions}),'update',[procurementDeploymentId]),
+      object({...procurementOverrideView.properties,revision,actions}),'update',[procurementDeploymentId]),
   },
   [procurementQuotePath]: {
     get: routingList(procurementQuoteView, [procurementDeploymentId, ...routingPagination, procurementAsOf],
       actions, { deployment_revision: revision, head_revision: sequence,
         eligible_models:listItems(object({model_id:routingId,model_identity_revision:revision,display_name:text})) },
-      procurementApplicable(procurementQuoteView, ['missing_quote', 'quote_expired', 'quote_deployment_revision_changed'])),
+      procurementApplicable(procurementQuoteView, procurementQuoteReasons)),
     post: policyWrite(procurementQuoteInput, procurementQuoteOutput, 'create', [procurementDeploymentId]),
   },
   [procurementQuotePath+'/derive/preview']:{post:{security:bearer,parameters:[procurementDeploymentId],
@@ -1112,8 +1134,8 @@ export const openapi = {
       current_identity_revision: nullable(revision), current_pool_revision: { ...sequence, description: '0 表示未发布模型池。' },
       channel_count: sequence, current_source_rate_key: nullable(routingId), input_multiplier_ppm: {
         ...nullable(multiplierPpm), description: '没有已发布的倍率版本时，回显现行旧平台费率对应的倍率。没有可用费率时为 null。',
-      }, actions: { ...actions, enum: [['read', 'update'], ['read', 'update', 'preview_input_multiplier']],
-        description: '仅启用的模型可预览倍率。' },
+      }, actions: { ...actions, enum: [['read', 'update', 'read_channel_pricing'], ['read', 'update', 'preview_input_multiplier', 'read_channel_pricing']],
+        description: 'read_channel_pricing 可读取渠道采购定价。仅启用的模型可预览倍率。' },
     }),
     '/v1/platform/artifact-delivery': { get: { ...detailOf(object({
       defaults: { type: 'array', items: artifactDeliveryDefault }, actions,
