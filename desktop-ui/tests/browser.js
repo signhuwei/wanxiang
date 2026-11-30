@@ -17,7 +17,7 @@ try{
   await p.getByText('版本 0.1.0-demo',{exact:true}).waitFor()
   assert(await p.locator('header .brand-mark').evaluate(mark=>mark.complete&&mark.naturalWidth>0))
   assert.equal(await p.locator('html').evaluate(html=>getComputedStyle(html).backgroundColor),'rgb(246, 248, 246)')
-  await p.getByLabel('租户 ID 或简称').fill('demo')
+  await p.getByLabel('租户名称或 ID').fill('demo')
   await p.getByLabel('用户名').fill('employee')
   const password = p.getByLabel('密码', {exact:true})
   assert.equal(await password.getAttribute('type'), 'password')

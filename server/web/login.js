@@ -78,6 +78,8 @@ export function renderLogin(host, { api, mockOn, signal, setPendingToken, onSess
   const submitBtn = el('button', 'primary submit', '登录')
   const download = el('a', 'login-download', '下载 OneX Desktop')
   download.href = '/download'
+  const register = el('a', 'login-download', '申请开通租户')
+  register.href = '#/register'
 
   function setHint(text, isError) {
     hint.textContent = text || ''
@@ -95,7 +97,7 @@ export function renderLogin(host, { api, mockOn, signal, setPendingToken, onSess
   const tenantInput = el('input')
   tenantInput.type = 'text'
   tenantInput.name = 'tenant'
-  tenantInput.placeholder = '租户 ID 或简称'
+  tenantInput.placeholder = '租户中文名称或 ID'
   tenantInput.autocapitalize = 'off'
   tenantInput.spellcheck = false
 
@@ -190,7 +192,7 @@ export function renderLogin(host, { api, mockOn, signal, setPendingToken, onSess
     useMaster.hidden = tab === 'master'
     useCode.hidden = tab !== 'token'
     if (tab === 'password') {
-      fieldsBox.append(field('租户', tenantInput), field('用户名', usernameInput), field('密码', passwordInput))
+      fieldsBox.append(field('租户', tenantInput), field('姓名、用户 ID、邮箱或手机号', usernameInput), field('密码', passwordInput))
       return
     }
     if (tab === 'master') {
@@ -284,7 +286,7 @@ export function renderLogin(host, { api, mockOn, signal, setPendingToken, onSess
       const password = passwordInput.value
       if (!tenant || !username || !password) {
         const missing = !tenant ? tenantInput : !username ? usernameInput : passwordInput
-        setHint('请输入租户 ID 或简称、用户名和密码', true)
+        setHint('请输入租户名称或 ID、用户标识和密码', true)
         missing.focus()
         return
       }
@@ -356,7 +358,7 @@ export function renderLogin(host, { api, mockOn, signal, setPendingToken, onSess
     }
   })
 
-  panel.append(tabs, fieldsBox, hint, submitBtn, alternate, download)
+  panel.append(tabs, fieldsBox, hint, submitBtn, alternate, download, register)
   renderFields()
   tenantInput.focus()
   return () => switchTab('token')

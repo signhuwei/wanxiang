@@ -760,6 +760,25 @@ const diagJob = managed({ id: text, device_id: text, kind: { type: 'string', enu
   status: { type: 'string', enum: ['pending', 'ready', 'failed', 'expired'] }, requested_by: text, at: text,
   expires_at: nullableText, download_url: nullableText });
 
+const registrationPassword = { ...text, format: 'password', minLength: 12, maxLength: 256, writeOnly: true };
+const registrationLoginId = { ...text, maxLength: 32, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$' };
+const registrationPerson = {
+  name: { ...text, maxLength: 32 }, login_id: registrationLoginId, email: { ...text, format: 'email' }, phone: text,
+  password: registrationPassword, occupation: { ...text, maxLength: 64 },
+  age: { type: 'integer', minimum: 0, maximum: 150 }, gender: { ...text, maxLength: 32 },
+};
+const organizationContact = { address: text, tax_id: text, bank_account: text };
+const registrationBody = object({
+  organization: object({ name: text,login_id:registrationLoginId,...organizationContact },['name','login_id']),
+  owner:object(registrationPerson,['name','login_id','email','phone','password']),
+},['organization','owner']);
+const registrationReceipt = object({
+  id: text, status: { type: 'string', enum: ['pending','approved','rejected'] }, tenant_login_id:registrationLoginId,
+},['id','status']);
+const registrationPath = { name:'id',in:'path',required:true,schema:text };
+const registrationWrite = { post: { summary:'提交租户登记',parameters:headers,requestBody:requestBody(registrationBody),
+  responses:{202:response('等待审核',registrationReceipt),...status,429:error('提交过快')} } };
+
 export const openapi = {
   openapi: '3.1.0',
   info: { title: 'OneX Server', version: pkg.version },
@@ -776,10 +795,31 @@ export const openapi = {
       requestBody: requestBody(object({ target: text, code: { type: 'string', pattern: '^[0-9]{6}$' }, invite_code: text, kind: { ...kind, default: 'web' } }, ['target', 'code'])),
       responses: { 200: response('全局令牌', loginResponse),
         404: error('邀请码无效或已用完'), 429: error('验证码暂时锁定'), ...status } } },
-    '/v1/auth/password-login': { post: { summary: '使用租户、用户名和密码登录',
+    '/v1/tenant-registrations': registrationWrite,
+    '/v1/tenant-registrations/{id}/status': { get:{summary:'查询登记状态',parameters:[registrationPath],
+      responses:{200:response('登记状态',registrationReceipt),...status}} },
+    '/v1/platform/tenant-registrations': {
+      get:{...listOf(registrationReceipt),summary:'租户登记台账'},
+      post:{...registrationWrite.post,security:bearer}
+    },
+    '/v1/platform/tenant-registrations/{id}': { get:{summary:'查看租户登记申请',security:bearer,parameters:[registrationPath],
+      responses:{200:response('申请详情',{type:'object'}),...status}} },
+    '/v1/platform/tenant-registrations/{id}/decision': { post:{summary:'审核租户登记申请',security:bearer,parameters:[registrationPath,...headers],
+      requestBody:requestBody(object({decision:{type:'string',enum:['approved','rejected']},revision:sequence,note:text},['decision','revision'])),
+      responses:{200:response('审核结果',{type:'object'}),...status}} },
+    '/v1/members/registrations': { post:{summary:'按合约席位开通租户成员',security:bearer,parameters:headers,
+      requestBody:requestBody(object({...registrationPerson,role:{type:'string',enum:['member','group_admin','admin']},group_id:text},['name','login_id','email','phone','password'])),
+      responses:{201:response('成员已开通',{type:'object'}),...status}} },
+    '/v1/tenant/registration-profile': {
+      get:{summary:'读取单位档案',security:bearer,responses:{200:response('单位档案',{type:'object'}),...status}},
+      patch:{summary:'更新单位档案',security:bearer,parameters:headers,
+        requestBody:requestBody(object({...organizationContact,revision:sequence},['revision'])),
+        responses:{200:response('单位档案',{type:'object'}),...status}}
+    },
+    '/v1/auth/password-login': { post: { summary: '使用租户标识、用户标识和密码登录',
       requestBody: requestBody(object({
-        tenant: { ...text, minLength: 1, maxLength: 64, description: '完整租户 ID 或简称' },
-        username: { ...text, minLength: 1, maxLength: 64 },
+        tenant: { ...text, minLength: 1, maxLength: 254, description: '单位中文名称、租户 ID 简记或系统租户 ID' },
+        username: { ...text, minLength: 1, maxLength: 254, description: '姓名、用户 ID、邮箱或手机号' },
         password: { ...text, format: 'password', minLength: 1, maxLength: 256, writeOnly: true },
         kind: { ...kind, default: 'web' },
       }, ['tenant', 'username', 'password'])),

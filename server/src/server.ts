@@ -21,6 +21,7 @@ import type { ObjectStorage } from './object-storage';
 import { PendingWork } from './pending';
 import { SERVER_ARTIFACT_UPLOAD_PATH, serverReleaseRoutes, type ReleaseRuntime } from './server-releases';
 import { personalLoginTokenRoutes } from './personal-login-tokens';
+import { registrationRoutes } from './registration';
 import { issueRoutes } from './issues';
 import { platformRoutes } from './platform-management';
 import { modelPoolRoutes } from './model-pool';
@@ -134,6 +135,7 @@ export async function createServer(opts: Options) {
       onBalanceChange: (id: string) => { void pending.track(config.balanceChanged(id)); refreshRouteTargets(); },
     };
     personalLoginTokenRoutes(app, store, management);
+    registrationRoutes(app, store, management);
     tenantRoutes(app, store, management);
     issueRoutes(app, store, management);
     platformRoutes(app, store, management);

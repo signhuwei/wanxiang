@@ -36,7 +36,7 @@ export function createApi({ baseUrl = '/v1', getToken = () => null, onUnauthoriz
         headers,
         body: rawBody !== undefined ? rawBody : (body !== undefined ? JSON.stringify(body) : undefined),
         signal,
-        ...((binary || path === '/auth/password-login' || path === '/auth/master-password-login' || path === '/auth/master-password' || path === '/auth/token-login') && { redirect: 'error' })
+        ...((binary || path === '/auth/password-login' || path === '/auth/master-password-login' || path === '/auth/master-password' || path === '/auth/token-login' || path === '/tenant-registrations' || path === '/platform/tenant-registrations' || path === '/members/registrations') && { redirect: 'error' })
       })
     } catch (e) {
       if (e && e.name === 'AbortError') throw e
@@ -51,7 +51,7 @@ export function createApi({ baseUrl = '/v1', getToken = () => null, onUnauthoriz
         throw new ApiError({ status: 401, code: 'unauthenticated', message: '令牌无效、已过期或已撤销' })
       }
       if (path === '/auth/password-login') {
-        throw new ApiError({ status: 401, code: 'unauthenticated', message: '租户、用户名或密码有误。若多个租户使用同一简称，请改用租户 ID。' })
+        throw new ApiError({ status: 401, code: 'unauthenticated', message: '租户、用户名或密码有误。若多个租户使用同一简称，请改用系统租户 ID。' })
       }
       if (path === '/auth/master-password-login') {
         throw new ApiError({ status: 401, code: 'unauthenticated', message: 'Master 用户名或密码有误' })

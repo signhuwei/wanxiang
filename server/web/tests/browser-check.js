@@ -25,7 +25,7 @@ try {
       await page.screenshot({ path: join(dir, `${width}x${height}-${label}.png`) })
     }
     await page.goto('http://127.0.0.1:8123/?mock=1')
-    await page.getByPlaceholder('租户 ID 或简称').waitFor()
+    await page.getByPlaceholder('租户中文名称或 ID').waitFor()
     await check('login')
     await openCodeLogin(page)
     await page.getByPlaceholder('邮箱或手机号').fill('admin@onex.dev')
@@ -80,7 +80,7 @@ try {
     await link('成员').click()
     await page.getByText('user1@example.com', { exact: true }).waitFor()
     await page.reload()
-    await page.getByPlaceholder('租户 ID 或简称').waitFor() // 重置后的 mock 成员台账拒绝过期令牌
+    await page.getByPlaceholder('租户中文名称或 ID').waitFor() // 重置后的 mock 成员台账拒绝过期令牌
     await openCodeLogin(page)
     await button('邀请码登录').click()
     await page.getByPlaceholder('邮箱或手机号').fill('demo@onex.dev')
@@ -94,7 +94,7 @@ try {
     assert.equal(await button('编辑').count(), 0)
     await account.click()
     await button('退出').click()
-    await page.getByPlaceholder('租户 ID 或简称').waitFor()
+    await page.getByPlaceholder('租户中文名称或 ID').waitFor()
     assert.deepEqual(errors, [])
     console.log(`${width}×${height}: 布局、登录、权限、分页与钻取通过`)
     await page.close()

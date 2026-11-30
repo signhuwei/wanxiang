@@ -1,3 +1,4 @@
+import { memberRegistration } from './registration.js'
 // 成员台账：GET /v1/members，行点击钻取成员详情（右侧表单，查看/编辑同一布局）。
 
 import { createLedger } from './ledger.js'
@@ -55,12 +56,12 @@ export function renderMembersPage(host, { api, actions = [], policyManaged = fal
   }
 
   function addMember() {
-    open('新增成员', pane => editForm(pane, {
+    open('加入已有用户', pane => editForm(pane, {
       mode: 'create',
       label: '添加成员',
       values: { role: grantable.find(option => option.value === 'member')?.value ?? grantable[0].value },
       fields: [
-        { key: 'user_id', label: '已有用户 ID', hint: '新用户可通过邀请码加入。' },
+        { key: 'user_id', label: '已有用户 ID' },
         { key: 'role', label: '角色', type: 'select', options: grantable, allowEmpty: false },
         { key: 'group_id', label: '分组 ID', hint: '组管须指定分组。' }
       ],
@@ -138,7 +139,13 @@ export function renderMembersPage(host, { api, actions = [], policyManaged = fal
         mode === 'view'
           ? { key: 'quota_eraser', label: '橡皮配额（粒）', readonly: true, nullText: '不限' }
           : { key: 'quota_eraser', label: '橡皮配额（粒）', placeholder: '不限', hint: QUOTA_HINT },
-        { key: 'status', label: '状态', readonly: true, format: memberStatusLabel }
+        { key: 'status', label: '状态', readonly: true, format: memberStatusLabel },
+        ...(member.registration ? [
+          { key: 'login_id', label: '登录 ID', readonly: true },
+          { key: 'email', label: '邮箱', readonly: true }, { key: 'phone', label: '手机号', readonly: true },
+          { key: 'occupation', label: '岗位', readonly: true }, { key: 'age', label: '年龄', readonly: true },
+          { key: 'gender', label: '性别', readonly: true }
+        ] : [])
       ]
 
       if (mode !== 'view') {
@@ -165,6 +172,7 @@ export function renderMembersPage(host, { api, actions = [], policyManaged = fal
         sections: [{ key: 'base', title: '', fields: quotaConfigurable ? fields : fields.filter(field => field.key !== 'quota_eraser') }],
         values: {
           ...member,
+          ...member.registration,
           target: member.email || member.phone || member.target,
           group_name: member.group_name || member.group_id,
           quota_eraser: member.quota_milli === null ? null : formatMilli(member.quota_milli)
@@ -243,9 +251,9 @@ export function renderMembersPage(host, { api, actions = [], policyManaged = fal
 
   ledger = createLedger(host, {
     title: '成员',
-    createLabel: '新增成员',
+    createLabel: '开通成员',
     createAction: 'create_member',
-    onCreate: grantable.length ? addMember : null,
+    onCreate: grantable.length ? () => open('开通成员', pane => memberRegistration(pane,api,grantable)) : null,
     rowKey: 'user_id',
     fetchPage,
     onOpen: openMember,
@@ -281,6 +289,10 @@ export function renderMembersPage(host, { api, actions = [], policyManaged = fal
   })
   if (actions.includes('create_invite') && grantable.length) {
     host.querySelector('.toolbar').append(button('生成邀请码', () => open('生成邀请码', pane => invitePanel(pane, api, grantable))))
+  }
+
+  if (actions.includes('create_member') && grantable.length) {
+    host.querySelector('.toolbar').append(button('加入已有用户',addMember))
   }
 
   return ledger

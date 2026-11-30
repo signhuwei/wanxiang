@@ -1,3 +1,4 @@
+import { platformRegistrations, registrationPage, tenantRegistrationProfile } from './registration.js'
 import { commercePage,commerceAccountPage } from './commerce.js'
 // 外壳：顶栏（工作域切换、租户与账号、登出）+ hash 路由。
 // 路由最多两层：#/login、#/tenant/members、#/platform、#/platform/releases。钻取状态留在内存里，不进 URL。
@@ -114,7 +115,7 @@ function appendQuotaItem(items, quota) {
 }
 
 const platformNavigation = [
-  ['能力合约', [['contracts', '平台合约'], ['templates', '合约模板'], ['definitions', '条目库'], ['commerce','商业计费']]],
+  ['能力合约', [['contracts', '平台合约'], ['registrations','租户登记'], ['templates', '合约模板'], ['definitions', '条目库'], ['commerce','商业计费']]],
   ['能力管理', [['catalog', 'Provider'], ['models', '签约型号'], ['model-references', '型号码表'], ['model-test-quotas', '管理员测试额度'], ['fx-rates', '采购汇率'], ['agents', 'Agent'], ['tools', 'Tools']]],
   ['运维管理', [['maintenance', '维护与发布'], ['artifact-delivery', '制品下载'], ['releases', 'Edge 安装包'], ['issues', '用户反馈']]]
 ]
@@ -175,6 +176,7 @@ function renderTop(hash, signal) {
       tenantLink.href = tenantHome(session.role)
       domains.appendChild(tenantLink)
       const pages = [['members','成员'], ['groups','分组'], ['contract','合约'], ['billing','橡皮'], ['observe','监察'], ['statistics','统计'], ['devices','设备']]
+      if (session.role === 'owner' || session.role === 'admin') pages.push(['profile','租户档案'])
       if (canReadAudit()) pages.push(['audit', '审计'])
       for (const [path, label] of pages) {
         const link = el('a', hash === '#/tenant/' + path ? 'selected' : '', label)
@@ -304,6 +306,11 @@ function route() {
   const ws = el('div', 'workspace')
   app.appendChild(ws)
 
+  if (/^#\/register(?:\/reg_[0-9A-HJKMNP-TV-Z]{26})?$/.test(hash) && !session) {
+    registrationPage(ws,api,lifecycle.signal,hash.split('/')[2])
+    return
+  }
+
   if (hash === '#/login') {
     if (session) {
       location.replace(defaultHash())
@@ -360,6 +367,7 @@ function route() {
     if (path === 'maintenance') serverReleasesPage(view, platformApi, signal)
     else if (path === 'artifact-delivery') artifactDeliveryPage(view, platformApi, signal)
     else if (path === 'issues') issuesPage(view, platformApi, signal)
+    else if (path === 'registrations') platformRegistrations(view, platformApi, signal)
     else if (path === 'contracts') platformPolicyContracts(view, platformApi, signal)
     else if (path === 'templates') platformPolicyTemplates(view, platformApi, signal)
     else if (path === 'definitions') platformPolicyDefinitions(view, platformApi, signal)
@@ -429,6 +437,7 @@ function route() {
         ...(session.role==='owner'?[['account','商业计费',(area,local)=>commerceAccountPage(area,api,local)]]:[])
       ], signal)
     }
+    else if (hash === '#/tenant/profile' && ['owner','admin'].includes(session.role)) tenantRegistrationProfile(ws,api,signal)
     else if (hash === '#/tenant/contract') tenantPolicyPage(ws, api, session, signal)
     else if (hash === '#/tenant/audit') {
       if (checkingAuditPermission) ws.appendChild(el('p', 'empty', '正在确认审计权限…'))

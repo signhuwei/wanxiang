@@ -11,6 +11,7 @@ import { encryptEdgeSecret } from './edge-secret';
 import { ensureUser, findUser, type User } from './seed';
 import { indexDevice, indexMember, type Member, type Store, type Transaction } from './store';
 import { hashLoginPassword, normalizeLoginName, passwordLoginLimiter, validLoginPassword, verifyLoginPassword } from './tenant-passwords';
+import { assertLegacyMembershipAliases, contact, loginCandidates, loginKey } from './registration-fields';
 
 const codeCooldown = 60_000;
 const codeTtl = 10 * 60_000;
@@ -163,6 +164,7 @@ export function authRoutes(app: Hono, store: Store, opts: { codeSecret: string; 
           const existing = sql.get<Member>('SELECT user_id, role, status FROM members WHERE user_id = ?', [account.id]);
           if (existing?.status === 'active') return existing;
           if (existing) throw new ApiError('forbidden');
+          assertLegacyMembershipAliases(store.system,id,account.id);
           if (invitation.used >= invitation.max_uses) throw new ApiError('not_found');
           const limit = readContract(sql);
           const { n } = sql.get<{ n: number }>("SELECT count(*) AS n FROM members WHERE status = 'active'")!;
@@ -201,8 +203,8 @@ export function authRoutes(app: Hono, store: Store, opts: { codeSecret: string; 
 
   app.post('/v1/auth/password-login', async (c) => {
     const body = await json(c);
-    const tenantName = normalizeLoginName(body.tenant);
-    const username = normalizeLoginName(body.username);
+    const tenantName = loginKey(body.tenant);
+    const username = loginKey(body.username);
     if (!tenantName) invalid('tenant');
     if (!username) invalid('username');
     const password = body.password;
@@ -210,23 +212,16 @@ export function authRoutes(app: Hono, store: Store, opts: { codeSecret: string; 
     const k = kind(body.kind) ?? 'web';
     const server = c.env as Pick<Bun.Server<unknown>, 'requestIP'> | undefined;
     const address = server?.requestIP(c.req.raw)?.address ?? '';
-    const release = limitPasswordLogin(now(), address, `${tenantName.key}:${username.key}`);
+    const release = limitPasswordLogin(now(), address, `${tenantName.key}:${contact(body.username,'phone') ?? username.key}`);
     try {
-      type Candidate = { tenant_id: string; user_id: string; password_hash: string };
-      // Treat full IDs as exact selectors. An alias needs a single credential
-      // match, since administrators may assign the same alias to multiple tenants.
-      const byId = isTenantId(tenantName.display);
-      const candidates = (sql: Pick<Transaction, 'all'>) => sql.all<Candidate>(`
-        SELECT a.tenant_id, a.user_id, a.password_hash
-        FROM tenant_login_accounts a JOIN tenants t ON t.id = a.tenant_id
-        WHERE t.status = 'active' AND ${byId ? 't.id' : 't.short_name_key'} = ? AND a.username_key = ?
-        ORDER BY a.tenant_id LIMIT 17`, [byId ? tenantName.display : tenantName.key, username.key]);
+      const candidates = (sql: Pick<Transaction, 'all'> & Pick<Transaction, 'get'>) =>
+        loginCandidates(sql, tenantName, body.username, isTenantId(tenantName.display));
       const checked = candidates(store.system);
       if (checked.length === 0 || checked.length > 16) {
         await verifyLoginPassword(password);
         throw new ApiError('unauthenticated');
       }
-      const matching: Candidate[] = [];
+      const matching: typeof checked = [];
       for (const row of checked) {
         if (await verifyLoginPassword(password, row.password_hash)) matching.push(row);
       }

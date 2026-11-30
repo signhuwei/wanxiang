@@ -134,8 +134,9 @@ function paintLogin(content) {
   content.append(form)
   if (demo) form.append(styled('p', 'demo-help', '演示账号 · 租户 demo · 用户名 employee · 密码 Demo-Only-246810'))
 
-  const tenant = field(form, '租户 ID 或简称', 'text')
+  const tenant = field(form, '租户名称或 ID', 'text')
   const username = field(form, '用户名', 'text')
+  username.placeholder = '姓名、用户 ID、邮箱或手机号'
   const password = field(form, '密码', 'password')
   tenant.required = username.required = password.required = true
   tenant.autocomplete = 'organization'

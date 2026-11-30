@@ -58,7 +58,7 @@ async function tenantInformation(pane, api, id, signal, onChange) {
       }
     })
     if (mode === 'edit') pane.foot.prepend(button('取消', () => show('view')))
-    else if (hasAction(data, 'update')) pane.foot.append(button('编辑简称', () => show('edit'), 'primary'))
+    else if (hasAction(data, 'update') && !data.identity_locked) pane.foot.append(button('编辑简称', () => show('edit'), 'primary'))
   }
   show('view')
 }
