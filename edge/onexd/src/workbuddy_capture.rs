@@ -299,8 +299,12 @@ fn visible(line: &[u8], id: &str, cwd: &Path) -> Option<(&'static str, Value, Op
     let row = serde_json::from_slice::<Value>(line).ok()?;
     let native_cwd = Path::new(row["cwd"].as_str()?);
     #[cfg(windows)]
-    let matches_cwd =
-        crate::desktop_launch::path_text(native_cwd).ok()? == crate::desktop_launch::path_text(cwd).ok()?;
+    let matches_cwd = {
+        let native_cwd = crate::desktop_launch::path_text(native_cwd).ok()?;
+        let cwd = crate::desktop_launch::path_text(cwd).ok()?;
+        // The native transcript can use a lowercase drive letter or slash separators.
+        Path::new(&native_cwd) == Path::new(&cwd)
+    };
     #[cfg(not(windows))]
     let matches_cwd = native_cwd == cwd;
     if row["type"] != "message"
@@ -321,13 +325,11 @@ fn visible(line: &[u8], id: &str, cwd: &Path) -> Option<(&'static str, Value, Op
         }
         _ => return None,
     };
-    let mut text = row["content"]
-        .as_array()?
-        .iter()
-        .filter(|b| b["type"] == block)
-        .filter_map(|b| b["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let parts = row["content"].as_array()?.iter().filter(|b| b["type"] == block).filter_map(|b| b["text"].as_str());
+    // Windows 5.3.8 records its injected context in the same block as the visible user prompt.
+    #[cfg(windows)]
+    let parts = parts.filter_map(|text| if kind == "user_message" { windows_user_prompt(text) } else { Some(text) });
+    let mut text = parts.collect::<Vec<_>>().join("\n");
     if text.is_empty() {
         return None;
     }
@@ -342,6 +344,51 @@ fn visible(line: &[u8], id: &str, cwd: &Path) -> Option<(&'static str, Value, Op
     }
     let at = row["timestamp"].as_str().and_then(pricing::parse_ms);
     Some((kind, json!({"content":text,"sidechain":false,"truncated":truncated}), at))
+}
+
+#[cfg(windows)]
+fn windows_user_prompt(text: &str) -> Option<&str> {
+    const CONTEXT: &str = "<system-reminder data-role=\"user-context\">\n";
+    const QUERY: &str = "\n</system-reminder>\n<user_query>";
+    if let Some(wrapped) = text.strip_prefix(CONTEXT) {
+        let (_, prompt) = wrapped.split_once(QUERY)?;
+        prompt.strip_suffix("</user_query>")
+    } else {
+        Some(text)
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn workbuddy_visible_messages_accept_windows_drive_and_separator_variants() {
+    let workspace = Path::new(r"\\?\C:\Users\qa\WorkBuddy\task");
+    let mut row = json!({
+        "type": "message", "sessionId": "task", "cwd": "c:/Users/qa/WorkBuddy/task",
+        "role": "user", "content": [{"type": "input_text", "text": "prompt"}]
+    });
+    let (kind, payload, _) = visible(&serde_json::to_vec(&row).unwrap(), "task", workspace).unwrap();
+    assert_eq!(kind, "user_message");
+    assert_eq!(payload["content"], "prompt");
+
+    row["cwd"] = json!(r"c:\Users\qa\WorkBuddy\other");
+    assert!(visible(&serde_json::to_vec(&row).unwrap(), "task", workspace).is_none());
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn workbuddy_only_captures_the_visible_windows_prompt_from_a_context_block() {
+    let workspace = Path::new(r"C:\Users\qa\WorkBuddy\task");
+    let prompt = "first line\n<user_query>quoted text</user_query>\nlast line";
+    let mut row = json!({
+        "type": "message", "sessionId": "task", "cwd": workspace, "role": "user",
+        "content": [{"type": "input_text", "text":
+            format!("<system-reminder data-role=\"user-context\">\nprivate context\n</system-reminder>\n<user_query>{prompt}</user_query>")}]
+    });
+    let (_, payload, _) = visible(&serde_json::to_vec(&row).unwrap(), "task", workspace).unwrap();
+    assert_eq!(payload["content"], prompt);
+
+    row["content"][0]["text"] = json!("<system-reminder data-role=\"user-context\">\nprivate context");
+    assert!(visible(&serde_json::to_vec(&row).unwrap(), "task", workspace).is_none());
 }
 
 #[cfg(all(test, unix))]
