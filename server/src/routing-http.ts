@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import type { Context } from 'hono';
 import { ApiError, field, invalid } from './api';
 import { hmac, iso } from './credentials';
-import { int } from './management';
 import type { Transaction } from './store';
 
 /** Shared rules for the multi-channel routing platform API. */
@@ -70,7 +69,8 @@ export const queryValue = (c: Context, name: string) => {
 export function boundPage(c: Context, secret: string, actor: string, scope: unknown) {
   const raw = c.req.query('limit') ?? '50';
   if (!/^\d{1,3}$/.test(raw)) invalid('limit');
-  const limit = int(Number(raw), 'limit', 1, 200);
+  const limit = Number(raw);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) invalid('limit');
   const sign = (offset: number) => hmac(secret, ['cursor', actor, c.req.path, canonical(scope), offset]).slice(0, 22);
   const cursor = c.req.query('cursor');
   let offset = 0;
