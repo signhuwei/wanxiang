@@ -50,7 +50,7 @@ pub struct LaunchCtx {
     pub http: reqwest::Client,
     /// launch_id → 进行中的启动
     running: Arc<std::sync::Mutex<std::collections::HashMap<String, Running>>>,
-    preparing: std::sync::Mutex<PreparationSlot>,
+    preparing: Arc<std::sync::Mutex<PreparationSlots>>,
     download_failed: std::sync::Mutex<HashMap<String, String>>,
     desktop_tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -78,17 +78,54 @@ struct Preparation {
     progress: Option<ArtifactProgress>,
 }
 
-#[derive(Default)]
-struct PreparationSlot {
-    current: Option<Preparation>,
+#[derive(Clone, Copy)]
+enum PreparationKind {
+    Download,
+    Launch,
+}
+
+#[derive(Clone, Default)]
+struct PreparationSlots {
+    download: Option<Preparation>,
+    launch: Option<Preparation>,
     stopping: bool,
 }
 
-struct Preparing<'a>(&'a std::sync::Mutex<PreparationSlot>);
+impl PreparationSlots {
+    fn slot(&mut self, kind: PreparationKind) -> &mut Option<Preparation> {
+        match kind {
+            PreparationKind::Download => &mut self.download,
+            PreparationKind::Launch => &mut self.launch,
+        }
+    }
 
-impl Drop for Preparing<'_> {
+    fn for_agent(&self, agent: &str) -> Option<&Preparation> {
+        [self.download.as_ref(), self.launch.as_ref()].into_iter().flatten().find(|entry| entry.agent == agent)
+    }
+}
+
+struct Preparing {
+    slots: Arc<std::sync::Mutex<PreparationSlots>>,
+    kind: PreparationKind,
+}
+
+impl Preparing {
+    fn bind_release(&self, release: &str) {
+        if let Some(preparation) = self.slots.lock().unwrap().slot(self.kind) {
+            preparation.release_id = Some(release.to_owned());
+        }
+    }
+
+    fn progress(&self, update: ArtifactProgress) {
+        if let Some(preparation) = self.slots.lock().unwrap().slot(self.kind) {
+            preparation.progress = Some(update);
+        }
+    }
+}
+
+impl Drop for Preparing {
     fn drop(&mut self) {
-        self.0.lock().unwrap().current = None;
+        *self.slots.lock().unwrap().slot(self.kind) = None;
     }
 }
 
@@ -104,29 +141,13 @@ impl LaunchCtx {
         }
     }
 
-    fn reserve_preparation(&self, agent: &str) -> bool {
+    fn try_prepare(&self, kind: PreparationKind, agent: &str) -> Option<Preparing> {
         let mut preparing = self.preparing.lock().unwrap();
-        if preparing.stopping || preparing.current.is_some() {
-            return false;
+        if preparing.stopping || preparing.for_agent(agent).is_some() || preparing.slot(kind).is_some() {
+            return None;
         }
-        preparing.current = Some(Preparation { agent: agent.to_owned(), release_id: None, progress: None });
-        true
-    }
-
-    fn try_prepare(&self, agent: &str) -> Option<Preparing<'_>> {
-        self.reserve_preparation(agent).then(|| Preparing(&self.preparing))
-    }
-
-    fn progress(&self, update: ArtifactProgress) {
-        if let Some(preparation) = self.preparing.lock().unwrap().current.as_mut() {
-            preparation.progress = Some(update);
-        }
-    }
-
-    fn bind_preparation(&self, release: &str) {
-        if let Some(preparation) = self.preparing.lock().unwrap().current.as_mut() {
-            preparation.release_id = Some(release.to_owned());
-        }
+        *preparing.slot(kind) = Some(Preparation { agent: agent.to_owned(), release_id: None, progress: None });
+        Some(Preparing { slots: self.preparing.clone(), kind })
     }
 
     fn has_previous_cli(&self) -> bool {
@@ -150,7 +171,8 @@ impl LaunchCtx {
 
     fn stop_preparations_when_idle(&self) -> bool {
         let mut preparing = self.preparing.lock().unwrap();
-        if preparing.current.is_some()
+        if preparing.download.is_some()
+            || preparing.launch.is_some()
             || self.has_open_agents()
             || self.desktop_tasks.lock().unwrap().iter().any(|task| !task.is_finished())
         {
@@ -655,15 +677,14 @@ fn start_download(ipc: &Arc<Ipc>, agent: &str) -> Value {
         }
         release.clone()
     };
-    if !ctx.reserve_preparation(agent) {
-        return err("conflict", "已有制品正在处理");
-    }
-    ctx.bind_preparation(&release.id);
+    let Some(preparation) = ctx.try_prepare(PreparationKind::Download, agent) else {
+        return err("agent_preparation_busy", "已有下载任务，或同一 Agent 正在准备，请稍后重试");
+    };
+    preparation.bind_release(&release.id);
     ctx.download_failed.lock().unwrap().remove(agent);
     let ipc = ipc.clone();
     tokio::spawn(async move {
         let Some(ctx) = ipc.launch.as_ref() else { return };
-        let _preparation = Preparing(&ctx.preparing);
         let access = ipc
             .server_url
             .as_deref()
@@ -672,7 +693,7 @@ fn start_download(ipc: &Arc<Ipc>, agent: &str) -> Value {
             _ = ipc.shutdown.cancelled() => return,
             result = crate::managed_runtime::resolve_with_progress(
                 &ctx.home, &ctx.http, std::slice::from_ref(&release), &release.agent, os, arch, access,
-                |progress| ctx.progress(progress),
+                |progress| preparation.progress(progress),
             ) => result,
         };
         if result.is_err() {
@@ -837,8 +858,8 @@ async fn launch(
     }
     // 处于 cutoff 且没有租约时，启动 Agent 立即申请一次租约，不等下一个 60 秒窗口（v0.13）。
     ipc.state.lease.request_lease_now();
-    let Some(_prepare) = ctx.try_prepare(agent) else {
-        return err("conflict", "已有 Agent 正在启动");
+    let Some(preparation) = ctx.try_prepare(PreparationKind::Launch, agent) else {
+        return err("agent_preparation_busy", "已有启动任务，或同一 Agent 正在准备，请稍后重试");
     };
     if desktop && ctx.running.lock().unwrap().values().any(|launch| launch.agent == agent) {
         return err("conflict", "该桌面 Agent 已在运行");
@@ -877,7 +898,7 @@ async fn launch(
         .zip(device_token.as_deref())
         .map(|(origin, device_token)| crate::managed_runtime::ArtifactAccess { origin, device_token });
     let (resolved_program, claude_engine) = if let Some(release) = &approved {
-        ctx.bind_preparation(&release.id);
+        preparation.bind_release(&release.id);
         let acquire = async {
             let program = crate::managed_runtime::resolve_with_progress(
                 &ctx.home,
@@ -887,7 +908,7 @@ async fn launch(
                 os,
                 arch,
                 access,
-                |progress| ctx.progress(progress),
+                |progress| preparation.progress(progress),
             )
             .await?;
             let engine = if agent == "claude-desktop" {
@@ -1527,7 +1548,7 @@ fn status(ipc: &Ipc) -> Status {
         .as_ref()
         .map(|ctx| {
             let (os, arch) = (onex_core::ipc::os_name(), onex_core::ipc::arch_name());
-            let preparing = ctx.preparing.lock().unwrap().current.clone();
+            let preparing = ctx.preparing.lock().unwrap().clone();
             let running = ctx.running.lock().unwrap();
             let download_failed = ctx.download_failed.lock().unwrap();
             LAUNCHABLE_AGENTS
@@ -1535,9 +1556,9 @@ fn status(ipc: &Ipc) -> Status {
                 .filter_map(|&agent| {
                     let release = crate::managed_runtime::select(&releases, agent, os, arch).ok()?;
                     let is_cached = crate::managed_runtime::cache_ready(&ctx.home, release);
-                    let preparation = preparing.as_ref().filter(|state| {
-                        state.agent == agent && state.release_id.as_deref().is_none_or(|id| id == release.id)
-                    });
+                    let preparation = preparing
+                        .for_agent(agent)
+                        .filter(|state| state.release_id.as_deref().is_none_or(|id| id == release.id));
                     let progress = preparation.and_then(|state| state.progress);
                     let instance_count = running.values().filter(|launch| launch.agent == agent).count();
                     let stage = if policy_blocked {
@@ -1783,7 +1804,12 @@ mod upgrade_tests {
         drop(previous_cli);
 
         {
-            let _download = ctx.try_prepare("codex").unwrap();
+            let download = ctx.try_prepare(PreparationKind::Download, "codex").unwrap();
+            let _launch = ctx.try_prepare(PreparationKind::Launch, "claude-code").unwrap();
+            assert_eq!(request().await.unwrap()["error"]["code"], "agents_running");
+            assert!(ctx.try_prepare(PreparationKind::Launch, "kimi-code").is_none());
+            assert!(ctx.try_prepare(PreparationKind::Download, "claude-code").is_none());
+            drop(download);
             assert_eq!(request().await.unwrap()["error"]["code"], "agents_running");
         }
         let finishing = CancellationToken::new();
@@ -1833,7 +1859,8 @@ mod upgrade_tests {
         #[cfg(not(target_os = "macos"))]
         let acknowledgement = request().await.unwrap();
         assert_eq!(acknowledgement["ok"], true);
-        assert!(ctx.try_prepare("codex").is_none());
+        assert!(ctx.try_prepare(PreparationKind::Download, "codex").is_none());
+        assert!(ctx.try_prepare(PreparationKind::Launch, "claude-code").is_none());
         daemon.await.unwrap();
         assert!(shutdown.is_cancelled());
     }

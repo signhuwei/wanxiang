@@ -932,7 +932,10 @@ impl Bridge {
                 return Err(ErrorBody { code: "agent_not_allowed".into(), message: "此发行不可下载".into() });
             }
         }
-        self.ipc_call(&Request::Download { agent: agent_id }).await.map_err(|_| unavailable())?;
+        let reply = self.ipc_reply(&Request::Download { agent: agent_id }).await.map_err(|_| unavailable())?;
+        if reply["ok"] != true {
+            return Err(agent_preparation_error(&reply["error"]).unwrap_or_else(unavailable));
+        }
         self.state().await
     }
 
@@ -1342,7 +1345,7 @@ fn diagnostic_error(error: &ErrorBody) -> &'static str {
     KNOWN_CODES
         .iter()
         .copied()
-        .chain(["cwd_required", "terminal_unavailable", "tool_bundle_unavailable"])
+        .chain(["cwd_required", "terminal_unavailable", "tool_bundle_unavailable", "agent_preparation_busy"])
         .find(|code| *code == error.code)
         .unwrap_or("internal")
 }
@@ -1393,7 +1396,21 @@ fn issue_reply(reply: Value, command: &str) -> Result<Value, IssueFailure> {
     Err(IssueFailure { error: ErrorBody { code: code.into(), message: "反馈请求失败".into() }, details })
 }
 
+fn agent_preparation_error(error: &Value) -> Option<ErrorBody> {
+    let code = error["code"].as_str();
+    let busy = code == Some("agent_preparation_busy")
+        || (code == Some("conflict")
+            && matches!(error["message"].as_str(), Some("已有制品正在处理" | "已有 Agent 正在启动")));
+    busy.then(|| ErrorBody {
+        code: "agent_preparation_busy".into(),
+        message: "已有 Agent 正在准备，请稍后重试".into(),
+    })
+}
+
 fn native_launch_error(error: &Value) -> ErrorBody {
+    if let Some(error) = agent_preparation_error(error) {
+        return error;
+    }
     let Some(code) = error["code"].as_str().filter(|code| KNOWN_CODES.contains(code)) else {
         return unavailable();
     };
@@ -1519,6 +1536,18 @@ mod tests {
             .code,
             "upstream_error"
         );
+    }
+
+    #[test]
+    fn desktop_agent_preparation_error_preserves_a_safe_code_and_message() {
+        for error in [json!({"code":"agent_preparation_busy", "message":"opaque"}),
+            json!({"code":"conflict", "message":"已有 Agent 正在启动"})] {
+            let error = native_launch_error(&error);
+            assert_eq!(error.code, "agent_preparation_busy");
+            assert_eq!(error.message, "已有 Agent 正在准备，请稍后重试");
+            assert_eq!(diagnostic_error(&error), "agent_preparation_busy");
+        }
+        assert!(agent_preparation_error(&json!({"code":"conflict", "message":"该桌面 Agent 已在运行"})).is_none());
     }
 
     #[test]

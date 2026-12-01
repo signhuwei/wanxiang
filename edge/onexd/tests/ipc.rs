@@ -204,6 +204,122 @@ fn route(model: &str) -> onex_core::ws::Route {
     }
 }
 
+#[tokio::test]
+async fn cached_agent_launches_while_another_agent_downloads() {
+    use onex_core::ws::AgentRelease;
+    use sha2::{Digest, Sha256};
+    use tokio::sync::Notify;
+
+    const DOWNLOAD: &[u8] = b"fixture for the unrelated Codex download";
+    const CACHED: &[u8] = b"fixture for the cached Claude Code executable";
+    let waiting = Arc::new(Notify::new());
+    let release_download = Arc::new(Notify::new());
+    let app = axum::Router::new().route(
+        "/v1/edge/agent-artifacts/rel_codex",
+        axum::routing::get({
+            let waiting = waiting.clone();
+            let release_download = release_download.clone();
+            move || async move {
+                waiting.notify_one();
+                release_download.notified().await;
+                axum::body::Bytes::from_static(DOWNLOAD)
+            }
+        }),
+    );
+    let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", http_listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(http_listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("onexd.sock");
+    let listener = ipc::bind(&socket).await.unwrap();
+    let state = Arc::new(State::default());
+    let shutdown = CancellationToken::new();
+    let daemon = Arc::new(Ipc {
+        state: state.clone(),
+        outbox: Arc::new(Outbox::open(&dir.path().join("outbox.sqlite")).unwrap()),
+        router_addr: Some("127.0.0.1:1".into()),
+        server_url: Some(origin),
+        launch: Some(ipc::LaunchCtx::new(dir.path().into(), reqwest::Client::new())),
+        credentials: None,
+        identity_transition: Default::default(),
+        shutdown: shutdown.clone(),
+    });
+    let service = tokio::spawn(ipc::serve(listener, socket.clone(), daemon));
+    let mut client = Client::connect(&socket).await;
+    assert_eq!(client.call(r#"{"cmd":"login","token":"fixture-device-token"}"#).await["ok"], true);
+
+    let record = |agent: &str, id: &str, contents: &[u8]| AgentRelease {
+        id: id.into(),
+        agent: agent.into(),
+        version: "1.0.0".into(),
+        os: onex_core::ipc::os_name().into(),
+        arch: onex_core::ipc::arch_name().into(),
+        url: format!("/v1/edge/agent-artifacts/{id}"),
+        sha256: format!("{:x}", Sha256::digest(contents)),
+        size: contents.len() as u64,
+    };
+    let cached = record("claude-code", "rel_claude", CACHED);
+    let filename = if cfg!(windows) { "claude-code.exe" } else { "claude-code" };
+    let program = dir.path().join("agents/claude-code/releases").join(&cached.sha256).join(filename);
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, CACHED).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    {
+        let mut config = state.config.write().unwrap();
+        config.agents = vec![record("codex", "rel_codex", DOWNLOAD), cached];
+        config.agent_cache = true;
+        config.routes = vec![route("fixture-model")];
+    }
+    let download = |agent: &str| json!({"cmd":"download","agent":agent}).to_string();
+    let launch = |agent: &str| json!({"cmd":"launch","agent":agent,"cwd":dir.path(),"env":{}}).to_string();
+    let status_for = |reply: &Value, agent: &str| {
+        reply["managed_agents"].as_array().unwrap().iter().find(|row| row["id"] == agent).unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(client.call(&download("codex")).await["ok"], true);
+    timeout(T, waiting.notified()).await.unwrap();
+    let processing = client.call(r#"{"cmd":"status"}"#).await;
+    assert_eq!(status_for(&processing, "codex"), "downloading");
+    assert_eq!(status_for(&processing, "claude-code"), "cached");
+    for agent in ["codex", "claude-code"] {
+        assert_eq!(client.call(&download(agent)).await["error"]["code"], "agent_preparation_busy");
+    }
+    assert_eq!(client.call(&launch("codex")).await["error"]["code"], "agent_preparation_busy");
+
+    // The download response is still gated. The unrelated launch can use its exact cached release.
+    let running = client.call(&launch("claude-code")).await;
+    assert_eq!(running["ok"], true, "{running}");
+    assert_eq!(running["program"], program.to_string_lossy().as_ref());
+    let status = client.call(r#"{"cmd":"status"}"#).await;
+    assert_eq!(status_for(&status, "codex"), "downloading");
+    assert_eq!(status_for(&status, "claude-code"), "running");
+    let done = json!({"cmd":"launch_done","launch_id":running["launch_id"],"exit_code":0}).to_string();
+    assert_eq!(client.call(&done).await["ok"], true);
+    let upgrade = r#"{"cmd":"shutdown_when_idle"}"#;
+    assert_eq!(client.call(upgrade).await["error"]["code"], "agents_running");
+    release_download.notify_one();
+    timeout(T, async {
+        loop {
+            if status_for(&client.call(r#"{"cmd":"status"}"#).await, "codex") == "cached" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(client.call(upgrade).await["ok"], true);
+    assert!(shutdown.is_cancelled());
+    timeout(T, service).await.unwrap().unwrap();
+    server.abort();
+}
+
 /// Windows 具名管道没有"残留 socket 文件"的概念（管道没有文件系统残留，进程退出后管道名
 /// 自动失效），这个用例只在 Unix 上有意义。
 #[cfg(unix)]

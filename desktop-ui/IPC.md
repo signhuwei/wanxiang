@@ -25,6 +25,8 @@ UI 是本地静态 HTML/ESM，不直连 Server、daemon socket 或上游。edge 
 | `reconnect` | `force?:boolean` | 设置页重启本机 onexd，确认后台重新就绪后读取新状态。保留当前设备凭据和历史。后台有 Agent、请求或准备工作时返回 `reconnect_busy`。只有用户在风险提示中确认后，才发送 `force:true` |
 | `logout` | 无 | 受管 Agent 退出并完成回流后，移除当前本机设备令牌并清空显示状态。系统凭据库保留归属已验证的设备密钥 |
 
+下载请求一经受理便在后台继续。onexd 可同时处理不同 Agent 的一个后台下载和一个启动准备。同一 Agent 的制品准备互斥，达到并发上限时返回 `agent_preparation_busy`。
+
 `Snapshot` 示例（字段名使用 snake_case）：
 
 ```json
@@ -70,6 +72,7 @@ macOS 覆盖安装和自动更新都会在 Desktop 启动后核对实际运行�
 | agent_not_allowed | 合约不允许该 Agent | model_not_allowed | 合约不允许该模型 |
 | rate_limited | 请求过快，请稍后重试 | upstream_error | 上游服务出错 |
 | tool_bundle_unavailable | 无法下载或校验受管工具制品，见底部诊断日志 | | |
+| agent_preparation_busy | 已有 Agent 正在准备，请稍后重试 | | |
 | update_unavailable | 当前更新已不可用，请稍后重试 | update_failed | Desktop 更新失败，请重试 |
 | reconnect_busy | 显示重连确认框 | reconnect_failed | 后台服务重连失败，请重试 |
 | internal | 服务内部错误 | 未知/缺失 | 操作失败，请稍后重试 |

@@ -359,7 +359,7 @@ async fn download_response(
 }
 
 /// A Server artifact keeps its incomplete prefix in a digest-specific path.
-/// The daemon serializes preparations, and only publishes a fully verified file.
+/// The daemon excludes overlapping preparations for the same Agent and publishes only verified files.
 async fn download_and_verify(
     request: reqwest::RequestBuilder,
     dest: &Path,

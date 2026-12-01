@@ -216,6 +216,7 @@ try{
         delete window.finishDesktopLaunch
         if(result==='cancel')return {ok:false,error:{code:'launch_cancelled'}}
         if(result==='tool_failed')return {ok:false,error:{code:'tool_bundle_unavailable',message:'TEST-ONLY-RAW-DIAGNOSTIC'}}
+        if(result==='agent_busy')return {ok:false,error:{code:'agent_preparation_busy'}}
       }
       if(request.op==='install_update'){
         window.desktopInstallRequests.push(request)
@@ -467,6 +468,17 @@ try{
   const progress=workbench.getByRole('progressbar',{name:'Claude Code 下载进度'})
   assert.equal(await progress.getAttribute('value'),'15')
   assert.equal(await progress.getAttribute('max'),'30')
+  await deepseekLaunch.click()
+  await workbench.waitForFunction(()=>typeof window.finishDesktopLaunch==='function')
+  assert.equal(await progress.getAttribute('value'),'15')
+  await workbench.evaluate(()=>window.finishDesktopLaunch('ok'))
+  await deepseekLaunch.waitFor()
+  assert.equal(await progress.getAttribute('value'),'15')
+  assert.equal(await workbench.locator('#notice').innerText(),'')
+  await deepseekLaunch.click()
+  await workbench.waitForFunction(()=>typeof window.finishDesktopLaunch==='function')
+  await workbench.evaluate(()=>window.finishDesktopLaunch('agent_busy'))
+  await workbench.getByText('已有 Agent 正在准备，请稍后重试',{exact:true}).waitFor()
   const messagesSummary=workbench.locator('#messages-summary')
   assert.match(await messagesSummary.innerText(),/消息\s*1\s*未读/)
   await workbenchStatus.click()
