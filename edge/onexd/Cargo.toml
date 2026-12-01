@@ -40,6 +40,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 security-framework = "3"
 security-framework-sys = "2"
 
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+zstd = { version = "0.13", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.55", features = ["transactions"] }
 windows-sys = { version = "0.59", features = [

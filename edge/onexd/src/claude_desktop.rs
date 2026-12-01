@@ -131,15 +131,23 @@ fn prepare_engine(desktop: &Path, archive: &Path, engine: RuntimeBundle) -> Resu
     let stage = tempfile::Builder::new().prefix(".onex-engine-").tempdir_in(&version)?;
     launch::private_dir(stage.path())?;
     let archive = File::open(archive).context("open verified Claude Code archive")?;
-    let extracted = Command::new("/usr/bin/tar")
+    // macOS bsdtar can require an external zstd binary, absent from clean Macs.
+    let mut decoded = zstd::stream::read::Decoder::new(archive).context("open Claude Code zstd stream")?;
+    let mut tar = Command::new("/usr/bin/tar")
         .args(["-x", "-f", "-", "--no-same-owner", "--no-same-permissions", "-C"])
         .arg(stage.path())
-        .stdin(Stdio::from(archive))
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .context("extract Claude Code engine")?;
+        .spawn()
+        .context("start Claude Code engine tar extraction")?;
+    let copied = {
+        let mut input = tar.stdin.take().expect("piped tar input");
+        std::io::copy(&mut decoded, &mut input)
+    };
+    let extracted = tar.wait().context("wait for Claude Code engine tar extraction")?;
     ensure!(extracted.success(), "could not extract the approved Claude Code engine");
+    copied.context("decode Claude Code zstd stream")?;
     engine.verify(&stage.path().join(engine.name))?;
     launch::write_private(&stage.path().join(".verified"), engine.digest.as_bytes())?;
     fs::rename(stage.path(), &installed).context("install verified Claude Code engine")?;
