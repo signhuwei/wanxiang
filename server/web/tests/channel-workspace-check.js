@@ -36,7 +36,7 @@ const upstreams = settings.map((setting, index) => Bun.serve({ hostname: '127.0.
     const image = Array.isArray(content)
     assert.equal(probe.max_tokens, image ? 256 : 16)
     if (image) assert.match(content[1].image_url.url, /^data:image\/png;base64,/)
-    else assert.deepEqual(probe.chat_template_kwargs, { enable_thinking: false })
+    else if (probe.chat_template_kwargs) assert.deepEqual(probe.chat_template_kwargs, { enable_thinking: false })
     return Response.json({ model: setting.model, choices: [{ message: { content: image ? 'X7D4Q9' : 'OK' } }],
       usage: { prompt_tokens: 12, completion_tokens: 2 } })
   }
@@ -156,6 +156,14 @@ try {
       assert.equal(imageTest.reserved_milli, 197)
       await button('返回渠道').click()
       await directory.getByText('图片实测 通过', { exact: true }).waitFor()
+      await button('实测 ' + setting.model).click()
+      await button('四协议检测').click()
+      await label('实测输入计费（粒橡皮/百万 Token）').fill('2')
+      await label('实测输出计费（粒橡皮/百万 Token）').fill('3')
+      await label('实测计费依据').fill('协议检测测试价表')
+      await button('检测四种协议（4 次文本请求）').click()
+      for (const outcome of ['OpenAI Chat · 通过','OpenAI Responses · 失败','Anthropic Messages · 失败','Gemini generateContent · 失败']) await page.getByText(outcome,{exact:false}).waitFor()
+      await button('返回渠道').click()
     }
     await button('归并 ' + setting.model).click()
     if (index === 0) {

@@ -81,7 +81,7 @@ export function effectiveModelConfig(store: Store, contract: { allowed_models_js
     ) WHERE m.status = 'active' AND p.status = 'active' AND p.protocol IN ('anthropic', 'openai_chat', 'openai_responses')
     AND m.id IN (SELECT value FROM json_each(?))
     AND (r.model_id IS NOT NULL OR m.id IN (SELECT value FROM json_each(?))) ORDER BY m.id`, [at, allowed, JSON.stringify(anchored)]);
-  const routes = rows.map(row => {
+  const baseRoutes = rows.map(row => {
     const { model_id, route_model, upstream_model, provider_id, protocol, base_url, proxy } = row;
     const auth = row.auth ?? (protocol === 'anthropic' ? 'x_api_key' : 'bearer');
     const inputCapabilities = legacyInputCapabilities(store.system, row, at);
@@ -89,14 +89,31 @@ export function effectiveModelConfig(store: Store, contract: { allowed_models_js
       auth, ...(proxy && { proxy }), ...(row.maker_id && { maker_id: row.maker_id }),
       ...(inputCapabilities && { input_capabilities: inputCapabilities }) };
   });
+  const verifiedByModel: Record<string,string[]> = {};
+  const routes = baseRoutes.flatMap(route => {
+    const evidence = store.system.all<{protocol:string;status:string}>(`SELECT protocol,status FROM (
+      SELECT t.probe_protocol protocol,t.status,row_number() OVER(PARTITION BY t.probe_protocol ORDER BY t.created_at DESC,t.rowid DESC) rank
+      FROM platform_model_tests t JOIN providers p ON p.id=t.provider_id AND p.revision=t.provider_revision
+      JOIN provider_channel_defaults d ON d.provider_id=p.id AND d.account_id=t.account_id AND d.endpoint_id=t.endpoint_id
+      JOIN provider_endpoints e ON e.endpoint_id=d.endpoint_id AND e.current_revision=t.endpoint_revision AND e.status='active'
+      WHERE t.provider_id=? AND t.raw_model=? AND t.probe_protocol IS NOT NULL
+    ) WHERE rank=1`, [route.provider_id,route.upstream_model]);
+    if (!evidence.length) return [route];
+    const verified = evidence.filter(test => test.status === 'succeeded').map(test => test.protocol);
+    verifiedByModel[route.model_id] = verified;
+    const protocols = verified.filter(protocol => protocol !== 'gemini');
+    // Preserve the configured legacy route until that protocol has actually been tested.
+    if (!evidence.some(test => test.protocol === route.protocol)) protocols.unshift(route.protocol);
+    return protocols.map(protocol => ({...route, protocol, verified_protocols:verified}));
+  });
   const rates = commerceRates(store, contract, rows.map(row => {
     const agreed = prices.get(row.model_id);
     const values = Object.fromEntries(rateKeys.map(key => [key, row.effective_from ? row[key] : agreed?.[key]])) as ModelRate;
     return { model_id: row.model_id, ...values,
       effective_from: agreed?.anchor_pricing ? plan!.created_at : row.effective_from! };
   }), plan);
-  const models = rows.map((row, i) => ({ model_id: row.model_id, name: row.name, model: routes[i]!.model,
-    provider_id: row.provider_id, protocol: row.protocol, rate: rates[i]! }));
+  const models = rows.map((row, i) => ({ model_id: row.model_id, name: row.name, model: baseRoutes[i]!.model,
+    provider_id: row.provider_id, protocol: row.protocol, rate: rates[i]!, verified_protocols: verifiedByModel[row.model_id] }));
   const modelLimits = Object.fromEntries(rows.filter(row => Number.isSafeInteger(row.context_window) && row.context_window > 0)
     .map(({ model_id, context_window, max_output_tokens }) => [model_id, { context_window,
       ...(max_output_tokens !== null && { max_output_tokens }) }]));
@@ -150,7 +167,7 @@ export function configPublisher(store: Store, dataDir: string, now: () => number
       sub.send({ type: 'cutoff', id: `msg_${ulid()}`, reason: 'contract' });
       return;
     }
-    const { routes: platformRoutes, rates, modelLimits } = effectiveModelConfig(store, policy ?? contract ?? null, now());
+    const { routes: platformRoutes, rates, modelLimits, models } = effectiveModelConfig(store, policy ?? contract ?? null, now());
     const agents = allowedAgentReleases(store, dataDir, policy ?? contract ?? null, participant.os, participant.arch, sub.agentCache, sub)
       .map(({ id, agent, version, os, arch, url, sha256, size }) => ({
         id, agent, version, os, arch, url: sub.agentCache ? artifactDownloadPath(id) : url, sha256, size,
@@ -206,6 +223,9 @@ export function configPublisher(store: Store, dataDir: string, now: () => number
       sub.send({ type: 'config', id: `msg_${ulid()}`, revision, agent_cache: sub.agentCache, agents, tools,
         routes: availableRoutes, rates: rates.filter(rate => availableModels.has(rate.model_id)),
         model_limits: availableLimits,
+        model_protocols: Object.fromEntries(models.filter(m => m.verified_protocols && mode !== 'stopped' &&
+          (!eligible || eligible.has(m.model_id)) && (!allowedProviders || allowedProviders.has(m.provider_id)))
+          .map(m => [m.model_id, m.verified_protocols])),
         policy: { abi: runtimeRequired ? 2 : 1, ...(runtimeRequired && {runtime}), ...(policy.commerce_plan_id && {commerce_plan_id:policy.commerce_plan_id}), tenant_id: sub.tenant, user_id: participant.user_id, device_id: device,
           platform_revision: policy.platform_revision, policy_revision: policy.policy_revision,
           tenant_revision: policy.tenant_revision, groups: policy.groups.slice(-maxPolicyScopeRefs), member: policy.member,

@@ -27,6 +27,7 @@ const modelPath = id => '/platform/models/' + enc(id)
 const modelProbePath = id => '/platform/probe-jobs/' + enc(id) + '/model-tests'
 const modelTestStates = { running: '进行中', succeeded: '通过', failed: '失败', pending_reconciliation: '待核对' }
 const modelTestLabel = test => test ? modelTestStates[test.status] ?? test.status : '待实测'
+const protocolLabels = { openai_chat: 'OpenAI Chat', openai_responses: 'OpenAI Responses', anthropic: 'Anthropic Messages', gemini: 'Gemini generateContent' }
 const noThinking = 'chat_template_no_thinking'
 const modelTestModes = { default: '渠道默认', [noThinking]: '请求关闭思考（聊天模板）' }
 const modelTestReasons = {
@@ -279,13 +280,13 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
     pane.foot.prepend(button('返回实测记录', () => load()))
   }
 
-  function draw(data) {
+  function draw(data, batch = false) {
     pane.setTitle('模型实测 / ' + discovered.raw_model)
     pane.body.replaceChildren()
     const fields = []
-    if (data.input_kinds?.includes('image')) fields.push({ key: 'input_kind', label: '输入类型', type: 'select', allowEmpty: false,
+    if (!batch && data.input_kinds?.includes('image')) fields.push({ key: 'input_kind', label: '输入类型', type: 'select', allowEmpty: false,
       options: [{ value: 'text', label: '文本' }, { value: 'image', label: '合成测试图' }] })
-    if (data.test_modes?.includes(noThinking)) fields.push({ key: 'test_mode', label: '实测模式', type: 'select', allowEmpty: false,
+    if (!batch && data.test_modes?.includes(noThinking)) fields.push({ key: 'test_mode', label: '实测模式', type: 'select', allowEmpty: false,
       options: data.test_modes.map(value => ({ value, label: modelTestModes[value] })),
       hint: '仅在上游支持聊天模板关闭思考参数时选择，例如使用相应模板的 Qwen 推理服务。' })
     if (data.requires_tariff) fields.push(
@@ -293,7 +294,7 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
       { key: 'output', label: '实测输出计费（粒橡皮/百万 Token）' },
       { key: 'source', label: '实测计费依据', hint: '填写供应商价表或经批准的测试报价。' },
     )
-    if (writable && hasAction(data, 'run_model_test')) editForm(pane, { mode: 'edit', label: '执行一次模型实测',
+    if (writable && hasAction(data, 'run_model_test')) editForm(pane, { mode: 'edit', label: batch ? '检测四种协议（4 次文本请求）' : '执行一次模型实测',
       fields, values: { test_mode: 'default', input_kind: 'text' }, async submit(form, options) {
       const payload = { catalog_item_id: discovered.catalog_item_id, test_mode: form.test_mode ?? 'default',
         ...(form.input_kind === 'image' && { input_kind: 'image' }) }
@@ -304,9 +305,19 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
         if (input === null || output === null || !source) throw Error('请同时填写输入、输出费率及其计费依据')
         payload.test_tariff = { input_milli_per_mtok: input, output_milli_per_mtok: output, source_reference: source }
       }
-      try { return await api.post(path, payload, { ...options, signal }) }
+      try {
+        if (!batch) return await api.post(path, payload, { ...options, signal })
+        for (const protocol of data.probe_protocols) {
+          const result = await api.post(path, { ...payload, probe_protocol: protocol }, {
+            idempotencyKey: options.idempotencyKey + '-' + protocol, signal
+          })
+          if (result.status === 'running') throw Error('检测仍在进行中，请稍后重试。')
+        }
+      }
       catch (error) { throw Error(modelTestReasons[error.detail?.reason] ?? error.message) }
     }, done() { void load() } })
+    if (writable && hasAction(data, 'run_model_test') && data.probe_protocols?.length)
+      pane.foot.append(button(batch ? '返回单项实测' : '四协议检测', () => draw(data, !batch)))
     const imageLimit = data.image_output_token_limit ? '，图片请求的生成上限为 ' + data.image_output_token_limit + ' 个 Token' : ''
     const imageUsage = data.image_usage_token_limit ? '，图片实测的输入、缓存和输出合计最多计量 ' + data.image_usage_token_limit + ' 个 Token' : ''
     pane.body.prepend(el('p', 'muted', '文本实测最多生成 ' + data.output_token_limit + ' 个 Token' + imageLimit + imageUsage +
@@ -317,7 +328,7 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
     rows.append(el('h3', null, '最近实测'))
     for (const test of data.items ?? []) {
       const line = el('article', 'deployment-card')
-      line.append(el('strong', null, modelTestLabel(test) + ' · ' + formatDateTime(test.completed_at ?? test.created_at)))
+      line.append(el('strong', null, [protocolLabels[test.probe_protocol], modelTestLabel(test), formatDateTime(test.completed_at ?? test.created_at)].filter(Boolean).join(' · ')))
       if (test.input_kind === 'image') line.append(el('p', 'muted', '图片实测'))
       if (test.test_mode === noThinking) line.append(el('p', 'muted', modelTestModes[noThinking]))
       if (test.usage) line.append(el('p', null,

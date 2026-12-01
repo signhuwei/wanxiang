@@ -30,10 +30,12 @@ type Reader = Pick<Transaction, 'get'>;
 type Status = 'running' | 'succeeded' | 'failed' | 'pending_reconciliation';
 type TestMode = 'default' | typeof noThinking;
 type InputKind = 'text' | 'image';
+export const probeProtocols = ['openai_chat', 'openai_responses', 'anthropic', 'gemini'] as const;
+type ProbeProtocol = typeof probeProtocols[number];
 type Quota = { user_id: string; name: string; revision: number; limit_milli: number; reserved_milli: number; spent_milli: number };
 type Scope = { discovery_id: string; catalog_item_id: string; raw_model: string; provider_id: string; provider_revision: number;
   account_id: string; endpoint_id: string; endpoint_revision: number };
-type Target = Scope & { protocol: 'openai_chat' | 'openai_responses' | 'anthropic'; auth: 'bearer' | 'x_api_key';
+type Target = Scope & { protocol: ProbeProtocol; auth: 'bearer' | 'x_api_key';
   base_url: string; credential_scope: string; proxy: string | null; secret_ciphertext: Uint8Array };
 type Tariff = RoutingSalesRates & { source_reference: string; source: 'manual' | 'legacy_rate'; effective_from?: string; model_id?: string };
 type Job = Scope & { id: string; actor_id: string; period: string; request_key: string; fingerprint: string; status: Status; test_mode: TestMode; input_kind: InputKind;
@@ -131,9 +133,16 @@ function reserveFor(tariff: Tariff, inputKind: InputKind) {
 
 function requestFor(target: Target, secret: string, mode: TestMode, inputKind: InputKind) {
   const url = new URL(target.base_url);
-  const base = url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '');
+  const base = url.pathname.replace(/\/+$/, '').replace(/\/v1(?:beta)?$/, '');
   const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json' });
   headers.set(target.auth === 'bearer' ? 'Authorization' : 'x-api-key', target.auth === 'bearer' ? 'Bearer ' + secret : secret);
+  if (target.protocol === 'gemini') {
+    headers.delete('Authorization'); headers.delete('x-api-key'); headers.set('x-goog-api-key', secret);
+    const name = target.raw_model.replace(/^models\//, '');
+    url.pathname = base + '/v1beta/models/' + encodeURIComponent(name) + ':generateContent';
+    return { url, headers, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { maxOutputTokens: maxOutput } }) };
+  }
   const testImage = inputKind === 'image';
   const outputLimit = testImage ? maxImageOutput : maxOutput;
   const chatContent = testImage ? [{ type: 'text', text: imagePrompt }, { type: 'image_url', image_url: { url: imageUrl } }] : prompt;
@@ -163,6 +172,14 @@ function object(value: unknown): Record<string, unknown> {
 
 function measured(body: Record<string, unknown>, protocol: Target['protocol']): RoutingTokenUsage | null {
   const usage = object(body.usage);
+  if (protocol === 'gemini') {
+    const m = object(body.usageMetadata);
+    const counts = [m.promptTokenCount, m.candidatesTokenCount, m.cachedContentTokenCount ?? 0, m.thoughtsTokenCount ?? 0];
+    if (!counts.every(v => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)) return null;
+    const [input, output, cached, thoughts] = counts as [number, number, number, number];
+    if (cached > input) return null;
+    return { input_tokens: input - cached, output_tokens: output + thoughts, cache_read_tokens: cached, cache_write_tokens: 0 };
+  }
   const chat = protocol === 'openai_chat';
   const anthropic = protocol === 'anthropic';
   let input = usage[chat ? 'prompt_tokens' : 'input_tokens'];
@@ -186,6 +203,9 @@ function returnedText(body: Record<string, unknown>, protocol: Target['protocol'
   if (protocol === 'openai_chat') {
     return Array.isArray(body.choices) ? body.choices.map(choice => asText(object(object(choice).message).content)).join('') : '';
   }
+  if (protocol === 'gemini') return (Array.isArray(body.candidates) ? body.candidates : []).flatMap(candidate => {
+    const parts = object(object(candidate).content).parts; return Array.isArray(parts) ? parts : [];
+  }).filter(part => !object(part).thought).map(part => asText(object(part).text)).join('');
   const textPart = (value: unknown, kind: string) => Array.isArray(value) ?
     value.map(object).filter(part => part.type === kind).map(part => asText(part.text)).join('') : '';
   if (protocol === 'anthropic') return textPart(body.content, 'text');
@@ -335,7 +355,7 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
         blocked_reason = String(error.detail?.reason ?? error.code);
       }
     }
-    return c.json({ ...page.page(records, count, actions), requires_tariff, blocked_reason, output_token_limit: maxOutput, test_modes,
+    return c.json({ ...page.page(records, count, actions), probe_protocols: probeProtocols, requires_tariff, blocked_reason, output_token_limit: maxOutput, test_modes,
       input_kinds: test_modes.length ? ['text', 'image'] : [], image_output_token_limit: maxImageOutput,
       image_usage_token_limit: maxImageUsage });
   });
@@ -344,7 +364,9 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
     const at = opts.now();
     const actor = platformActor(store, c, at);
     const discovery = routeId(c.req.param('job_id'), 'job_id');
-    const body = strictObject(await json(c), 'body', ['catalog_item_id', 'test_tariff', 'test_mode', 'input_kind']);
+    const body = strictObject(await json(c), 'body', ['catalog_item_id', 'test_tariff', 'test_mode', 'input_kind', 'probe_protocol']);
+    const protocol = body.probe_protocol as ProbeProtocol | undefined;
+    if (protocol !== undefined && !probeProtocols.includes(protocol)) invalid('probe_protocol');
     const catalogue = routeId(body.catalog_item_id, 'catalog_item_id');
     const custom = parseTariff(body.test_tariff);
     const mode = body.test_mode === undefined ? 'default' : body.test_mode;
@@ -353,8 +375,9 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
     if (inputKind !== 'text' && inputKind !== 'image') invalid('input_kind');
     const key = operation(c, opts.codeSecret, at, actor, body).key;
     if (!key) invalid('Idempotency-Key');
+    if (protocol && (inputKind !== 'text' || mode !== 'default')) invalid('probe_protocol');
     // Match the fingerprint stored before the optional mode was introduced.
-    const fingerprint = digest(inputKind === 'image' ? [discovery, catalogue, custom, mode, inputKind] :
+    const fingerprint = digest(protocol ? [discovery, catalogue, custom, 'protocol', protocol] : inputKind === 'image' ? [discovery, catalogue, custom, mode, inputKind] :
       mode === 'default' ? [discovery, catalogue, custom] : [discovery, catalogue, custom, mode]);
     const period = periodAt(at);
     const master = opts.masterKey;
@@ -383,6 +406,8 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
       [id, discovery, catalogue, target.raw_model, target.provider_id, target.provider_revision, target.account_id, target.endpoint_id,
         target.endpoint_revision, actor, period, key, fingerprint, iso(at), amount, JSON.stringify(tariff), mode, inputKind]);
       audit(db, actor, 'model_test.reserve', id, { period, reserved_milli: amount, test_mode: mode, input_kind: inputKind }, at);
+      if (protocol) db.run('UPDATE platform_model_tests SET probe_protocol=? WHERE id=?', [protocol, id]);
+      if (protocol) target.protocol = protocol;
       return { id, target, tariff, amount } as const;
     });
     if ('previous' in prepared) return c.json(jobView(prepared.previous!, at), 202);

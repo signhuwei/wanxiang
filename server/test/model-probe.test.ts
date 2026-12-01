@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { effectiveModelConfig } from '../src/edge-config';
 import { postModelProbeOverHttp } from '../src/channel-catalog-upstream';
 import { hash, iso, randomToken } from '../src/credentials';
 import { MemoryPresence } from '../src/presence';
@@ -33,8 +34,16 @@ test('channel inference tests reserve, charge and replay under one administrator
     const path = new URL(request.url).pathname;
     if (path === '/v1/models') return Response.json({ data: [{ id: 'native/model-001', context_window: 9999 }] });
     calls++;
+    if (path.startsWith('/v1beta/models/')) {
+      expect(path).toBe('/v1beta/models/native%2Fmodel-001:generateContent');
+      expect(request.headers.get('x-goog-api-key')).toBe(secret);
+      expect(request.headers.get('authorization')).toBeNull();
+      expect(await request.json()).toMatchObject({contents:[{role:'user',parts:[{text:'Reply OK.'}]}],generationConfig:{maxOutputTokens:16}});
+      return Response.json({candidates:[{content:{parts:[{text:'OK'}]}}],usageMetadata:{promptTokenCount:10,candidatesTokenCount:3}});
+    }
     expect(request.method).toBe('POST');
-    expect(request.headers.get(path === '/v1/messages' ? 'x-api-key' : 'Authorization')).toBe(path === '/v1/messages' ? secret : 'Bearer ' + secret);
+    expect(request.headers.get('x-api-key') ?? request.headers.get('Authorization')).toBe(request.headers.has('x-api-key') ? secret : 'Bearer ' + secret);
+    if (path === '/v1/messages') expect(request.headers.get('anthropic-version')).toBe('2023-06-01');
     const input = await request.json() as Record<string, unknown>;
     expect(input).toMatchObject({ model: 'native/model-001', stream: false });
     const image = JSON.stringify(input).includes('iVBORw0KGgo');
@@ -254,6 +263,29 @@ test('channel inference tests reserve, charge and replay under one administrator
       status: 'pending_reconciliation', reason_code: 'usage_outside_limit', reserved_milli: 7865, charged_milli: null,
     });
     expect(calls).toBe(17);
+    mode = 'text';
+    const model = await api('/models',{provider_id:provider.id, upstream_name:'native/model-001',display_name:'Matrix',context_window:4096},201);
+    await app.store.system.write(db=>db.run('INSERT INTO rates(model_id,input_milli_per_mtok,output_milli_per_mtok,cache_read_milli_per_mtok,cache_write_milli_per_mtok,effective_from) VALUES (?,1,1,1,1,?)',[model.id,iso(now)]));
+    const config = (allowed = [model.id]) => effectiveModelConfig(app!.store,{allowed_models_json:JSON.stringify(allowed),lease_budget_milli:1000},now);
+    const matrix = ['openai_chat','openai_responses','anthropic','gemini'];
+    expect((await api(renewed.path+'?catalog_item_id='+item)).probe_protocols).toEqual(matrix);
+    for (const protocol of matrix) {
+      const input = {...payload,probe_protocol:protocol};
+      const result = await api(renewed.path,input,202,second,'verify-'+protocol);
+      expect(result).toMatchObject({status:'succeeded',probe_protocol:protocol});
+      expect(await api(renewed.path,input,202,second,'verify-'+protocol)).toEqual(result);
+    }
+    expect(calls).toBe(21);
+    expect(config().models[0]?.verified_protocols?.sort()).toEqual(matrix.slice().sort());
+    expect(config().routes.map(r=>r.protocol).sort()).toEqual(matrix.slice(0,3).sort());
+    expect(config().rates).toHaveLength(1);
+    expect(config([]).routes).toHaveLength(0);
+    status = 404;
+    expect(await api(renewed.path,{...payload,probe_protocol:'anthropic'},202,second)).toMatchObject({status:'failed'});
+    expect(config().routes.map(r=>r.protocol)).not.toContain('anthropic');
+    await app.store.system.write(db=>db.run('UPDATE providers SET revision=revision+1 WHERE id=?',[provider.id]));
+    expect(config().models[0]?.verified_protocols).toBeUndefined();
+    expect(config().routes.map(r=>r.protocol)).toEqual(['openai_chat']);
   } finally {
     release();
     await app?.close();
