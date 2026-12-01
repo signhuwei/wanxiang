@@ -90,7 +90,7 @@ impl AgentProtocol {
             "deepseek-desktop" => matches!(self, Self::Chat | Self::Messages),
             _ => Self::for_agent(desktop) == Some(self),
         };
-        if !valid_protocol || model.contains('*') {
+        if !valid_protocol || model.contains('*') || (desktop == "claude-desktop" && !crate::claude_desktop::valid_model_name(model)) {
             return None;
         }
         let selected = match desktop {
@@ -99,12 +99,12 @@ impl AgentProtocol {
             "deepseek-desktop" if self == Self::Chat => {
                 scoped_desktop_route(&config.routes, model, |protocol| protocol == "openai_chat")
             }
-            _ => select_claude_desktop_route(&config.routes, model),
+            "claude-desktop" => select_claude_desktop_route(&config.routes, model),
+            _ => scoped_desktop_route(&config.routes, model, |protocol| protocol == "anthropic"),
         };
         selected.or_else(|| {
             let routing = config.policy.as_ref()?.balance.as_ref()?;
             let allowed = |protocol: &str| match desktop {
-                "claude-desktop" => protocol == "anthropic",
                 "deepseek-desktop" => match self {
                     Self::Chat => protocol == "openai_chat",
                     Self::Messages => protocol == "anthropic",
@@ -787,7 +787,10 @@ pub(crate) fn select_codex_desktop_route<'a>(routes: &'a [Route], model: &str) -
 }
 
 pub(crate) fn select_claude_desktop_route<'a>(routes: &'a [Route], model: &str) -> Option<&'a Route> {
-    scoped_desktop_route(routes, model, |protocol| protocol == "anthropic")
+    select_ranked_route(routes, model, |route| {
+        if route.model.ends_with('*') && route.upstream_model.as_deref() != Some(model) { return None; }
+        AgentProtocol::Messages.upstream_priority(&route.protocol)
+    })
 }
 
 fn scoped_desktop_route<'a>(routes: &'a [Route], model: &str, protocol_allowed: fn(&str) -> bool) -> Option<&'a Route> {
@@ -1892,6 +1895,21 @@ mod tests {
 
     fn ev(e: &str, d: Value) -> Event {
         Event { event: Some(e.into()), data: d.to_string() }
+    }
+
+    #[test]
+    fn claude_desktop_prefers_specificity_then_native_and_scopes_wildcards() {
+        let mut wildcard = route("*", "wildcard");
+        wildcard.protocol = "anthropic".into();
+        wildcard.upstream_model = Some("gpt-test".into());
+        let mut chat = route("gpt-test", "converted");
+        chat.protocol = "openai_chat".into();
+        let mut native = chat.clone();
+        native.protocol = "anthropic".into();
+        let routes = [wildcard, chat, native];
+        assert_eq!(select_claude_desktop_route(&routes, "gpt-test").unwrap().protocol, "anthropic");
+        assert_eq!(select_claude_desktop_route(&routes[..2], "gpt-test").unwrap().provider_id, "converted");
+        assert!(select_claude_desktop_route(&routes, "unapproved").is_none());
     }
 
     #[test]

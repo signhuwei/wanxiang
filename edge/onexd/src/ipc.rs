@@ -1053,6 +1053,7 @@ async fn launch(
         }
         None => match models.first() {
             Some(m) => m.clone(),
+            None if agent == "claude-desktop" => return err("no_compatible_model", "当前没有可用于 Claude Desktop 的已授权路由；需要 Anthropic Messages 或可转换的 OpenAI Chat 路由。"),
             None => {
                 return err(
                     "model_not_allowed",

@@ -24,6 +24,7 @@ pub(crate) struct Profile {
     pub(crate) code: PathBuf,
     pub(crate) records: PathBuf,
     pub(crate) cwd: PathBuf,
+    pub(crate) model: String,
 }
 
 pub(crate) fn prepare(
@@ -107,7 +108,7 @@ pub(crate) fn prepare(
     env.insert("HOME".into(), path_text(&home)?);
     env.insert("CFFIXED_USER_HOME".into(), path_text(&home)?);
     env.insert("CLAUDE_CONFIG_DIR".into(), path_text(&code)?);
-    Ok(Profile { code, records, cwd: cwd.to_owned() })
+    Ok(Profile { code, records, cwd: cwd.to_owned(), model: request.model.to_owned() })
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -150,7 +151,13 @@ fn prepare_engine(_: &Path, _: &Path, _: RuntimeBundle) -> Result<()> {
     anyhow::bail!("Claude Desktop runtime requires Apple Silicon")
 }
 
-fn policy_model(model: &str) -> Option<&'static Value> {
+pub(crate) fn valid_model_name(model: &str) -> bool {
+    !model.is_empty() && model.len() <= 256 && model.trim() == model
+        && !model.contains('*') && !model.chars().any(char::is_control)
+}
+
+fn policy_model(model: &str) -> Option<Value> {
+    if !valid_model_name(model) { return None; }
     static MODELS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     MODELS
         .get_or_init(|| {
@@ -159,6 +166,8 @@ fn policy_model(model: &str) -> Option<&'static Value> {
         })
         .iter()
         .find(|entry| entry["name"] == model)
+        .cloned()
+        .or_else(|| Some(json!({"name":model,"labelOverride":model})))
 }
 
 #[cfg(unix)]
@@ -217,7 +226,7 @@ impl Profile {
     /// The working Code engine writes a complete user frame before its first
     /// Messages request. Desktop writes the GUI-to-engine link after that request.
     pub(crate) fn transcript(&self, native: Uuid, model: &str) -> Option<PathBuf> {
-        if native.is_nil() || policy_model(model).is_none() || !private_root(&self.code) {
+        if native.is_nil() || model != self.model || !private_root(&self.code) {
             return None;
         }
         let projects = self.code.join("projects");
@@ -242,7 +251,7 @@ impl Profile {
     /// Recover the GUI identity after Desktop persists its own record. It is
     /// supplemental evidence on startup, since a first request may block it.
     pub(crate) fn session_record(&self, native: Uuid, model: &str) -> Option<PathBuf> {
-        if native.is_nil() || policy_model(model).is_none() || !private_root(&self.records) {
+        if native.is_nil() || model != self.model || !private_root(&self.records) {
             return None;
         }
         let native = native.hyphenated().to_string();
@@ -334,7 +343,7 @@ mod tests {
         let cwd = subdir(root, "work").unwrap();
         let projects = subdir(&code, "projects").unwrap();
         let project = subdir(&projects, "one-workspace").unwrap();
-        (Profile { code, records, cwd }, project.join(format!("{NATIVE}.jsonl")))
+        (Profile { code, records, cwd, model: MODEL.into() }, project.join(format!("{NATIVE}.jsonl")))
     }
 
     fn user(native: &str, cwd: &Path) -> Value {
@@ -417,6 +426,7 @@ mod tests {
         fs::remove_file(&transcript).unwrap();
         fs::hard_link(&external, &transcript).unwrap();
         assert_eq!(profile.transcript(native, MODEL), None);
-        assert!(policy_model("Qwen3.8-27B").is_none());
+        assert_eq!(policy_model("Qwen3.8-27B").unwrap()["name"], "Qwen3.8-27B");
+        assert!(policy_model("*").is_none());
     }
 }

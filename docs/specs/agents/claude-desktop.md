@@ -41,7 +41,11 @@ Claude Desktop 3P 与 Claude Code 可能共用默认 transcript 位置。独立�
 
 ## OneX 原厂窗口接入候选
 
-Apple Silicon Edge 校验原厂 DMG、Apple Team `Q6L2SF6YDW`、应用标识和固定 arm64 CDHash，再为当前设备及工作区准备私有 3P 配置。当前候选仅接受 Sonnet 5.5 的合约路由 `claude-sonnet-5-5` 或 `sonnet5.5`，且上游协议必须是 Anthropic Messages。厂商凭据助手只返回当前启动的 OneX 本机令牌。上游密钥仍由 onexd 持有。
+Apple Silicon Edge 校验原厂 DMG、Apple Team `Q6L2SF6YDW`、应用标识和固定 arm64 CDHash，再为当前设备及工作区准备私有 3P 配置。已验收的历史基线使用 Sonnet 5.5 的原生 Anthropic Messages 路由。厂商凭据助手只返回当前启动的 OneX 本机令牌，上游密钥仍由 onexd 持有。
+
+未发布的 Edge 候选允许已授权且有可执行路由的具体型号启动，不要求先有 Agent 兼容记录。桌面入口仍是 Messages；优先精确型号，再按最长固定通配前缀匹配，同等精度优先原生 Anthropic，其次使用 OpenAI Chat 转换器。没有可用默认项时返回 `no_compatible_model`。私有配置一次只提供本次启动绑定的型号，非 Claude 型号不会伪装成 Sonnet。
+
+回环假上游已验证普通 Chat 回复、真实路由型号与费用归属，以及拒绝错误会话和未授权型号。原厂窗口中的非 Claude 型号启动、流式工具调用和重开续聊仍需单独验收。Chat 转换不提供原生 Anthropic token 计数端点。
 
 原厂 Code 引擎在 Messages 的 `metadata.user_id` 中发送 JSON 字符串，`session_id` 与引擎 UUID 一致。首个真实模型请求到达时，私有 transcript 已有完整用户记录。原厂窗口自己的 `local_<UUID>.json` 会在推理请求返回后才写入 `cliSessionId`。OneX 先核对本次启动令牌、能力合约模型、工作区与完整 transcript，再将模型请求和增量记录绑定到同一设备、Agent 和引擎 UUID 派生的 OneX 会话。后续可以用原厂窗口记录补证关联。没有原生会话证据的辅助模型请求不进入计费链路。
 

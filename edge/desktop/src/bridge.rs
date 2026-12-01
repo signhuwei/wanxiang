@@ -37,6 +37,7 @@ const KNOWN_CODES: &[&str] = &[
     "lease_expired",
     "agent_not_allowed",
     "model_not_allowed",
+    "no_compatible_model",
     "rate_limited",
     "upstream_error",
     "internal",

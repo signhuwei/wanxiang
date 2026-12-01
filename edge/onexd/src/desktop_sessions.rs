@@ -1306,6 +1306,15 @@ mod tests {
 
     #[tokio::test]
     async fn claude_messages_require_the_bound_native_session_model_and_release() {
+        check_claude_messages(false).await;
+    }
+
+    #[tokio::test]
+    async fn claude_messages_to_chat_keep_the_bound_native_session_model_and_charge() {
+        check_claude_messages(true).await;
+    }
+
+    async fn check_claude_messages(chat: bool) {
         use onex_core::ws::{AgentRelease, Lease, Rate, Route, UpstreamAuth};
         use tokio::net::TcpListener;
 
@@ -1318,11 +1327,16 @@ mod tests {
                 "content":[{"type":"text", "text":"fixture"}], "stop_reason":"end_turn",
                 "usage":{"input_tokens":2, "output_tokens":1}}))
             }),
-        );
+        ).route("/v1/chat/completions", axum::routing::post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+            assert_eq!(body["model"], "gpt-fixture");
+            axum::Json(json!({"id":"chat-fixture","model":"gpt-fixture","object":"chat.completion",
+                "choices":[{"index":0,"message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}))
+        }));
         let upstream = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
 
         let state = Arc::new(crate::state::State::default());
-        let model = "claude-sonnet-5-5";
+        let model = if chat { "gpt-fixture" } else { "claude-sonnet-5-5" };
         let release = AgentRelease {
             id: "approved-release".into(),
             agent: "claude-desktop".into(),
@@ -1340,7 +1354,7 @@ mod tests {
                 model: model.into(),
                 model_id: "fixture-model".into(),
                 provider_id: "fixture-provider".into(),
-                protocol: "anthropic".into(),
+                protocol: if chat { "openai_chat" } else { "anthropic" }.into(),
                 base_url: upstream_url,
                 upstream_model: Some(model.into()),
                 auth: UpstreamAuth::XApiKey,
@@ -1402,7 +1416,7 @@ mod tests {
         let records = records.canonicalize().unwrap();
         state
             .desktop_sessions
-            .register_claude_window("before", crate::claude_desktop::Profile { code, records, cwd: cwd.clone() });
+            .register_claude_window("before", crate::claude_desktop::Profile { code, records, cwd: cwd.clone(), model: model.into() });
         let helper = claude_model_token("before");
         let (tx, mut usage) = tokio::sync::mpsc::unbounded_channel();
         let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(3)).build().unwrap();
@@ -1434,6 +1448,8 @@ mod tests {
             let first_usage = usage.recv().await.unwrap();
             assert!(first_usage.usage_final);
             assert_eq!(first_usage.cost_milli, 3);
+            assert_eq!(first_usage.upstream_model, model);
+            assert_eq!(first_usage.provider_id, "fixture-provider");
             first_usage
         };
         #[cfg(not(unix))]
