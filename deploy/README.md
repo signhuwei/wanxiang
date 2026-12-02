@@ -80,24 +80,23 @@ OneX 的 Mac `.pkg` 在写入安装文件前会实际检查 Git，支持 Apple �
 
 ## 平台维护与发布
 
-平台管理员在「平台 → 维护与发布」上传已签名的 Server 清单和制品，查看部署状态。Edge 安装包也可以在该入口发布。接口以运行环境的 `/v1/openapi.json` 为准。
+平台管理员在「平台 → 维护与发布」上传已签名的 Server 清单和制品，查看部署状态。Edge 正式批次由下方发布命令提交。接口以运行环境的 `/v1/openapi.json` 为准。
 
 初次启用时，部署运维在受信任的打包机器生成 Ed25519 密钥，给 OneX 主机的 `~/apps/onex/secrets/server-release.pub` 安装公钥。安装含维护页和执行器的版本后，OneX 启用 `onex-release-worker.timer`。私钥仅在授权打包环境使用。已有的 SSH 发布命令保留用于首次启用和故障恢复。
 
-Edge 先用 `deploy/mac/package.sh` 或 Windows 原生环境中的 `deploy/windows/build.ps1` 生成安装器。
+Edge 以固定的完整 Git SHA 和同一 SemVer 派发到 macOS、Windows 和 Linux 原生构建机。每批至少产出 macOS Desktop PKG、Windows Desktop EXE、Linux Bash 和 Windows PowerShell 脚本。
 
 Agent 在已提交且通过回归的源码目录运行：
 
 ```sh
 ONEX_RELEASE_PRIVATE_KEY=/secure/onex-server-release.key bun deploy/release.ts pack-server /secure/output
 ONEX_RELEASE_LOGIN_TOKEN_FILE=/secure/platform-login.token bun deploy/release.ts publish-server https://onex.example /secure/output/COMMIT.json /secure/output/COMMIT.tar.gz
-ONEX_RELEASE_LOGIN_TOKEN_FILE=/secure/platform-login.token bun deploy/release.ts publish-edge https://onex.example darwin 1.2.3 /secure/OneX-preserve-daemon.pkg
 ONEX_RELEASE_LOGIN_TOKEN_FILE=/secure/platform-login.token bun deploy/release.ts rollout https://onex.example roll_ID
 ```
 
 `pack-server` 也可在输出目录之后指定已审核的 Git 提交。
 
-`publish-edge` 的 Windows 对应参数为 `windows VERSION installer.exe`。如已有全局管理会话，使用 `ONEX_RELEASE_TOKEN_FILE`。命令将凭据从文件读入，标准输出返回一条 JSON。Server 发布可通过 `ONEX_EXPECTED_COMMIT` 固定当前版本，`ONEX_RELEASE_REQUEST_ID` 固定幂等键。完成后根据返回的任务状态和 `observed_commit` 验证运行版本。失败任务保留，确认原因后用新幂等键发起重试。
+`publish-edge` 只接受同版本完整批次。如已有全局管理会话，使用 `ONEX_RELEASE_TOKEN_FILE`。命令将凭据从文件读入，标准输出返回一条 JSON。Server 发布可通过 `ONEX_EXPECTED_COMMIT` 固定当前版本，`ONEX_RELEASE_REQUEST_ID` 固定幂等键。完成后根据返回的任务状态和 `observed_commit` 验证运行版本。失败任务保留，确认原因后用新幂等键发起重试。
 
 启用 Desktop 自动更新时，在签名环境保管独立的 Ed25519 Edge 更新私钥。更新公钥可通过 `ONEX_EDGE_UPDATE_PRIVATE_KEY=/secure/edge-update.key bun deploy/release.ts edge-update-public-key` 导出。将 JSON 字符串的内容设置为构建环境的 `ONEX_DESKTOP_UPDATE_KEY`，使安装后的 Desktop 能验证未来发行。分发引导包与后续更新制品需要使用同一信任公钥。
 
@@ -111,12 +110,17 @@ deploy/mac/package.sh 'edge/target/release/bundle/macos/OneX Desktop.app' \
   /secure/OneX-preserve-daemon.pkg --preserve-daemon
 ```
 
-Windows 使用同次构建输出的 `desktop_update` 指向的 `.onex-update`，其中包含 Desktop、CLI 和 daemon。发布时分别提供手动安装器和可选更新制品两条路径。macOS 的两个入口可以使用同一个保留后台的 PKG。
+各构建机从同一个干净的 checkout 读取源代码，不用各自工作树的分支尖端。Windows 正式构建运行 `python deploy/cli/build-edge-target.py FULL_GIT_SHA 1.2.3 --server-origin https://onex.example`，输出 NSIS、Desktop 更新和离线 PowerShell 脚本。Linux 运行 `python3 deploy/cli/build-edge-target.py FULL_GIT_SHA 1.2.3 --output /secure`，输出离线 Bash 脚本。回收各平台制品并核对提交与摘要后发布。
 
 ```sh
 ONEX_EDGE_UPDATE_PRIVATE_KEY=/secure/edge-update.key \
 ONEX_RELEASE_TOKEN_FILE=/secure/platform-session.token \
-  bun deploy/release.ts publish-edge https://onex.example darwin 1.2.3 /secure/OneX-preserve-daemon.pkg /secure/OneX-preserve-daemon.pkg
+  bun deploy/release.ts publish-edge https://onex.example 1.2.3 FULL_GIT_SHA \
+  /secure/OneX-preserve-daemon.pkg /secure/OneX-preserve-daemon.pkg \
+  /secure/OneX-setup.exe /secure/OneX.onex-update \
+  /secure/OneX-CLI-linux-x64.sh /secure/OneX-CLI-windows-x64.ps1
 ```
+
+未提供某平台自动更新制品时传 `-`。普通用户在 `/download` 下载 Desktop，在 `/cli-download` 下载 CLI 并查看安装说明。
 
 主机日志可按任务 ID 查 `journalctl -u onex-release-worker.service`。业务库备份在 OneX 的 `backups/`。如果候选迁移使上一版无法启动，按备份恢复流程评估恢复时间点。发布制品密钥与 macOS 签名公证独立。

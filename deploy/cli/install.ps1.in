@@ -1,0 +1,70 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param([ValidateNotNullOrEmpty()][string]$InstallDir = (Join-Path $HOME '.onex-cli'))
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+    throw 'Run this installer in x64 PowerShell on Windows.'
+}
+
+function Assert-Binaries([string]$Directory) {
+    $item = Get-Item -LiteralPath $Directory -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Invalid version directory: $Directory"
+    }
+    foreach ($name in $hashes.Keys) {
+        $file = Join-Path $Directory $name
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hashes[$name]) {
+            throw "Invalid binary or checksum mismatch: $file"
+        }
+    }
+}
+
+function Install-OneX {
+    $versions = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $InstallDir 'versions'))).FullName
+    $target = Join-Path $versions $version
+    if (!(Test-Path -LiteralPath $target)) {
+        $stage = Join-Path $versions ('.install.' + [Guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($stage)
+        try {
+            Write-Payload $stage
+            Assert-Binaries $stage
+            foreach ($name in @('onex', 'onexd')) {
+                $versionOutput = Join-Path $stage 'version.txt'
+                $process = Start-Process -FilePath (Join-Path $stage "$name.exe") -ArgumentList '--version' -RedirectStandardOutput $versionOutput -NoNewWindow -Wait -PassThru
+                $actual = [IO.File]::ReadAllText($versionOutput).Trim()
+                [IO.File]::Delete($versionOutput)
+                if ($process.ExitCode -ne 0 -or $actual -cne "$name $version") {
+                    throw "$name cannot run or has the wrong version."
+                }
+            }
+            # Windows scanners can briefly hold a newly written executable open.
+            for ($attempt = 0; ; $attempt++) {
+                try {
+                    [IO.Directory]::Move($stage, $target)
+                    break
+                } catch {
+                    if (Test-Path -LiteralPath $target) { break }
+                    if ($attempt -ge 9) { throw }
+                    Start-Sleep -Milliseconds 300
+                }
+            }
+        } finally {
+            if ([IO.Directory]::Exists($stage)) {
+                try {
+                    foreach ($name in @($hashes.Keys) + @('version.txt')) { [IO.File]::Delete((Join-Path $stage $name)) }
+                    [IO.Directory]::Delete($stage)
+                } catch {
+                    Write-Warning "Could not remove installation staging directory $stage ($($_.Exception.Message))"
+                }
+            }
+        }
+    }
+    Assert-Binaries $target
+    Write-Output "OneX CLI $version installed in $target"
+    Write-Output ('For this shell: $env:PATH = ''{0}'' + '';'' + $env:PATH' -f $target.Replace("'", "''"))
+    Write-Output 'Start onexd and run onex status from another shell. Use the same ONEX_HOME in both.'
+}

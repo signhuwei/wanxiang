@@ -76,30 +76,38 @@ try {
   await page.getByRole('navigation', { name: '运维管理' }).getByRole('link', { name: 'Edge 安装包', exact: true }).click()
   await page.getByRole('heading', { name: '安装包发布' }).waitFor()
 
-  await button('新建发布').click()
-  await field('version').fill('1.4.0')
-  await field('os').selectOption('darwin') // 架构由平台派生，S2 阶段不单独选
-  const draft = page.waitForResponse(res => new URL(res.url()).pathname === '/v1/platform/desktop-releases'
-    && res.request().method() === 'POST')
-  await button('新建草稿').click()
-  assert.equal((await draft).status(), 201)
-  await page.getByLabel('安装包文件').waitFor()
-
+  const commit = 'a'.repeat(40)
   const fixture = await artifactFixture(dir)
-  await page.getByLabel('安装包文件').setInputFiles(fixture)
-  await button('上传').click()
-  await page.getByText('上传完成', { exact: false }).waitFor()
-  await button('发布').click()
+  const pe = Buffer.alloc(128)
+  pe.write('MZ'); pe.writeUInt32LE(64, 0x3c); pe.write('PE\0\0', 64)
+  const flavors = [
+    ['darwin', 'macOS Desktop', fixture, 201],
+    ['linux-x64', 'Linux CLI', { name: 'fixture.sh', mimeType: 'application/octet-stream', buffer: Buffer.from(`#!/usr/bin/env bash\n# OneX-CLI-v1 linux-x64 1.4.0 ${commit}\n`) }, 201],
+    ['windows-x64', 'Windows CLI', { name: 'fixture.ps1', mimeType: 'application/octet-stream', buffer: Buffer.from(`#Requires -Version 5.1\n# OneX-CLI-v1 windows-x64 1.4.0 ${commit}\n`) }, 200],
+    ['windows', 'Windows Desktop', { name: 'fixture.exe', mimeType: 'application/octet-stream', buffer: pe }, 200],
+  ]
+  for (const [kind, label, file, expected] of flavors) {
+    await button('新建发布').click()
+    await field('version').fill('1.4.0')
+    await field('commit').fill(commit)
+    await field('kind').selectOption(kind)
+    const draft = page.waitForResponse(res => new URL(res.url()).pathname === '/v1/platform/desktop-releases' && res.request().method() === 'POST')
+    await button('新建草稿').click()
+    assert.equal((await draft).status(), expected)
+    await page.getByLabel(label, { exact: true }).setInputFiles(file)
+    await button('上传 ' + label).click()
+    await page.getByText('上传完成', { exact: false }).waitFor()
+  }
+  await button('发布整批').click()
   await button('下架').waitFor()
 
   const guestContext = await browser.newContext({ baseURL: browserUrl.href,
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36' })
   const guestPage = await guestContext.newPage()
   await guestPage.goto('/download')
-  await guestPage.getByText('该平台暂无已发布的安装包').waitFor()
   await guestPage.getByRole('button', { name: 'macOS', exact: true }).click()
   await guestPage.getByText('1.4.0', { exact: false }).waitFor()
-  const downloadLink = guestPage.getByRole('link', { name: '下载' })
+  const downloadLink = guestPage.getByRole('link', { name: '下载', exact: true })
   const oldPath = new URL(await downloadLink.getAttribute('href'), browserUrl).pathname
   const downloadPromise = guestPage.waitForEvent('download')
   await downloadLink.click()

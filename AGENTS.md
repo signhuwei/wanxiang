@@ -35,6 +35,10 @@ bun test ./desktop-ui/tests                                      # Desktop 前�
 
 合并前全部要通过。真实 Valkey 的测试默认跳过，设置 `ONEX_TEST_VALKEY_URL=redis://127.0.0.1:18701` 后运行（先用 `deploy/onex.sh start` 起本地服务）。
 
+## Edge 制品生成规则
+
+每次正式发版必须从同一完整 Git SHA 以同一 SemVer 构建 macOS Desktop、Windows Desktop、Linux x64 Bash CLI 和 Windows x64 PowerShell CLI。任一缺失不得发布，CLI 通过 `/cli-download` 分发，不代替 Desktop 安装或自动更新制品。执行步骤见 [构建与发布](deploy/README.md#平台维护与发布)。
+
 ## 必须守住的规则
 
 - **安全边界**：上游密钥只在 onexd 内存中解密，不写日志、不进 Agent 配置；读取对话正文必写审计；计费不超发（实耗以 `lease_renew.used_milli` 为准，租户扣款不超过租约，超出部分单列待核对）。

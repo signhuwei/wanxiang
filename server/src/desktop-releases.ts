@@ -19,8 +19,14 @@ import type { Store, Transaction } from './store';
 const platforms = [['darwin', 'arm64'], ['windows', 'x64']] as const;
 const semver = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 export const DESKTOP_ARTIFACT_MAX_BYTES = 256 * 1024 * 1024;
-export const DESKTOP_ARTIFACT_UPLOAD_PATH = /^\/v1\/platform\/desktop-releases\/[^/]+\/(?:update-)?artifact$/;
-export const DESKTOP_ARTIFACT_DOWNLOAD_PATH = /^\/v1\/desktop-releases\/[^/]+\/(?:update-)?download$/;
+export const DESKTOP_ARTIFACT_UPLOAD_PATH = /^\/v1\/platform\/desktop-releases\/[^/]+\/(?:(?:update|cli)-)?artifact$/;
+export const DESKTOP_ARTIFACT_DOWNLOAD_PATH = /^\/v1\/(?:desktop-releases\/[^/]+\/(?:update-)?download|cli-releases\/[^/]+\/(?:linux|windows)-x64\/download)$/;
+const cliTargets = ['linux-x64', 'windows-x64'] as const;
+function cliTarget(value: unknown) {
+  if (value !== 'linux-x64' && value !== 'windows-x64') invalid('target');
+  return value;
+}
+const commitPattern = /^[a-f0-9]{40}$/;
 
 function platform(body: Record<string, unknown>) {
   const os = field(body.os, 'os', 16);
@@ -36,7 +42,7 @@ function version(body: Record<string, unknown>) {
 }
 
 type ReleaseRow = { id: string; version: string; os: string; arch: string; status: string; size: number | null;
-  sha256: string | null; artifact_path: string | null; published_at: string | null; revision: number };
+  sha256: string | null; artifact_path: string | null; published_at: string | null; revision: number; source_commit?: string | null };
 type DesktopUpdateRow = { size: number; sha256: string; signature: string; artifact_path: string };
 type PublishedUpdate = DesktopUpdateRow & Pick<ReleaseRow, 'id' | 'version' | 'os' | 'arch'>;
 const publishedUpdates = `SELECT r.id, r.version, r.os, r.arch, u.size, u.sha256, u.signature, u.artifact_path
@@ -51,6 +57,10 @@ function auditRelease(sql: Transaction, actor: string, action: 'publish' | 'unpu
     [`aud_${ulid()}`, actor, `desktop_release.${action}`, row.id, JSON.stringify(detail), at]);
 }
 
+type CliRow = { target: string; size: number; sha256: string; artifact_path: string };
+const cliFiles = (sql: Pick<Transaction, 'all'>, id: string) => sql.all<CliRow>(
+  'SELECT * FROM desktop_release_cli_artifacts WHERE release_id = ? ORDER BY target', [id]);
+
 function releaseActions(row: Pick<ReleaseRow, 'status'>) {
   if (row.status === 'draft') return ['read', 'upload_artifact'];
   if (row.status === 'unlisted') return ['read'];
@@ -59,7 +69,8 @@ function releaseActions(row: Pick<ReleaseRow, 'status'>) {
 function view(row: ReleaseRow) {
   return { id: row.id, version: row.version, os: row.os, arch: row.arch, status: row.status, size: row.size,
     sha256: row.sha256, published_at: row.published_at, revision: row.revision,
-    actions: row.status === 'draft' && row.size !== null ? ['read', 'upload_artifact', 'publish'] : releaseActions(row) };
+    ...(row.source_commit && { commit: row.source_commit }),
+    actions: row.status === 'draft' && row.size !== null && !row.source_commit ? ['read', 'upload_artifact', 'publish'] : releaseActions(row) };
 }
 
 function artifactDir(dataDir: string) {
@@ -133,7 +144,7 @@ async function checkWindowsUpdateBundle(path: string, size: number) {
   }
 }
 
-export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOptions) {
+export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOptions & { allowLegacyDesktopPublish?: boolean }) {
   const requirePlatform = (sql: Pick<Transaction, 'get'>, userId: string) => {
     if (!sql.get('SELECT 1 FROM platform_admins WHERE user_id = ?', [userId])) throw new ApiError('forbidden');
   };
@@ -156,7 +167,14 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
     const row = store.system.get<ReleaseRow>('SELECT * FROM desktop_releases WHERE id = ?', [id]);
     if (!row) throw new ApiError('not_found');
     const update = store.system.get<DesktopUpdateRow>('SELECT * FROM desktop_release_updates WHERE release_id = ?', [id]);
-    return c.json({ ...view(row), ...(update && { update: updateView({ ...row, ...update }) }) });
+    const summary = view(row);
+    const cli = row.source_commit ? cliFiles(store.system, id).map(({ target, size, sha256 }) => ({ target, size, sha256 })) : [];
+    const peer = row.source_commit && row.status === 'draft' && row.os === 'windows'
+      ? store.system.get<ReleaseRow>(`SELECT * FROM desktop_releases WHERE version=? AND source_commit=? AND os='darwin' AND status='draft' AND size IS NOT NULL`,
+        [row.version, row.source_commit]) : null;
+    if (peer && cli.length === cliTargets.length && row.size !== null) summary.actions.push('publish');
+    return c.json({ ...summary, ...(update && { update: updateView({ ...row, ...update }) }),
+      ...(peer && { peer_revision: peer.revision }), ...(row.source_commit && { cli }) });
   });
 
   app.post('/v1/platform/desktop-releases', async (c) => {
@@ -165,23 +183,34 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
     const actor = platformActor(store, c, at);
     const releaseVersion = version(body);
     const { os, arch } = platform(body);
-    const op = operation(c, opts.codeSecret, at, actor, [releaseVersion, os, arch]);
+    const commit = body.commit == null ? null : field(body.commit, 'commit', 40);
+    if (commit === null ? !opts.allowLegacyDesktopPublish : !commitPattern.test(commit)) invalid('commit');
+    const target = body.cli_target == null ? null : cliTarget(body.cli_target);
+    if (target && (os !== 'windows' || !commit)) invalid('cli_target');
+    const reuse = body.reuse_draft === true || target !== null;
+    const op = operation(c, opts.codeSecret, at, actor, [releaseVersion, os, arch, commit, target, reuse]);
     const result = await store.system.write((sql) => {
       requirePlatform(sql, actor);
       const cached = op.read(sql);
       if (cached) return { response: cached, changed: false };
-      if (sql.get('SELECT 1 FROM desktop_releases WHERE os = ? AND arch = ? AND version = ?', [os, arch, releaseVersion])) throw new ApiError('conflict');
+      const existing = sql.get<ReleaseRow>('SELECT * FROM desktop_releases WHERE os = ? AND arch = ? AND version = ?', [os, arch, releaseVersion]);
+      if (existing) {
+        if (reuse && commit && existing.status === 'draft' && existing.source_commit === commit) {
+          return { response: op.complete(sql, { status: 200, payload: view(existing) }), changed: false };
+        }
+        throw new ApiError('conflict');
+      }
       const row: ReleaseRow = { id: `dsk_${ulid()}`, version: releaseVersion, os, arch, status: 'draft', size: null, sha256: null,
-        artifact_path: null, published_at: null, revision: 1 };
-      sql.run(`INSERT INTO desktop_releases (id, version, os, arch, status, size, sha256, artifact_path, published_at, revision)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [row.id, row.version, row.os, row.arch, row.status, row.size, row.sha256, row.artifact_path, row.published_at, row.revision]);
+        artifact_path: null, published_at: null, revision: 1, source_commit: commit };
+      sql.run(`INSERT INTO desktop_releases (id, version, os, arch, status, size, sha256, artifact_path, published_at, revision, source_commit)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [row.id, row.version, row.os, row.arch, row.status, row.size, row.sha256, row.artifact_path, row.published_at, row.revision, commit]);
       return { response: op.complete(sql, { status: 201, payload: view(row) }), changed: true };
     });
     return result.response;
   });
 
   // 原始字节走 PUT，客户端以当前草稿修订重传。并发尝试各自拥有一个文件，落败的请求只能清理自己的文件。
-  app.put('/v1/platform/desktop-releases/:id/:artifact{(?:update-)?artifact}', async (c) => {
+  app.put('/v1/platform/desktop-releases/:id/:artifact{(?:(?:update|cli)-)?artifact}', async (c) => {
     const at = opts.now();
     const id = field(c.req.param('id'), 'id');
     const actor = platformActor(store, c, at);
@@ -189,6 +218,7 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
     if (rawRevision === undefined || !/^\d+$/.test(rawRevision)) invalid('revision');
     const revision = Number(rawRevision);
     const isUpdate = c.req.param('artifact') === 'update-artifact';
+    const target = c.req.param('artifact') === 'cli-artifact' ? cliTarget(c.req.query('target')) : null;
     const signature = c.req.header('x-onex-update-signature');
     if (isUpdate && (!signature || !/^[A-Za-z0-9_-]{86}$/.test(signature))) invalid('signature');
     // Fail fast on a doomed upload (wrong draft, wrong state, stale revision) before spending the time
@@ -199,6 +229,7 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
       if (!row) throw new ApiError('not_found');
       if (row.status !== 'draft') throw new ApiError('conflict');
       expectRevision(revision, row.revision);
+      if (target && (row.os !== 'windows' || !row.source_commit)) throw new ApiError('conflict');
       return row;
     });
     const uploadPath = join(artifactDir(opts.dataDir), `${id}-${ulid()}`);
@@ -206,7 +237,12 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
     const finalPath = `${uploadPath}.bin`;
     const { size, sha256 } = await receiveArtifact(c.req.raw, tempPath, DESKTOP_ARTIFACT_MAX_BYTES);
     try {
-      if (isUpdate && claimed.os === 'windows') {
+      if (target) {
+        const header = (await readHeader(tempPath, Math.min(HEADER_PROBE_BYTES, size))).toString('utf8');
+        const marker = `# OneX-CLI-v1 ${target} ${claimed.version} ${claimed.source_commit}`;
+        const lines = header.split(/\r?\n/);
+        if (lines[0] !== (target === 'linux-x64' ? '#!/usr/bin/env bash' : '#Requires -Version 5.1') || !lines.includes(marker)) invalid('artifact');
+      } else if (isUpdate && claimed.os === 'windows') {
         await checkWindowsUpdateBundle(tempPath, size);
       } else {
         const header = await readHeader(tempPath, Math.min(HEADER_PROBE_BYTES, size));
@@ -222,6 +258,15 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
       const row = sql.get<ReleaseRow>('SELECT * FROM desktop_releases WHERE id = ?', [id]);
       if (!row || row.status !== 'draft') throw new ApiError('conflict');
       expectRevision(revision, row.revision);
+      if (target) {
+        const previous = cliFiles(sql, id).find(file => file.target === target);
+        sql.run(`INSERT INTO desktop_release_cli_artifacts (release_id,target,size,sha256,artifact_path) VALUES (?,?,?,?,?)
+          ON CONFLICT(release_id,target) DO UPDATE SET size=excluded.size,sha256=excluded.sha256,artifact_path=excluded.artifact_path`,
+        [id, target, size, sha256, finalPath]);
+        sql.run('UPDATE desktop_releases SET revision = revision + 1 WHERE id = ?', [id]);
+        return { previousPath: previous?.artifact_path, payload: { ...view({ ...row, revision: row.revision + 1 }),
+          cli: cliFiles(sql, id).map(({ target, size, sha256 }) => ({ target, size, sha256 })) } };
+      }
       if (isUpdate) {
         const previous = sql.get<DesktopUpdateRow>('SELECT * FROM desktop_release_updates WHERE release_id = ?', [id]);
         sql.run(`INSERT INTO desktop_release_updates (release_id, size, sha256, signature, artifact_path) VALUES (?, ?, ?, ?, ?)
@@ -251,7 +296,7 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
     const at = opts.now();
     const id = field(c.req.param('id'), 'id');
     const actor = platformActor(store, c, at);
-    const op = operation(c, opts.codeSecret, at, actor, [id, body.revision]);
+    const op = operation(c, opts.codeSecret, at, actor, [id, body.revision, body.peer_revision]);
     const result = await store.system.write((sql) => {
       requirePlatform(sql, actor);
       const cached = op.read(sql);
@@ -260,15 +305,27 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
       if (!row) throw new ApiError('not_found');
       if (row.status !== 'draft' || row.size === null || row.sha256 === null) throw new ApiError('conflict');
       expectRevision(body.revision, row.revision);
-      const current = sql.get<ReleaseRow>("SELECT * FROM desktop_releases WHERE os = ? AND arch = ? AND status = 'published'", [row.os, row.arch]);
-      const published_at = iso(at);
-      if (current) {
-        sql.run("UPDATE desktop_releases SET status = 'unlisted', revision = revision + 1 WHERE id = ?", [current.id]);
-        auditRelease(sql, actor, 'unpublish', current, published_at, id);
+      const batch = [row];
+      if (row.source_commit) {
+        const peer = sql.get<ReleaseRow>(`SELECT * FROM desktop_releases WHERE version=? AND source_commit=? AND os='darwin'
+          AND status='draft' AND size IS NOT NULL AND sha256 IS NOT NULL`, [row.version, row.source_commit]);
+        if (row.os !== 'windows' || !peer || cliFiles(sql, id).length !== cliTargets.length) throw new ApiError('conflict');
+        expectRevision(body.peer_revision, peer.revision);
+        batch.push(peer);
+      } else if (!opts.allowLegacyDesktopPublish) {
+        throw new ApiError('conflict');
       }
-      sql.run("UPDATE desktop_releases SET status = 'published', published_at = ?, revision = revision + 1 WHERE id = ?", [published_at, id]);
+      const published_at = iso(at);
+      for (const member of batch) {
+        const current = sql.get<ReleaseRow>("SELECT * FROM desktop_releases WHERE os = ? AND arch = ? AND status = 'published'", [member.os, member.arch]);
+        if (current) {
+          sql.run("UPDATE desktop_releases SET status = 'unlisted', revision = revision + 1 WHERE id = ?", [current.id]);
+          auditRelease(sql, actor, 'unpublish', current, published_at, member.id);
+        }
+        sql.run("UPDATE desktop_releases SET status = 'published', published_at = ?, revision = revision + 1 WHERE id = ?", [published_at, member.id]);
+        auditRelease(sql, actor, 'publish', member, published_at);
+      }
       const updated: ReleaseRow = { ...row, status: 'published', published_at, revision: row.revision + 1 };
-      auditRelease(sql, actor, 'publish', updated, published_at);
       return { response: op.complete(sql, { status: 200, payload: view(updated) }), changed: true };
     });
     return result.response;
@@ -288,9 +345,14 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
       if (!row) throw new ApiError('not_found');
       if (row.status !== 'published') throw new ApiError('conflict');
       expectRevision(body.revision, row.revision);
-      sql.run("UPDATE desktop_releases SET status = 'unlisted', revision = revision + 1 WHERE id = ?", [id]);
+      const batch = row.source_commit
+        ? sql.all<ReleaseRow>("SELECT * FROM desktop_releases WHERE version=? AND source_commit=? AND status='published'", [row.version, row.source_commit])
+        : [row];
+      for (const member of batch) {
+        sql.run("UPDATE desktop_releases SET status = 'unlisted', revision = revision + 1 WHERE id = ?", [member.id]);
+        auditRelease(sql, actor, 'unpublish', member, iso(at));
+      }
       const updated: ReleaseRow = { ...row, status: 'unlisted', revision: row.revision + 1 };
-      auditRelease(sql, actor, 'unpublish', updated, iso(at));
       return { response: op.complete(sql, { status: 200, payload: view(updated) }), changed: true };
     });
     return result.response;
@@ -329,6 +391,25 @@ export function desktopReleaseRoutes(app: Hono, store: Store, opts: ManagementOp
     return { kind: 'desktop', path: row.artifact_path, sha256: row.sha256, size: row.size, filename,
       content_type: row.os === 'darwin' ? 'application/x-xar' : 'application/x-msdownload' };
   });
+
+  type PublicCli = CliRow & { id: string; version: string; source_commit: string };
+  const publishedCli = `SELECT c.*, w.id, w.version, w.source_commit FROM desktop_release_cli_artifacts c
+    JOIN desktop_releases w ON c.release_id=w.id AND w.os='windows' AND w.status='published'
+    JOIN desktop_releases m ON m.version=w.version AND m.source_commit=w.source_commit AND m.os='darwin' AND m.status='published'`;
+  const cliFilename = (row: PublicCli) => `OneX-CLI-${row.version}-${row.target}.${row.target === 'linux-x64' ? 'sh' : 'ps1'}`;
+  app.get('/v1/cli-releases', c => c.json({ items: store.system.all<PublicCli>(publishedCli + ' ORDER BY c.target').map(row => ({
+    id: row.id, target: row.target, version: row.version, commit: row.source_commit, sha256: row.sha256, size: row.size,
+    filename: cliFilename(row), download_url: `/v1/cli-releases/${row.id}/${row.target}/download`,
+  })) }));
+  artifactDownloadRoute(app, store, opts, '/v1/cli-releases/:id/:target/download', c => {
+    const target = cliTarget(c.req.param('target'));
+    const row = store.system.get<PublicCli>(publishedCli + ' WHERE w.id=? AND c.target=?', [field(c.req.param('id'), 'id'), target]);
+    if (!row) throw new ApiError('not_found');
+    return { kind: 'desktop', path: row.artifact_path, sha256: row.sha256, size: row.size,
+      filename: cliFilename(row), content_type: 'application/octet-stream' };
+  }, true);
+  const cliPage = serveStatic({ root: `${import.meta.dir}/../web`, rewriteRequestPath: () => '/cli-download.html' });
+  app.get('/cli-download', (c, next) => { c.header('Cache-Control', 'no-store'); return cliPage(c, next); });
 
   // GET /download：员工落地页，静态文件由 server/web 的开发线提供；这里只负责同源路由，和
   // 其余静态资源一样走 serveStatic（见 server.ts 顶部那两条 `app.get('/', web)` 的姊妹路由）。

@@ -377,6 +377,15 @@ fn default_device_name() -> String {
         .unwrap_or_else(|| "OneX Edge".into())
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
+fn default_device_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "OneX Edge".into())
+}
+
 async fn call(req: &Request) -> Result<Value> {
     let path = socket_path()?;
     let stream = onex_core::transport::connect(&path)

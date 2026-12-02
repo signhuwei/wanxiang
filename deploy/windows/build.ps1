@@ -10,7 +10,8 @@ param(
         }
         return $true
     })]
-    [string] $Version
+    [string] $Version,
+    [switch] $Release
 )
 
 Set-StrictMode -Version Latest
@@ -90,6 +91,10 @@ function Write-EdgeUpdateBundle {
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$revision = Invoke-Checked 'git' @('-C', $repo, 'rev-parse', 'HEAD')
+if ($Release -and (!$Version -or (Invoke-Checked 'git' @('-C', $repo, 'status', '--porcelain')))) {
+    throw 'Formal Edge builds require an explicit version and a clean checkout.'
+}
 $bunVersion = (Get-Content -Raw -LiteralPath (Join-Path $repo 'deploy\bun-version')).Trim()
 $actualBun = Invoke-Checked 'bun' @('--version')
 if ($actualBun -ne $bunVersion) {
@@ -185,13 +190,19 @@ try {
         $desktopExecutable, (Join-Path $staging "onex-$target.exe"), (Join-Path $staging "onexd-$target.exe")
     )
 
-    $revision = Invoke-Checked 'git' @('-C', $repo, 'rev-parse', 'HEAD')
+    $cliInstaller = $null
+    if ($Release) {
+        if ((Invoke-Checked 'git' @('-C', $repo, 'rev-parse', 'HEAD')) -ne $revision) { throw 'Source changed during Edge build.' }
+        $cliInstaller = Join-Path $releaseDir "OneX-CLI-$appVersion-windows-x64.ps1"
+        Invoke-Checked 'python' @((Join-Path $repo 'deploy\cli\package.py'), 'windows', $appVersion, $cliInstaller, '--release') | Out-Host
+    }
     [pscustomobject] @{
         revision = $revision
         version = $appVersion
         platform = 'windows/x64'
         installer = $installer.FullName
         desktop_update = $updateBundle
+        cli_installer = $cliInstaller
         bytes = $installer.Length
         sha256 = $sha256
     } | ConvertTo-Json

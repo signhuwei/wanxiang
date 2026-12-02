@@ -43,7 +43,9 @@ export async function render(host, { fetchImpl = globalThis.fetch, userAgent = g
   const panel = el('main', 'download-panel')
   const heading = el('header', 'download-heading')
   heading.append(createBrand('div', 'Desktop'), el('h1', null, '桌面安装包'))
-  panel.append(heading)
+  const cli = el('a', null, '下载命令行安装脚本')
+  cli.href = '/cli-download'
+  panel.append(heading, cli)
   const status = el('p', 'muted', '正在加载可用版本…')
   panel.appendChild(status)
   host.appendChild(panel)

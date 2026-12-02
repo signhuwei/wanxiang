@@ -25,7 +25,7 @@ async function fixture(enabled = true) {
   const service = await createServer({
     dataDir, hostname: '127.0.0.1', port: 0, tenantCacheSize: 2, heartbeatMs: 15_000, commit: 'test',
     codeSecret: 'artifact-test-login', artifactGatewaySecret: enabled ? gatewaySecret : undefined,
-    presence: new MemoryPresence(), deliverCode: (_, value) => { code = value; },
+    presence: new MemoryPresence(), allowLegacyDesktopPublish: true, deliverCode: (_, value) => { code = value; },
   });
   cleanup.push(service.close);
   async function request(path: string, opts: {

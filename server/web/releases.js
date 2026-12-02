@@ -11,7 +11,10 @@ const PATH = '/platform/desktop-releases'
 export const MAX_ARTIFACT_BYTES = 256 * 1024 * 1024 // 契约 S2 单包上限
 
 // 契约 S2 阶段每个平台只对应一种架构，新建时按平台直接派生架构，不给出可能拼出无效组合的架构下拉。
-const OS_OPTIONS = [{ value: 'darwin', label: 'macOS' }, { value: 'windows', label: 'Windows' }]
+const TYPES = [
+  { value: 'windows', label: 'Windows Desktop' }, { value: 'darwin', label: 'macOS Desktop' },
+  { value: 'linux-x64', label: 'Linux CLI' }, { value: 'windows-x64', label: 'Windows CLI' },
+]
 const ARCH_FOR_OS = { darwin: 'arm64', windows: 'x64' }
 
 export function statusLabel(status) {
@@ -32,12 +35,15 @@ export function validateArtifactFile(os, file) {
   const ext = (file.name.match(/\.[^.]+$/) || [''])[0].toLowerCase()
   if (os === 'darwin' && ext !== '.pkg') return 'macOS 安装包须为 .pkg'
   if (os === 'windows' && ext !== '.exe') return 'Windows 安装器须为 .exe'
+  if (os === 'linux-x64' && ext !== '.sh') return 'Linux CLI 安装脚本须为 .sh'
+  if (os === 'windows-x64' && ext !== '.ps1') return 'Windows CLI 安装脚本须为 .ps1'
   return null
 }
 
 const createFields = [
   { key: 'version', label: '版本号', placeholder: '如 1.4.0 或 1.4.0-beta.1' },
-  { key: 'os', label: '平台', type: 'select', allowEmpty: false, options: OS_OPTIONS }
+  { key: 'commit', label: '源码提交', placeholder: '完整 40 位 Git SHA' },
+  { key: 'kind', label: '制品类型', type: 'select', allowEmpty: false, options: TYPES }
 ]
 
 export function releasesPage(host, api, actions) {
@@ -47,6 +53,7 @@ export function releasesPage(host, api, actions) {
   function show(row) {
     open(row ? row.version + ' · ' + platformLabel(row) : '新建安装包发布', pane => {
       let record = row
+      let selectedType
       function renderDetail(message) {
         pane.body.replaceChildren()
         pane.foot.replaceChildren()
@@ -54,6 +61,7 @@ export function releasesPage(host, api, actions) {
         kv.append(
           kvItem('平台', platformLabel(record)),
           kvItem('状态', statusLabel(record.status)),
+          kvItem('源码提交', record.commit || '—'),
           kvItem('大小', formatBytes(record.size)),
           kvItem('SHA-256', record.sha256 || '—'),
           kvItem('发布时间', formatDateTime(record.published_at))
@@ -62,10 +70,13 @@ export function releasesPage(host, api, actions) {
         const notice = el('div', 'notice')
         if (message) { notice.textContent = message.text; notice.className = 'notice ' + (message.kind || '') }
         pane.body.appendChild(notice)
-
-        if (record.actions.includes('upload_artifact')) renderUpload(notice)
+        if (record.actions.includes('upload_artifact')) {
+          const targets = record.os === 'windows' && record.commit ? ['windows', 'linux-x64', 'windows-x64'] : [record.os]
+          if (selectedType) targets.sort((a, b) => Number(b === selectedType) - Number(a === selectedType))
+          for (const target of targets) renderUpload(notice, target)
+        }
         const footButtons = []
-        if (record.actions.includes('publish')) footButtons.push(button('发布', () => runAction('publish'), 'primary'))
+        if (record.actions.includes('publish')) footButtons.push(button(record.commit ? '发布整批' : '发布', () => runAction('publish'), 'primary'))
         if (record.actions.includes('unpublish')) footButtons.push(button('下架', () => runAction('unpublish')))
         pane.foot.append(...footButtons)
       }
@@ -76,21 +87,28 @@ export function releasesPage(host, api, actions) {
         return wrap
       }
 
-      function renderUpload(notice) {
+      function renderUpload(notice, target) {
+        const cli = target.endsWith('-x64')
+        const artifact = cli ? record.cli?.find(file => file.target === target) : record
+        const label = TYPES.find(type => type.value === target).label
         const row = el('div', 'field wide')
         const input = el('input')
         input.type = 'file'
-        input.setAttribute('aria-label', '安装包文件')
-        const upload = button(record.size == null ? '上传' : '重新上传', async () => {
+        input.setAttribute('aria-label', label)
+        input.accept = { windows: '.exe', darwin: '.pkg', 'linux-x64': '.sh', 'windows-x64': '.ps1' }[target]
+        const upload = button(artifact?.size == null ? `上传 ${label}` : `重新上传 ${label}`, async () => {
           const file = input.files && input.files[0]
-          const invalid = validateArtifactFile(record.os, file)
+          const invalid = validateArtifactFile(target, file)
           if (invalid) { notice.textContent = invalid; notice.className = 'notice error'; return }
           upload.disabled = true
           notice.textContent = '正在上传…'
           notice.className = 'notice'
           try {
             // 直接把 File 交给 fetch 做请求体，不先 arrayBuffer()，避免把最大 256 MiB 的包整体复制进内存。
-            record = await api.putBinary(PATH + '/' + encodeURIComponent(record.id) + '/artifact', file, { params: { revision: record.revision } })
+            const endpoint = cli ? '/cli-artifact' : '/artifact'
+            const params = { revision: record.revision, ...(cli && { target }) }
+            record = await api.putBinary(PATH + '/' + encodeURIComponent(record.id) + endpoint, file, { params })
+            await refetchAfterFailure()
             pane.changed()
             renderDetail({ text: '上传完成，已通过校验' })
           } catch (e) {
@@ -99,13 +117,14 @@ export function releasesPage(host, api, actions) {
             renderDetail({ text: describeError(e), kind: 'error' })
           }
         }, 'primary')
-        row.append(input, upload)
+        row.append(el('label', null, label), input, upload)
+        if (artifact?.sha256) row.append(el('small', 'muted', `${formatBytes(artifact.size)} · SHA-256 ${artifact.sha256}`))
         pane.body.appendChild(row)
       }
 
       async function runAction(verb) {
         try {
-          record = await api.post(PATH + '/' + encodeURIComponent(record.id) + '/' + verb, { revision: record.revision }, { idempotencyKey: idempotencyKey() })
+          record = await api.post(PATH + '/' + encodeURIComponent(record.id) + '/' + verb, { revision: record.revision, ...(verb === 'publish' && record.commit && { peer_revision: record.peer_revision }) }, { idempotencyKey: idempotencyKey() })
           pane.changed()
           renderDetail()
         } catch (e) {
@@ -129,12 +148,17 @@ export function releasesPage(host, api, actions) {
         return (e && e.message) || '操作失败'
       }
 
-      if (record) { renderDetail(); return }
+      if (record) { renderDetail(); void refetchAfterFailure().then(() => renderDetail()); return }
 
       // 新建：先建草稿，成功后立即展示上传入口
       editForm(pane, { mode: 'create', label: '新建草稿', fields: createFields,
-        submit: (v, opts) => api.post(PATH, { ...v, arch: ARCH_FOR_OS[v.os] }, opts),
-        done: res => { record = res; renderDetail() } })
+        submit: ({ kind, version, commit }, opts) => {
+          selectedType = kind
+          const cli = kind.endsWith('-x64')
+          const os = cli ? 'windows' : kind
+          return api.post(PATH, { version, commit, os, arch: ARCH_FOR_OS[os], reuse_draft: true, ...(cli && { cli_target: kind }) }, opts)
+        },
+        done: async res => { record = res; await refetchAfterFailure(); renderDetail() } })
     })
   }
 

@@ -17,7 +17,7 @@ $env:ONEX_PUBLIC_ORIGIN = 'https://x.onec-ai.com'
 
 脚本编译 x64 原生 onex 与 onexd，执行锁定依赖的 Rust 工作区测试，并用 Tauri 打包当前用户模式的 NSIS 安装器。输出中包含 Git 提交、应用版本、安装器路径、文件字节数和 SHA-256。安装器默认写入 `edge\target\onex-windows\x86_64-pc-windows-msvc\release\bundle\nsis`。
 
-`-Version` 写入安装器和 Desktop 应用。安装后，在首页 Logo 下核对完整版本号，再把构建输出的同一 `version` 传给 [发布命令](../README.md#平台维护与发布) `publish-edge <Server 地址> windows <版本> <安装包路径>`。本机构建省略 `-Version` 时使用仓库的 Tauri 默认版本。
+`-Version` 写入安装器和 Desktop 应用。正式构建同时指定 `-Release`，生成同版本的 Windows PowerShell CLI 脚本。按 [Edge 完整批次发布](../README.md#平台维护与发布) 汇总制品。
 
 启用标题栏更新时，将同一次构建输出的 `desktop_update` 文件作为签名更新制品。该 `.onex-update` 包含同一版本的 Desktop、`onex.exe` 和 `onexd.exe`。确认后 Desktop 先更新并重启。已启动的 Agent 继续由原 daemon 纳管，CLI 和 daemon 在后台空闲后切换。首次启用完整自动更新时需要安装支持该制品的 NSIS 版本。
 

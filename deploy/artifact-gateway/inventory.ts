@@ -53,5 +53,14 @@ try {
   for (const row of desktops) {
     collect({ sha256: row.sha256, size: row.size, path: row.artifact_path, label: `${row.kind} ${row.version} ${row.os}`, kind: row.kind }, desktopDir);
   }
+  const cliDir = join(data, 'desktop-releases');
+  const cli = db.query<{ version: string; target: string; sha256: string; size: number; artifact_path: string }, []>(`
+    SELECT r.version, c.target, c.sha256, c.size, c.artifact_path
+      FROM desktop_release_cli_artifacts c JOIN desktop_releases r ON r.id=c.release_id
+      ORDER BY r.version, c.target
+  `).all();
+  for (const row of cli) {
+    collect({ sha256: row.sha256, size: row.size, path: row.artifact_path, label: `cli ${row.version} ${row.target}`, kind: 'desktop_cli' }, cliDir);
+  }
   for (const asset of assets.values()) console.log(JSON.stringify(asset));
 } finally { db.close(); }

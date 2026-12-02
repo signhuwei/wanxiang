@@ -68,6 +68,7 @@ type Options = {
   /** Fixtures can supply their own grants and synthetic credential versions. */
   routingProjection?: RoutingProjectionInputs;
   routePoolDevices?: readonly RoutePoolDevice[];
+  allowLegacyDesktopPublish?: boolean;
 };
 
 export async function createServer(opts: Options) {

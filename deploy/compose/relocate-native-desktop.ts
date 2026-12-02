@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 const tables = [
   { table: 'desktop_releases', key: 'id' },
   { table: 'desktop_release_updates', key: 'release_id' },
+  { table: 'desktop_release_cli_artifacts', key: 'rowid' },
 ] as const;
 type Artifact = { id: string; artifact_path: string; size: number; sha256: string };
 
@@ -53,6 +54,9 @@ export async function relocateNativeDesktop(sourceDirectory: string, targetData:
     const changes: { row: Artifact; target: string; table: typeof tables[number] }[] = [];
     let verified = 0;
     for (const table of tables) {
+      if (table.table === 'desktop_release_cli_artifacts' && !db.query(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_release_cli_artifacts'",
+      ).get()) continue;
       const rows = db.query<Artifact, []>(
         `SELECT ${table.key} AS id, artifact_path, size, sha256 FROM ${table.table}
          WHERE artifact_path IS NOT NULL OR size IS NOT NULL OR sha256 IS NOT NULL`,

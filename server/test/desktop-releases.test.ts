@@ -43,7 +43,7 @@ type Release = { id: string; version: string; os: string; arch: string; status: 
 const clean: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const dispose of clean.splice(0).reverse()) await dispose(); });
 
-async function fixture() {
+async function fixture(allowLegacyDesktopPublish = true) {
   const dataDir = mkdtempSync(join(tmpdir(), 'onex-desktop-releases-'));
   clean.push(() => rmSync(dataDir, { recursive: true, force: true }));
   const codes = new Map<string, string>();
@@ -52,7 +52,7 @@ async function fixture() {
   const service = await createServer({
     dataDir, hostname: '127.0.0.1', port: 0, tenantCacheSize: 4, heartbeatMs: 15_000, commit: 'test',
     codeSecret: 'test-only-secret', masterKey: Buffer.alloc(32, 41), deliverCode: (target, code) => { codes.set(target, code); },
-    now: () => time, presence,
+    now: () => time, presence, allowLegacyDesktopPublish,
   });
   clean.push(() => service.close());
   function request(path: string, body?: Record<string, unknown>, token?: string, key?: string, method = body ? 'POST' : 'GET') {
@@ -439,4 +439,57 @@ test('an authenticated tenant member who is not a platform admin cannot touch de
 
   // No credentials at all is unauthenticated, not forbidden.
   expect((await f.request('/platform/desktop-releases', { version: '3.0.0', os: 'darwin', arch: 'arm64' })).status).toBe(401);
+});
+
+
+test('formal Edge release promotes matching Desktop and CLI artifacts as one batch', async () => {
+  const f = await fixture(false);
+  const { token } = await f.admin('batch@example.test');
+  const commit = 'a'.repeat(40), version = '1.3.0';
+  const base = '/platform/desktop-releases';
+  const put = async (id: string, revision: number, suffix: string, bytes: Uint8Array | string) => fetch(
+    new URL(`/v1${base}/${id}/${suffix.replace('?', `?revision=${revision}&`)}`, f.server.url), {
+      method: 'PUT', body: bytes, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream',
+        'x-onex-update-signature': 'A'.repeat(86) },
+    });
+  const draft = async (os: string, arch: string, bytes: Uint8Array, update: Uint8Array, source?: string) => {
+    const creation = await f.request(base, { os, arch, version: source ? version : '1.2.0', commit: source }, token, `draft-${os}-${source}`);
+    expect(creation.status).toBe(201);
+    const row = await creation.json() as Release;
+    expect((await f.putArtifact(row.id, 1, bytes, token)).status).toBe(200);
+    expect((await put(row.id, 2, 'update-artifact?', update)).status).toBe(200);
+    return row.id;
+  };
+  const pkg = xarBytes(), pe = peBytes(64, 0x8664);
+  const header = Buffer.alloc(32);
+  header.write('ONEXWUP1');
+  for (const offset of [8, 16, 24]) header.writeBigUInt64LE(BigInt(pe.length), offset);
+  const winUpdate = Buffer.concat([header, pe, pe, pe]);
+  expect((await f.request(base, { os: 'darwin', arch: 'arm64', version: '1.2.0' }, token)).status).toBe(422);
+  const mac = await draft('darwin', 'arm64', pkg, pkg, commit);
+  const win = await draft('windows', 'x64', pe, winUpdate, commit);
+  const publish = (id: string, revision: number, peer_revision?: number) => f.request(`${base}/${id}/publish`,
+    { revision, peer_revision }, token, `publish-${id}-${revision}-${peer_revision}`);
+  const linux = `#!/usr/bin/env bash\n# OneX-CLI-v1 linux-x64 ${version} ${commit}\n`;
+  const winCli = `#Requires -Version 5.1\r\n# OneX-CLI-v1 windows-x64 ${version} ${commit}\r\n`;
+  expect((await publish(mac, 3, 3)).status).toBe(409);
+  expect((await publish(win, 3, 3)).status).toBe(409);
+  expect((await put(win, 3, 'cli-artifact?target=linux-x64', linux.replace(commit, 'b'.repeat(40)))).status).toBe(422);
+  expect((await put(win, 3, 'cli-artifact?target=linux-x64', linux)).status).toBe(200);
+  expect((await put(win, 4, 'cli-artifact?target=windows-x64', winCli)).status).toBe(200);
+  expect(await (await f.request('/cli-releases')).json()).toEqual({ items: [] });
+  expect((await publish(win, 5, 2)).status).toBe(409);
+  expect((await publish(win, 5, 3)).status).toBe(200);
+  expect((await f.request('/cli-releases')).headers.get('cache-control')).toBe('no-store');
+  const page = await (await f.request('/cli-releases')).json() as { items: { version: string; target: string; download_url: string }[] };
+  expect(page.items.map(row => [row.version, row.target])).toEqual([[version, 'linux-x64'], [version, 'windows-x64']]);
+  for (const [i, bytes] of [linux, winCli].entries()) {
+    const res = await f.request(page.items[i]!.download_url);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-disposition')).toContain('attachment;');
+    expect(await res.text()).toBe(bytes);
+  }
+  expect((await fetch(new URL('/cli-download', f.server.url))).status).toBe(200);
+  expect((await f.request(`${base}/${mac}/unpublish`, { revision: 4 }, token, 'unpublish-mac')).status).toBe(200);
+  expect((await f.request(page.items[0]!.download_url)).status).toBe(404);
 });

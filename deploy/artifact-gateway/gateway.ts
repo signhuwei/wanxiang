@@ -1,7 +1,7 @@
 import { S3Client } from 'bun';
 import { readFileSync } from 'node:fs';
 
-const publicInstaller = /^\/v1\/desktop-releases\/[A-Za-z0-9_-]{1,128}\/download$/;
+const publicInstaller = /^\/v1\/(?:desktop-releases\/[A-Za-z0-9_-]{1,128}|cli-releases\/[A-Za-z0-9_-]{1,128}\/(?:linux|windows)-x64)\/download$/;
 const downloadPath = [
   publicInstaller,
   /^\/v1\/desktop-releases\/[A-Za-z0-9_-]{1,128}\/update-download$/,

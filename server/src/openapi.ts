@@ -105,6 +105,9 @@ const desktopRelease = managed({ id: text, version: text, os: desktopOs, arch: d
   sha256: nullableText, published_at: nullableText });
 const publicDesktopRelease = object({ id: text, version: text, os: desktopOs, arch: desktopArch,
   size: { type: 'integer', minimum: 0 }, sha256: text, published_at: text, download_url: text });
+const cliTarget = { type: 'string', enum: ['linux-x64', 'windows-x64'] };
+const publicCliRelease = object({ id: text, target: cliTarget, version: text, commit: commitId, size: releaseSize,
+  sha256: releaseDigest, filename: text, download_url: text });
 const toolId = { ...text, pattern: '^tool_[0-9A-HJKMNP-TV-Z]{26}$' };
 const toolFields = { name: text, version: text, kind: { ...text, enum: ['skill', 'mcp', 'hook', 'http_search'] },
   agents: { type: 'array', minItems: 1, uniqueItems: true, items: { ...text, enum: Object.keys(toolTargetCatalog) } },
@@ -1232,7 +1235,7 @@ export const openapi = {
       requestBody: requestBody(object({ expected_commit: commitId })), responses: { ...status, 202: response('持久化部署任务', rollout),
         404: error('对象不存在') } } },
     '/v1/platform/server-rollouts/{id}': { get: { ...detailOf(rollout), summary: '查询部署任务及实际生效版本' } },
-    '/v1/platform/desktop-releases': { get: listOf(desktopRelease), post: { ...write(object({ version: text, os: desktopOs, arch: desktopArch }, ['version', 'os', 'arch']), desktopRelease, 'create'),
+    '/v1/platform/desktop-releases': { get: listOf(desktopRelease), post: { ...write(object({ version: text, os: desktopOs, arch: desktopArch, commit: commitId }, ['version', 'os', 'arch', 'commit']), desktopRelease, 'create'),
       description: '新建草稿；同一 os/arch/version 已存在时返回 409。' } },
     '/v1/platform/desktop-releases/{id}': { get: { ...detailOf({ ...desktopRelease, properties: { ...desktopRelease.properties, update: desktopUpdate } }),
       description: '上传结果未知时用来重新确认当前修订、摘要及可选的已签名更新制品。' } },
@@ -1249,11 +1252,21 @@ export const openapi = {
       responses: { ...status, 200: response('带更新制品摘要的草稿', { ...desktopRelease,
         properties: { ...desktopRelease.properties, update: desktopUpdate } }), 409: error('草稿修订或状态已变更'),
         413: error('超出单包大小上限'), 422: error('格式或参数无效') } } },
-    '/v1/platform/desktop-releases/{id}/publish': { post: { summary: '发布草稿为当前版本', security: bearer, parameters: [idPath, ...headers],
-      requestBody: requestBody(object({ revision })), responses: { 200: response('已发布', desktopRelease), 404: error('对象不存在'), ...status },
-      description: '要求草稿已校验（size/sha256 非空）；同一 os/arch 原来的当前版本在同一事务内转为 unlisted。' } },
+    '/v1/platform/desktop-releases/{id}/publish': { post: { summary: '发布同版本 Edge 批次', security: bearer, parameters: [idPath, ...headers],
+      requestBody: requestBody(object({ revision, peer_revision: revision })), responses: { 200: response('已发布', desktopRelease), 404: error('对象不存在'), ...status },
+      description: '提交 Windows 草稿及 macOS 草稿的修订。两个 Desktop 与两个 CLI 脚本齐全时一次切换当前版本。' } },
     '/v1/platform/desktop-releases/{id}/unpublish': { post: { summary: '下架当前版本', security: bearer, parameters: [idPath, ...headers],
       requestBody: requestBody(object({ revision })), responses: { 200: response('已下架', desktopRelease), 404: error('对象不存在'), ...status } } },
+    '/v1/platform/desktop-releases/{id}/cli-artifact': { put: { summary: '上传同版本 CLI 脚本', security: bearer,
+      parameters: [idPath, { name: 'revision', in: 'query', required: true, schema: revision },
+        { name: 'target', in: 'query', required: true, schema: cliTarget }],
+      requestBody: { required: true, content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
+      responses: { ...status, 200: response('更新后的 Windows 草稿', desktopRelease) } } },
+    '/v1/cli-releases': { get: { summary: '当前 CLI 安装脚本', responses: { 200: response('列表',
+      object({ items: { type: 'array', items: publicCliRelease } })) } } },
+    '/v1/cli-releases/{id}/{target}/download': { get: { summary: '下载 CLI 安装脚本',
+      parameters: [idPath, { name: 'target', in: 'path', required: true, schema: cliTarget }],
+      responses: { 200: response('脚本附件'), 206: response('部分脚本字节'), 404: error('未发布或不存在') } } },
     '/v1/desktop-releases': { get: { summary: '员工入口：当前已发布的安装包列表', description: '无需登录；只含当前已发布版本，不回退到历史记录。',
       responses: { 200: response('列表', object({ items: { type: 'array', items: publicDesktopRelease } })) } } },
     '/v1/desktop-releases/{id}/download': { get: { summary: '员工入口：下载安装包', parameters: [idPath],
