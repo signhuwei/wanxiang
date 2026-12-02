@@ -11,15 +11,14 @@
 
 ## Edge 同批发布
 
-新发行必须登记完整 Git 提交 `commit`。同一版本的 macOS Desktop、Windows Desktop、Linux x64 Bash CLI 和 Windows x64 PowerShell CLI 以同一提交构建。两份 CLI 脚本随 Windows 草稿上传。发布 Windows 草稿时，服务端在同一事务中切换同提交同版本的两个 Desktop 草稿及 CLI 下载。旧的已发布版本继续提供原有下载。
+新发行登记完整 Git 提交 `commit`。macOS Desktop 与 Linux x64 Bash CLI 同版本同提交构建，挂在同一 macOS 草稿并一起发布和下架。Windows Desktop 独立发版。Windows CLI 暂缓发行。
 
-- `PUT /v1/platform/desktop-releases/:id/cli-artifact?revision=N&target=linux-x64|windows-x64` 接收离线安装脚本，验证脚本标记的版本、提交和平台，更新草稿修订。
-- `GET /cli-download` 提供单独的 CLI 下载与安装方式。`GET /v1/cli-releases` 返回当前两个脚本的版本、提交、大小、摘要和下载地址，脚本由 `GET /v1/cli-releases/:id/:target/download` 提供。
-- CLI 随当前 Edge 批次生效。下架任一 Desktop 草稿对应的已发布版本时，整批下架。
+- `PUT /v1/platform/desktop-releases/:id/cli-artifact?revision=N&target=linux-x64` 为 macOS 草稿上传离线 Bash 脚本，并校验脚本标记和修订。
+- `GET /cli-download` 提供安装说明。`GET /v1/cli-releases` 返回现行 Linux CLI 安装脚本及 SHA-256，制品由 `GET /v1/cli-releases/:id/linux-x64/download` 提供。
 
 ## 管理端 API
 
-列表的 `actions` 包含 `create_desktop_release`。管理端记录有 `read`，草稿另有 `upload_artifact`，当前版本另有 `unpublish`。正式批次通过发版工具提交，不在单条 Desktop 草稿上展示发布按钮。JSON 写操作沿用 `Idempotency-Key`。上传结果未知时，重新读取草稿的当前修订与摘要再继续。
+列表的 `actions` 包含 `create_desktop_release`。管理端记录有 `read`，草稿另有 `upload_artifact`，当前版本另有 `unpublish`。发布条件满足后，管理员可手工发布。JSON 写操作沿用 `Idempotency-Key`。上传结果未知时，重新读取草稿的当前修订与摘要再继续。
 
 路径前缀 `/v1/platform/desktop-releases`。使用现有 Bearer 会话和 API 错误结构。
 
@@ -29,7 +28,7 @@
 | POST | JSON `{version, os, arch, commit}` | `201`，新草稿记录 |
 | GET `/:id` | 按 ID 读取当前修订 | `200`，管理端记录 |
 | PUT `/:id/artifact?revision=N` | `application/octet-stream`，安装包原始字节 | `200`，带大小和摘要的草稿记录 |
-| POST `/:id/publish` | Windows 草稿，JSON `{revision, peer_revision}`，其中 `peer_revision` 为 macOS 草稿修订 | `200`，已发布记录 |
+| POST `/:id/publish` | JSON `{revision}` | `200`，已发布记录 |
 | POST `/:id/unpublish` | JSON `{revision}` | `200`，已下架记录 |
 
 上传前验证平台管理员、草稿状态、版本修订和容量上限。S2 的单包上限为 256 MiB。服务端计算 SHA-256，检查实际字节长度和相应的 XAR 或 PE 安装器格式。无效或超限返回 `422` 或 `413`，旧修订、重复版本或非法状态返回 `409`。中断或失败上传不能改变已验证的草稿或生成可下载版本。安装包原件位于私有持久存储。草稿允许在发布前重传。记录发布与下架审计。

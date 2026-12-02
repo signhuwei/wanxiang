@@ -105,7 +105,7 @@ const desktopRelease = managed({ id: text, version: text, os: desktopOs, arch: d
   sha256: nullableText, published_at: nullableText });
 const publicDesktopRelease = object({ id: text, version: text, os: desktopOs, arch: desktopArch,
   size: { type: 'integer', minimum: 0 }, sha256: text, published_at: text, download_url: text });
-const cliTarget = { type: 'string', enum: ['linux-x64', 'windows-x64'] };
+const cliTarget = { type: 'string', enum: ['linux-x64'] };
 const publicCliRelease = object({ id: text, target: cliTarget, version: text, commit: commitId, size: releaseSize,
   sha256: releaseDigest, filename: text, download_url: text });
 const toolId = { ...text, pattern: '^tool_[0-9A-HJKMNP-TV-Z]{26}$' };
@@ -1253,15 +1253,15 @@ export const openapi = {
         properties: { ...desktopRelease.properties, update: desktopUpdate } }), 409: error('草稿修订或状态已变更'),
         413: error('超出单包大小上限'), 422: error('格式或参数无效') } } },
     '/v1/platform/desktop-releases/{id}/publish': { post: { summary: '发布同版本 Edge 批次', security: bearer, parameters: [idPath, ...headers],
-      requestBody: requestBody(object({ revision, peer_revision: revision })), responses: { 200: response('已发布', desktopRelease), 404: error('对象不存在'), ...status },
-      description: '提交 Windows 草稿及 macOS 草稿的修订。两个 Desktop 与两个 CLI 脚本齐全时一次切换当前版本。' } },
+      requestBody: requestBody(object({ revision })), responses: { 200: response('已发布', desktopRelease), 404: error('对象不存在'), ...status },
+      description: 'macOS 草稿须包含同版本同提交的 Linux CLI。Windows Desktop 按独立版本发布。' } },
     '/v1/platform/desktop-releases/{id}/unpublish': { post: { summary: '下架当前版本', security: bearer, parameters: [idPath, ...headers],
       requestBody: requestBody(object({ revision })), responses: { 200: response('已下架', desktopRelease), 404: error('对象不存在'), ...status } } },
     '/v1/platform/desktop-releases/{id}/cli-artifact': { put: { summary: '上传同版本 CLI 脚本', security: bearer,
       parameters: [idPath, { name: 'revision', in: 'query', required: true, schema: revision },
         { name: 'target', in: 'query', required: true, schema: cliTarget }],
       requestBody: { required: true, content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
-      responses: { ...status, 200: response('更新后的 Windows 草稿', desktopRelease) } } },
+      responses: { ...status, 200: response('更新后的 macOS 草稿', desktopRelease) } } },
     '/v1/cli-releases': { get: { summary: '当前 CLI 安装脚本', responses: { 200: response('列表',
       object({ items: { type: 'array', items: publicCliRelease } })) } } },
     '/v1/cli-releases/{id}/{target}/download': { get: { summary: '下载 CLI 安装脚本',

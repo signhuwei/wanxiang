@@ -37,7 +37,7 @@ bun test ./desktop-ui/tests                                      # Desktop 前�
 
 ## Edge 制品生成规则
 
-每次正式发版必须从同一完整 Git SHA 以同一 SemVer 构建 macOS Desktop、Windows Desktop、Linux x64 Bash CLI 和 Windows x64 PowerShell CLI。任一缺失不得发布，CLI 通过 `/cli-download` 分发，不代替 Desktop 安装或自动更新制品。执行步骤见 [构建与发布](deploy/README.md#平台维护与发布)。
+macOS Desktop 与 Linux x64 Bash CLI 从同一完整 Git SHA 用同一 SemVer 构建并同步发布。Linux CLI 通过 `/cli-download` 分发。Windows Desktop 独立发版，Windows CLI 保留实现并暂停发行。执行步骤见 [构建与发布](deploy/README.md#平台维护与发布)。
 
 ## 必须守住的规则
 

@@ -13,7 +13,7 @@ export const MAX_ARTIFACT_BYTES = 256 * 1024 * 1024 // 契约 S2 单包上限
 // 契约 S2 阶段每个平台只对应一种架构，新建时按平台直接派生架构，不给出可能拼出无效组合的架构下拉。
 const TYPES = [
   { value: 'windows', label: 'Windows Desktop' }, { value: 'darwin', label: 'macOS Desktop' },
-  { value: 'linux-x64', label: 'Linux CLI' }, { value: 'windows-x64', label: 'Windows CLI' },
+  { value: 'linux-x64', label: 'Linux CLI' },
 ]
 const ARCH_FOR_OS = { darwin: 'arm64', windows: 'x64' }
 
@@ -71,7 +71,7 @@ export function releasesPage(host, api, actions) {
         if (message) { notice.textContent = message.text; notice.className = 'notice ' + (message.kind || '') }
         pane.body.appendChild(notice)
         if (record.actions.includes('upload_artifact')) {
-          const targets = record.os === 'windows' && record.commit ? ['windows', 'linux-x64', 'windows-x64'] : [record.os]
+          const targets = record.os === 'darwin' && record.commit ? ['darwin', 'linux-x64'] : [record.os]
           if (selectedType) targets.sort((a, b) => Number(b === selectedType) - Number(a === selectedType))
           for (const target of targets) renderUpload(notice, target)
         }
@@ -124,7 +124,7 @@ export function releasesPage(host, api, actions) {
 
       async function runAction(verb) {
         try {
-          record = await api.post(PATH + '/' + encodeURIComponent(record.id) + '/' + verb, { revision: record.revision, ...(verb === 'publish' && record.commit && { peer_revision: record.peer_revision }) }, { idempotencyKey: idempotencyKey() })
+          record = await api.post(PATH + '/' + encodeURIComponent(record.id) + '/' + verb, { revision: record.revision }, { idempotencyKey: idempotencyKey() })
           pane.changed()
           renderDetail()
         } catch (e) {
@@ -155,7 +155,7 @@ export function releasesPage(host, api, actions) {
         submit: ({ kind, version, commit }, opts) => {
           selectedType = kind
           const cli = kind.endsWith('-x64')
-          const os = cli ? 'windows' : kind
+          const os = cli ? 'darwin' : kind
           return api.post(PATH, { version, commit, os, arch: ARCH_FOR_OS[os], reuse_draft: true, ...(cli && { cli_target: kind }) }, opts)
         },
         done: async res => { record = res; await refetchAfterFailure(); renderDetail() } })
