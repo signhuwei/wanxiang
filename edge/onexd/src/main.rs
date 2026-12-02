@@ -58,8 +58,13 @@ async fn main() -> Result<()> {
     if operation.as_deref() == Some(std::ffi::OsStr::new("workbuddy-hook")) {
         let policy = args.next().map(PathBuf::from).context("missing WorkBuddy hook policy")?;
         anyhow::ensure!(args.next().is_none(), "unexpected WorkBuddy hook arguments");
-        if onexd::workbuddy_hook::notify(&policy).await.is_err() {
-            eprintln!("OneX could not verify the native WorkBuddy turn");
+        if let Err(error) = onexd::workbuddy_hook::notify(&policy).await {
+            let description = error.to_string();
+            let reason = match description.as_str() {
+                "invalid native hook fields" | "invalid native hook source" | "invalid native turn fields" | "native turn registration refused" | "native turn endpoint unavailable" | "unable to report native turn" | "hook payload exceeded limit" | "invalid hook credential location" => description.as_str(),
+                _ => "private hook configuration or local I/O",
+            };
+            eprintln!("OneX could not verify the native WorkBuddy turn: {reason}");
             std::process::exit(2);
         }
         return Ok(());

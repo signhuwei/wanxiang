@@ -58,6 +58,21 @@ test('WorkBuddy exposes and accepts only the model granted by OneX', async () =>
   expect(calls.at(-1)[2][0]).toEqual({ ...block, _meta: { 'codebuddy.ai': { model: id } } });
 });
 
+test('WorkBuddy lists two approved models and forwards the second pick in the same session', async () => {
+  const calls = [];
+  const vendor = { models: ['A','B','C'].map(n => ({id:'custom-local:'+n})), availableModels: ['A','B','C'] };
+  const server = restrictModelAccess({invokeLocal(channel,...args) {
+    calls.push([channel,...args]);
+    if (channel === 'config:getProductConfiguration') return vendor;
+    if (channel === 'session:get') return {model:'custom-local:B'};
+  },push() {}}, 'A', ['A','B']);
+  expect((await server.invokeLocal('config:getProductConfiguration')).availableModels).toEqual(['A','B']);
+  await server.invokeLocal('session:setModel', 'same', 'B');
+  expect(calls.at(-1)).toEqual(['session:setModel','same','custom-local:B']);
+  expect((await server.invokeLocal('session:get','same')).model).toBe('B');
+  await expect(server.invokeLocal('session:setModel','same','C')).rejects.toMatchObject({code:'model_not_allowed'});
+});
+
 test('the original enterprise policy and vendor catalog can further narrow a contract', async () => {
   const granted = 'custom-local:approved';
   let config = { models:[{id:granted}], availableModels:['other'], agents:[] };
@@ -117,5 +132,12 @@ test('native sidecars receive only their own OneX task grant', async () => {
     writeFileSync(join(workspace,'.codebuddy','models.json'),'{}');
     await expect(create({...original,sessionId:'C'})).rejects.toThrow('overrides');
     expect(requests).toHaveLength(3);
+    const secondWorkspace = realpathSync(mkdtempSync(join(tmpdir(), 'onex-second-workspace-')));
+    try {
+      const start = prepareTask(p => p, {workspace, privateHome:workspace, model:'approved', models:['approved','alternate']}, async () => 'test-task-token');
+      const picked = await start({...original,cwd:secondWorkspace,sessionId:'second',args:['--model=custom-local:alternate']});
+      expect(picked.args).toEqual(['--model','custom-local:alternate']);
+      expect(picked.env.CODEBUDDY_MODEL).toBe('custom-local:alternate');
+    } finally { rmSync(secondWorkspace,{recursive:true,force:true}); }
   } finally { rmSync(workspace,{recursive:true,force:true}); }
 });

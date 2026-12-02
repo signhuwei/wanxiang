@@ -393,6 +393,7 @@ async fn original_gui_lists_managed_skill_before_first_prompt() -> anyhow::Resul
             model_bearer: None,
             router: &addr,
             model: "onex-qa",
+            model_choices: &[],
             deepseek_models: &models,
             tools: &skills,
         },
@@ -641,6 +642,7 @@ async fn run_original_deepseek(scenario: Scenario, host_only: bool) -> anyhow::R
                 model_bearer: None,
                 router: &addr,
                 model: "onex-qa",
+                model_choices: &[],
                 deepseek_models: &models,
                 tools: &[],
             },
@@ -1063,6 +1065,7 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
         model_bearer: Some(&model_token),
         router: &addr,
         model: "onex-qa",
+        model_choices: &[],
         deepseek_models: &[],
         tools: &[],
     };
@@ -1271,6 +1274,12 @@ async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -
     let release = fixture_release("workbuddy");
     let (state, addr, mut usage) = router_fixture(&release, None).await?;
     state.config.write().unwrap().routes[0].model = "wire-model".into();
+    {
+        let mut cfg = state.config.write().unwrap();
+        let mut second = cfg.routes[0].clone();
+        second.model = "second-model".into();
+        cfg.routes.push(second);
+    }
     assert!(state.workbuddy_turns.start(
         "control",
         "model",
@@ -1279,6 +1288,7 @@ async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -
         "wire-model",
         crate::workbuddy_turns::ModelBinding::Sidecar,
     ));
+    state.workbuddy_turns.set_choices("control", &["wire-model".into(), "second-model".into()]);
     let root = tempfile::tempdir()?;
     let config = root.path().join("config");
     let project = config.join("projects/fixture");
@@ -1331,18 +1341,21 @@ async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -
         std::fs::write(project.join(format!("{sid}.jsonl")), format!("{row}\n"))?;
     }
     assert!(state.desktop_sessions.is_ready("control"));
-    let call = |id: &str| {
+    let call_model = |id: &str, model: &str| {
         client
             .post(format!("http://{addr}/v1/chat/completions"))
             .bearer_auth("model")
             .header("X-Conversation-Request-ID", id)
-            .json(&json!({"model":"wire-model","stream":true,"messages":[{"role":"user","content":"fixture"}]}))
+            .json(&json!({"model":model,"stream":true,"messages":[{"role":"user","content":"fixture"}]}))
     };
-    for (id, native) in [(b, "task-b"), (a, "task-a"), (b, "task-b")] {
-        let response = call(id).send().await?.error_for_status()?;
+    let call = |id: &str| call_model(id, "wire-model");
+    assert_eq!(call_model(b, "unapproved").send().await?.status(), 403);
+    for (id, native, model) in [(b, "task-b", "wire-model"), (a, "task-a", "wire-model"), (b, "task-b", "second-model")] {
+        let response = call_model(id, model).send().await?.error_for_status()?;
         assert!(response.text().await?.contains("verified reply"));
         let record = tokio::time::timeout(Duration::from_secs(5), usage.recv()).await?.unwrap();
         assert_eq!(record.session_id, Some(crate::native_capture::session_id("device", "workbuddy", native)));
+        assert_eq!(record.model, model);
         assert_eq!(record.cost_milli, 7);
     }
     assert_eq!(state.lease.snapshot().used_milli, 21);

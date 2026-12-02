@@ -39,8 +39,6 @@ struct Cursor {
 
 pub(crate) struct Capture {
     config: PathBuf,
-    workspace: PathBuf,
-    private_home: PathBuf,
     device: String,
     version: String,
     model: String,
@@ -54,7 +52,7 @@ pub(crate) struct Capture {
 impl Capture {
     pub(crate) fn new(
         config: &Path,
-        workspace: &Path,
+        _initial_cwd: &Path,
         device: &str,
         version: &str,
         model: &str,
@@ -63,8 +61,6 @@ impl Capture {
     ) -> Result<Self> {
         ensure!(config.symlink_metadata()?.is_dir(), "invalid WorkBuddy private config directory");
         let config = config.canonicalize()?;
-        let private_home = config.parent().context("missing private profile")?.join("home/WorkBuddy");
-        let workspace = workspace.canonicalize()?;
         let index = format!(
             "workbuddy-sources:{}",
             native_capture::session_id(device, "workbuddy", config.to_str().context("invalid profile path")?)
@@ -72,8 +68,6 @@ impl Capture {
         let sources = store.cursor(&index)?.map(serde_json::from_value).transpose()?.unwrap_or_default();
         Ok(Self {
             config,
-            workspace,
-            private_home,
             device: device.into(),
             version: version.into(),
             model: model.into(),
@@ -94,7 +88,7 @@ impl Capture {
             && matches!(project.next(),Some(Component::Normal(name)) if name == source.project.as_str())
             && project.next().is_none()
             && !source.project.contains('\\')
-            && (source.cwd == self.workspace || source.cwd.starts_with(&self.private_home))
+            && source.cwd.is_absolute()
             && source.cwd.canonicalize().is_ok_and(|cwd| cwd == source.cwd && cwd.is_dir())
             && self.safe_transcript_path(id, source)
     }
@@ -408,6 +402,12 @@ mod tests {
         let cwd = cwd.canonicalize()?;
         let db = Arc::new(Outbox::open(&root.path().join("db"))?);
         let new = |token| Capture::new(&config, &cwd, "device", "release", "model", token, db.clone());
+        let sibling = root.path().join("other project");
+        fs::create_dir(&sibling)?;
+        let other = Source { project: "other-project".into(), cwd: sibling.canonicalize()? };
+        let active = new("gui")?;
+        active.register("other-task", other)?;
+        assert!(active.register("other-task", Source { project: "managed".into(), cwd: cwd.clone() }).is_err());
         let source = Source { project: "managed".into(), cwd: cwd.clone() };
         let transcript = project.join("task.jsonl");
         let record = |text| {

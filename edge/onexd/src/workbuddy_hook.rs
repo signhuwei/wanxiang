@@ -12,10 +12,7 @@ use crate::workbuddy_turns::{Change, HookEvent};
 #[derive(Deserialize)]
 struct Policy {
     origin: String,
-    workspace: PathBuf,
     config: PathBuf,
-    #[serde(rename = "privateHome")]
-    private_home: PathBuf,
     credential: PathBuf,
     #[serde(default, rename = "nativePromptBilling")]
     native_prompt_billing: bool,
@@ -68,12 +65,9 @@ fn change(policy: &Policy, event: Event) -> Result<Option<Change>> {
         }
     }
     let source = if let Some(cwd) = event.cwd {
+        ensure!(cwd.is_absolute(), "task workspace must be absolute");
         let cwd = cwd.canonicalize()?;
-        ensure!(
-            cwd == policy.workspace.canonicalize()?
-                || cwd.starts_with(policy.private_home.canonicalize()?.join("WorkBuddy")),
-            "workspace mismatch"
-        );
+        ensure!(cwd.is_dir(), "task workspace is not a directory");
         let project =
             relative.parent().and_then(|p| p.file_name()).and_then(|p| p.to_str()).context("invalid project")?;
         matches!(event.hook_event_name, HookEvent::UserPromptSubmit)
@@ -121,7 +115,8 @@ pub async fn notify(policy_file: &Path) -> Result<()> {
     const LIMIT: u64 = 2 * 1024 * 1024;
     std::io::stdin().lock().take(LIMIT + 1).read_to_end(&mut input)?;
     ensure!((input.len() as u64) <= LIMIT, "hook payload exceeded limit");
-    let Some(change) = change(&policy, serde_json::from_slice(&input)?)? else { return Ok(()) };
+    let event = serde_json::from_slice(&input).context("invalid native hook fields")?;
+    let Some(change) = change(&policy, event).context("invalid native hook source")? else { return Ok(()) };
     let credential = std::fs::read_to_string(&policy.credential)?;
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -135,6 +130,11 @@ pub async fn notify(policy_file: &Path) -> Result<()> {
         .send()
         .await
         .context("unable to report native turn")?;
-    ensure!(response.status() == reqwest::StatusCode::NO_CONTENT, "native turn was rejected");
+    match response.status() {
+        reqwest::StatusCode::NO_CONTENT => (),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY => anyhow::bail!("invalid native turn fields"),
+        reqwest::StatusCode::FORBIDDEN => anyhow::bail!("native turn registration refused"),
+        _ => anyhow::bail!("native turn endpoint unavailable"),
+    }
     Ok(())
 }

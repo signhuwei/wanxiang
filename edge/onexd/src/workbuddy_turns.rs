@@ -56,17 +56,19 @@ pub(crate) async fn observe(
     axum::Json(change): axum::Json<Change>,
 ) -> axum::http::StatusCode {
     use axum::http::StatusCode;
-    let Some(control) = control(&headers) else { return StatusCode::UNAUTHORIZED };
+    let Some(control) = control(&headers) else { tracing::warn!(reason="missing_control", "WorkBuddy hook rejected"); return StatusCode::UNAUTHORIZED };
     let turns = &router.state.workbuddy_turns;
-    let Some(native_prompts) = turns.uses_native_prompts(control) else { return StatusCode::FORBIDDEN };
+    let Some(native_prompts) = turns.uses_native_prompts(control) else { tracing::warn!(reason="launch_not_registered", "WorkBuddy hook rejected"); return StatusCode::FORBIDDEN };
     let generation = change.generation_id.as_deref();
     let accepted = match change.event {
         HookEvent::UserPromptSubmit => {
             let Some(source) = change.source else { return StatusCode::UNPROCESSABLE_ENTITY };
             if !native_prompts && !generation.is_some_and(generation_id) {
+                tracing::warn!(reason="generation_format", length=generation.map(str::len), "WorkBuddy hook rejected");
                 return StatusCode::UNPROCESSABLE_ENTITY;
             }
             if !router.state.desktop_sessions.register_workbuddy_source(control, &change.native_id, source).await {
+                tracing::warn!(reason="source_registration", "WorkBuddy hook rejected");
                 return StatusCode::FORBIDDEN;
             }
             if native_prompts {
@@ -78,6 +80,7 @@ pub(crate) async fn observe(
         HookEvent::Stop if native_prompts => turns.close_prompt(control, &change.native_id),
         HookEvent::Stop => generation.is_some_and(|id| turns.finish(control, &change.native_id, id)),
     };
+    if !accepted { tracing::warn!(reason="turn_state", "WorkBuddy hook rejected"); }
     if accepted { StatusCode::NO_CONTENT } else { StatusCode::FORBIDDEN }
 }
 
@@ -101,6 +104,7 @@ struct Launch {
     device: String,
     release: String,
     model: String,
+    choices: Vec<String>,
     // An ended or conflicting generation stays closed for the lifetime of the credential.
     turns: HashMap<String, Turn>,
     tasks: HashMap<String, String>,
@@ -117,10 +121,9 @@ enum Turn {
 
 fn generation_id(id: &str) -> bool {
     let bytes = id.as_bytes();
+    // Vendor turn IDs are opaque; ownership is established by the authenticated Hook.
     bytes.len() == 32
         && bytes.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-        && bytes[12] == b'7'
-        && matches!(bytes[16], b'8' | b'9' | b'a' | b'b')
 }
 
 impl Turns {
@@ -156,12 +159,21 @@ impl Turns {
                 device: device.into(),
                 release: release.into(),
                 model: model.into(),
+                choices: vec![model.into()],
                 turns: HashMap::new(),
                 tasks: HashMap::new(),
                 native_prompts: matches!(binding, ModelBinding::NativePrompt).then(HashMap::new),
             },
         );
         true
+    }
+
+    pub(crate) fn set_choices(&self, control: &str, choices: &[String]) {
+        if let Some(launch) = self.0.lock().unwrap().get_mut(control) {
+            launch.choices.extend(choices.iter().cloned());
+            launch.choices.sort();
+            launch.choices.dedup();
+        }
     }
 
     pub(crate) fn is_native_model_bearer(&self, bearer: &str) -> bool {
@@ -228,8 +240,18 @@ impl Turns {
 
     pub(crate) fn finish(&self, control: &str, native_sid: &str, generation: &str) -> bool {
         let mut launches = self.0.lock().unwrap();
-        let Some(slot) = launches.get_mut(control).and_then(|launch| launch.turns.get_mut(generation)) else {
-            return false;
+        let Some(launch) = launches.get_mut(control) else { return false };
+        let Some(slot) = launch.turns.get_mut(generation) else {
+            // A sidecar may report a completion ID other than its submit ID.
+            // Stop is a cleanup signal, not a grant: retire this registered task's
+            // active turns and do not insert or authorize the reported ID.
+            if !launch.tasks.values().any(|owner| owner == native_sid) { return false; }
+            for slot in launch.turns.values_mut() {
+                if matches!(slot, Turn::Active(owner) if owner == native_sid) {
+                    *slot = Turn::Ended(native_sid.to_owned());
+                }
+            }
+            return true;
         };
         match slot {
             Turn::Active(owner) if owner == native_sid => {
@@ -266,6 +288,10 @@ impl Turns {
         generation: Option<&str>,
         native: Option<&str>,
     ) -> Option<LaunchBinding> {
+        self.resolve_selected(bearer, generation, native, None)
+    }
+
+    pub(crate) fn resolve_selected(&self, bearer: &str, generation: Option<&str>, native: Option<&str>, requested: Option<&str>) -> Option<LaunchBinding> {
         let mut launches = self.0.lock().unwrap();
         let (launch, sid) = launches.values_mut().find_map(|launch| {
             if let Some(prompts) = launch.native_prompts.as_mut() {
@@ -311,7 +337,10 @@ impl Turns {
             session_id: crate::native_capture::session_id(&launch.device, "workbuddy", sid),
             agent: "workbuddy".into(),
             release_id: Some(launch.release.clone()),
-            approved_model: Some(launch.model.clone()),
+            // Unknown choices retain the default claim, so the request/model check rejects them.
+            approved_model: Some(requested.and_then(|m| m.strip_prefix("custom-local:").or(Some(m)))
+                .filter(|m| launch.choices.iter().any(|choice| choice == m))
+                .unwrap_or(&launch.model).to_owned()),
             first_native_session: None,
         })
     }
@@ -330,6 +359,47 @@ mod tests {
 
     const A: &str = "0198a1b2c3d47e5f8a9b0c1d2e3f4a5b";
     const B: &str = "0198a1b2c3d47e5f8a9b0c1d2e3f4a5c";
+
+    #[test]
+    fn unmatched_stop_closes_only_the_registered_task_and_never_grants_a_turn() {
+        let state = Turns::default();
+        assert!(state.start("control", "bearer", "device", "release", "model", ModelBinding::Sidecar));
+        state.bind_task("control", "one").unwrap();
+        state.bind_task("control", "two").unwrap();
+        assert!(state.admit("control", "one", A));
+        assert!(state.admit("control", "two", B));
+        let completion = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert!(!state.finish("control", "unknown", completion));
+        assert!(!state.finish("wrong", "one", completion));
+        assert!(!state.finish("control", "one", B));
+        assert!(state.finish("control", "one", completion));
+        assert!(state.finish("control", "one", completion));
+        assert!(state.resolve("bearer", Some(completion), None).is_none());
+        assert!(state.resolve("bearer", Some(A), None).is_none());
+        assert!(state.resolve("bearer", Some(B), None).is_some());
+        assert!(!state.admit("control", "one", A));
+    }
+
+    #[test]
+    fn consecutive_turns_accept_opaque_hex_ids_without_reopening_finished_generations() {
+        let state = Turns::default();
+        let opaque = "8bf72b23d8754227a870a39cc91ddfe7";
+        let other = "aaaaaaaaaaaaaaaa0aaaaaaaaaaaaaaa";
+        assert!(generation_id(other));
+        assert!(!generation_id(&opaque[..31]));
+        assert!(!generation_id(&opaque.to_uppercase()));
+        assert!(!generation_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+        assert!(state.start("control", "bearer", "device", "release", "allowed", ModelBinding::Sidecar));
+        assert!(state.admit("control", "task", A));
+        let first = state.resolve("bearer", Some(A), None).unwrap();
+        assert!(state.finish("control", "task", A));
+        assert!(!state.admit("control", "task", A));
+        assert!(state.admit("control", "task", opaque));
+        let second = state.resolve("bearer", Some(opaque), None).unwrap();
+        assert_eq!(first.session_id, second.session_id);
+        assert!(state.resolve("bearer", Some(A), None).is_none());
+        assert!(state.finish("control", "task", opaque));
+    }
 
     #[test]
     fn two_native_tasks_share_a_provider_profile_but_keep_distinct_turns() {

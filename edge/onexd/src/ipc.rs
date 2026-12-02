@@ -1088,6 +1088,7 @@ async fn launch(
                 model_bearer: model_bearer.as_deref(),
                 router: router_addr,
                 model: &model,
+                model_choices: &models,
                 deepseek_models: &deepseek_models,
                 tools: &installed_tools,
             },
@@ -1367,6 +1368,9 @@ async fn start_desktop(
     {
         let _ = crate::launch::finish(&ctx.home, &launch.launch_id);
         return err("conflict", "桌面会话凭据已被占用，请重试");
+    }
+    if request.agent == "workbuddy" {
+        ipc.state.workbuddy_turns.set_choices(request.token, request.model_choices);
     }
     ipc.state.desktop_sessions.start(
         request.token.to_owned(),

@@ -46,6 +46,7 @@ pub(crate) struct Request<'a> {
     pub(crate) model_bearer: Option<&'a str>,
     pub(crate) router: &'a str,
     pub(crate) model: &'a str,
+    pub(crate) model_choices: &'a [String],
     pub(crate) deepseek_models: &'a [DeepSeekModel],
     pub(crate) tools: &'a [crate::tools::Bundle],
 }
@@ -172,11 +173,15 @@ pub(crate) fn prepare(
                     app
                 };
                 let api_key = if cfg!(windows) { model_bearer } else { "${ONEX_WORKBUDDY_SESSION_MODEL_TOKEN}" };
-                let models = json!({
-                    "models":[{ "id":request.model, "name":request.model, "vendor":"Custom",
-                        "url":format!("{origin}/v1/chat/completions"), "apiKey":api_key, "supportsToolCall":true }],
-                    "availableModels":[request.model]
-                });
+                let mut choices = vec![request.model];
+                for name in request.model_choices {
+                    if !choices.contains(&name.as_str()) { choices.push(name.as_str()); }
+                }
+                let entries: Vec<_> = choices.iter().map(|name| json!({
+                    "id":name, "name":name, "vendor":"Custom", "url":format!("{origin}/v1/chat/completions"),
+                    "apiKey":api_key, "supportsToolCall":true
+                })).collect();
+                let models = json!({"models":entries, "availableModels":choices});
                 // Project model overrides win over the user-level allowlist in CodeBuddy.
                 let project_models = cwd.join(".codebuddy/models.json");
                 match project_models.symlink_metadata() {
@@ -191,7 +196,7 @@ pub(crate) fn prepare(
                 launch::write_private(&credential, request.token.as_bytes())?;
                 let policy_json = json!({
                         "origin":origin, "workspace":workspace, "config":path_text(&config)?, "model":request.model,
-                        "nativePromptBilling":cfg!(windows),
+                        "models":choices, "nativePromptBilling":cfg!(windows),
                         "privateHome":path_text(&home.canonicalize()?)?, "credential":path_text(&credential)?,
                         "skills":path_text(&tools.skills)?, "mcp":path_text(&mcp)?
                 });
@@ -585,6 +590,7 @@ fn deepseek_uses_private_windows_profile_and_loadable_adapter_urls() {
         model_bearer: None,
         router: "127.0.0.1:19876",
         model: "contract-model",
+        model_choices: &[],
         deepseek_models: &[DeepSeekModel::new("contract-model".into(), AgentProtocol::Chat, false, None, None)],
         tools: &[],
     };
@@ -641,6 +647,7 @@ mod tests {
             model_bearer: Some("test-model-only"),
             router: "127.0.0.1:19876",
             model: "contract-model",
+            model_choices: &[],
             deepseek_models: &[],
             tools: &[],
         };

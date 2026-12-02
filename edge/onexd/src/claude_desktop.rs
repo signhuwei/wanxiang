@@ -24,7 +24,7 @@ pub(crate) struct Profile {
     pub(crate) code: PathBuf,
     pub(crate) records: PathBuf,
     pub(crate) cwd: PathBuf,
-    pub(crate) model: String,
+    pub(crate) models: Vec<String>,
 }
 
 pub(crate) fn prepare(
@@ -63,12 +63,20 @@ pub(crate) fn prepare(
     launch::write_private(&run.join("claude-desktop-credential.sh.token"), bearer.as_bytes())?;
     write_helper(&helper)?;
 
+    let mut names = vec![request.model.to_owned()];
+    let mut menu = vec![model];
+    for choice in request.model_choices {
+        if !names.contains(choice) && let Some(entry) = policy_model(choice) {
+            names.push(choice.clone());
+            menu.push(entry);
+        }
+    }
     let policy = json!({
         "inferenceProvider":"gateway",
         "inferenceGatewayBaseUrl":format!("http://{endpoint}"),
         "inferenceGatewayAuthScheme":"bearer",
         "inferenceCredentialHelper":path_text(&helper)?,
-        "inferenceModels":[model],
+        "inferenceModels":menu,
         "modelDiscoveryEnabled":false,
         "modelCatalogEnabled":false,
         "alwaysStartWithDefaultModel":true,
@@ -85,8 +93,6 @@ pub(crate) fn prepare(
         "autoModeEnabled":false,
         "disableBypassPermissionsMode":true,
         "scheduledTasksEnabled":false,
-        "allowedWorkspaceFolders":[{"path":path_text(cwd)?,"mode":"rw","isDefaultSelected":true}],
-        "blockReadsOutsideWorkingDirectories":true,
         "sshHostAllowlist":[],
         "sshConfigs":[],
         "managedMcpServers":tools.claude_mcp()?,
@@ -104,11 +110,28 @@ pub(crate) fn prepare(
     )?;
     publish(&desktop, "claude_desktop_config.json", br#"{"deploymentMode":"3p"}"#)?;
     tools.write_claude_hooks(&code)?;
+    // The Code tab starts a separate engine. Its default must match the exact
+    // model in Desktop's managed allowlist, even for non-Anthropic model IDs.
+    let settings_path = code.join("settings.json");
+    let mut settings: serde_json::Map<String, Value> = match fs::symlink_metadata(&settings_path) {
+        Ok(meta) if meta.is_file() => serde_json::from_slice(&fs::read(&settings_path)?)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        _ => anyhow::bail!("invalid private Claude Code settings path"),
+    };
+    settings.insert("model".into(), json!(request.model));
+    let code_env = settings.entry("env").or_insert_with(|| json!({})).as_object_mut()
+        .context("invalid private Claude Code settings env")?;
+    for key in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"] {
+        code_env.insert(key.into(), json!(request.model));
+        env.insert(key.into(), request.model.to_owned());
+    }
+    publish(&code, "settings.json", &serde_json::to_vec_pretty(&settings)?)?;
 
     env.insert("HOME".into(), path_text(&home)?);
     env.insert("CFFIXED_USER_HOME".into(), path_text(&home)?);
     env.insert("CLAUDE_CONFIG_DIR".into(), path_text(&code)?);
-    Ok(Profile { code, records, cwd: cwd.to_owned(), model: request.model.to_owned() })
+    Ok(Profile { code, records, cwd: cwd.to_owned(), models: names })
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -234,7 +257,11 @@ impl Profile {
     /// The working Code engine writes a complete user frame before its first
     /// Messages request. Desktop writes the GUI-to-engine link after that request.
     pub(crate) fn transcript(&self, native: Uuid, model: &str) -> Option<PathBuf> {
-        if native.is_nil() || model != self.model || !private_root(&self.code) {
+        self.task_source(native, model).map(|(path, _)| path)
+    }
+
+    pub(crate) fn task_source(&self, native: Uuid, model: &str) -> Option<(PathBuf, PathBuf)> {
+        if native.is_nil() || !self.models.iter().any(|name| name == model) || !private_root(&self.code) {
             return None;
         }
         let projects = self.code.join("projects");
@@ -247,8 +274,8 @@ impl Profile {
         for directory in directories(&projects) {
             let file = directory.join(&filename);
             let Some(handle) = regular(&file, &self.code) else { continue };
-            if user_prefix(handle, &native, &self.cwd) {
-                if accepted.replace(file).is_some() {
+            if let Some(cwd) = user_prefix(handle, &native) {
+                if accepted.replace((file, cwd)).is_some() {
                     return None;
                 }
             }
@@ -259,7 +286,7 @@ impl Profile {
     /// Recover the GUI identity after Desktop persists its own record. It is
     /// supplemental evidence on startup, since a first request may block it.
     pub(crate) fn session_record(&self, native: Uuid, model: &str) -> Option<PathBuf> {
-        if native.is_nil() || model != self.model || !private_root(&self.records) {
+        if native.is_nil() || !self.models.iter().any(|name| name == model) || !private_root(&self.records) {
             return None;
         }
         let native = native.hyphenated().to_string();
@@ -304,29 +331,30 @@ fn workspace(value: &Value, expected: &Path) -> bool {
     value.as_str().is_some_and(|cwd| Path::new(cwd) == expected)
 }
 
-fn user_prefix(file: File, native: &str, cwd: &Path) -> bool {
+fn user_prefix(file: File, native: &str) -> Option<PathBuf> {
     let mut reader = BufReader::new(file.take(MAX_USER_PREFIX));
     let mut line = Vec::new();
     for _ in 0..128 {
         line.clear();
         if reader.read_until(b'\n', &mut line).ok().is_none_or(|size| size == 0) || line.last() != Some(&b'\n') {
-            return false;
+            return None;
         }
-        let Ok(record) = serde_json::from_slice::<Value>(&line) else { return false };
+        let record = serde_json::from_slice::<Value>(&line).ok()?;
         let message = &record["message"];
         if record["type"] == "user"
             && record["sessionId"].as_str() == Some(native)
-            && workspace(&record["cwd"], cwd)
             && record["isMeta"] != true
             && record["isCompactSummary"] != true
             && record["isSidechain"] != true
             && message["role"] == "user"
             && has_text(&message["content"])
         {
-            return true;
+            let path = Path::new(record["cwd"].as_str()?);
+            if !path.is_absolute() { return None; }
+            return path.canonicalize().ok().filter(|cwd| cwd.is_dir());
         }
     }
-    false
+    None
 }
 
 fn has_text(content: &Value) -> bool {
@@ -351,7 +379,7 @@ mod tests {
         let cwd = subdir(root, "work").unwrap();
         let projects = subdir(&code, "projects").unwrap();
         let project = subdir(&projects, "one-workspace").unwrap();
-        (Profile { code, records, cwd, model: MODEL.into() }, project.join(format!("{NATIVE}.jsonl")))
+        (Profile { code, records, cwd, models: vec![MODEL.into()] }, project.join(format!("{NATIVE}.jsonl")))
     }
 
     fn user(native: &str, cwd: &Path) -> Value {
@@ -385,6 +413,32 @@ mod tests {
         assert!(installed.join(engine.name).join(engine.executable).is_file());
         assert!(private_root(&installed));
         prepare_engine(sandbox.path(), &invalid, engine).unwrap();
+
+        let request = Request {
+            owner: "fixture-device",
+            home: sandbox.path(),
+            agent: "claude-desktop",
+            entry: Path::new("/fixture/Claude"),
+            cwd: Path::new(""),
+            token: "fixture-launch-token",
+            model_bearer: None,
+            router: "127.0.0.1:18700",
+            model: "gpt-fixture",
+            model_choices: &[],
+            deepseek_models: &[],
+            tools: &[],
+        };
+        let ready = crate::desktop_launch::prepare(&request, Some((archive, engine))).unwrap();
+        let profile = ready.claude_profile.unwrap();
+        let support = profile.records.parent().unwrap();
+        let config: Value = serde_json::from_slice(
+            &fs::read(support.join("configLibrary").join(format!("{CONFIG_ID}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["inferenceModels"][0]["name"], "gpt-fixture");
+        assert_eq!(config["inferenceGatewayBaseUrl"], "http://127.0.0.1:18700");
+        assert!(config.get("allowedWorkspaceFolders").is_none());
+        assert!(config.get("blockReadsOutsideWorkingDirectories").is_none());
     }
 
     #[test]
@@ -419,7 +473,7 @@ mod tests {
         let outside = subdir(sandbox.path(), "other").unwrap();
         let wrong = user(NATIVE, &outside);
         fs::write(&transcript, format!("{wrong}\n")).unwrap();
-        assert_eq!(profile.transcript(native, MODEL), None);
+        assert_eq!(profile.task_source(native, MODEL).unwrap().1, outside.canonicalize().unwrap());
         let mut meta = user(NATIVE, &profile.cwd);
         meta["isMeta"] = true.into();
         fs::write(&transcript, format!("{meta}\n")).unwrap();

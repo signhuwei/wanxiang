@@ -564,6 +564,10 @@ impl Router {
     }
 
     pub(crate) fn session_for(&self, h: &HeaderMap) -> Result<Option<crate::state::LaunchBinding>, ()> {
+        self.session_for_model(h, None)
+    }
+
+    pub(crate) fn session_for_model(&self, h: &HeaderMap, requested: Option<&str>) -> Result<Option<crate::state::LaunchBinding>, ()> {
         // Claude Code 用 ANTHROPIC_API_KEY 时发 x-api-key，用 ANTHROPIC_AUTH_TOKEN 时发 Bearer。
         let token = local_bearer(h).ok_or(())?;
         if token.as_bytes().ct_eq(self.local_token.as_bytes()).into() {
@@ -598,7 +602,7 @@ impl Router {
                     sessions.next().is_none()
                         && !h.get_all("x-agent-purpose").iter().any(|value| value == "conversation_topic")
                 });
-                self.state.workbuddy_turns.resolve(token, generation, native)
+                self.state.workbuddy_turns.resolve_selected(token, generation, native, requested)
             })
             .map(Some)
             .ok_or(())

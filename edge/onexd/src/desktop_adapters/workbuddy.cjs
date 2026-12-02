@@ -3,15 +3,16 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 // The desktop renders this vendor RPC catalogue, independently of the task sidecar.
-function restrictModelAccess(server, name) {
-  const id = 'custom-local:' + name
+function restrictModelAccess(server, name, choices = [name]) {
+  const names = [...new Set([name, ...choices])]
+  const selected = value => names.find(n => value === n || value === 'custom-local:' + n)
   const invoke = server.invokeLocal.bind(server)
   const push = server.push.bind(server)
   const requireModel = value => {
-    if (value !== undefined && value !== null && value !== '' && value !== id && value !== name) {
+    if (value !== undefined && value !== null && value !== '' && !selected(value)) {
       throw Object.assign(new Error('此 WorkBuddy 模型未获 OneX 能力合约授权。'), {code:'model_not_allowed', httpStatus:403})
     }
-    return id
+    return 'custom-local:' + (selected(value) ?? name)
   }
   const modelPatch = value => {
     if (!value || typeof value !== 'object') return value
@@ -21,19 +22,15 @@ function restrictModelAccess(server, name) {
   }
   const catalog = config => {
     const available = config.availableModels
-    const admitted = (!Array.isArray(available) || available.includes(id) || available.includes(name))
-      && config.models?.find(model => model.id === id && !model.disabled)
-    const ids = admitted ? [name] : []
-    // WorkBuddy hides its custom rows when editing is disabled. The renderer sees
-    // a provisioned model, while the task engine still uses its custom adapter ID.
-    const option = {id:name, name, tags:['chat'], isDefault:true, supportsImages:false, supportsReasoning:false}
-    return {...config, models:admitted ? [option] : [], availableModels:ids, modelGroups:[], modelPromotions:[],
-      agents:config.agents?.map(agent => ({...agent, models:
-        Array.isArray(agent.models) && !agent.models.includes(id) && !agent.models.includes(name) ? [] : ids}))}
+    const ids = names.filter(n => (!Array.isArray(available) || available.includes(n) || available.includes('custom-local:' + n))
+      && config.models?.some(row => row.id === 'custom-local:' + n && !row.disabled))
+    const options = ids.map(n => ({id:n, name:n, tags:['chat'], isDefault:n === (ids.includes(name) ? name : ids[0]), supportsImages:false, supportsReasoning:false}))
+    return {...config, models:options, availableModels:ids, modelGroups:[], modelPromotions:[],
+      agents:config.agents?.map(agent => ({...agent, models:ids.filter(n => !Array.isArray(agent.models) || agent.models.includes(n) || agent.models.includes('custom-local:' + n))}))}
   }
   const inSession = result => {
     if (!result || typeof result !== 'object') return result
-    return {...result, model:name}
+    return {...result, model:selected(result.model) ?? name}
   }
   const promptMetadata = (meta, key, model) => {
     const workbuddy = meta?.['codebuddy.ai']
@@ -97,17 +94,17 @@ function restrictModelAccess(server, name) {
       data = {...data, productConfiguration:catalog(data.productConfiguration)}
     }
     if (channel.startsWith('session:event:') && data?.update?.sessionUpdate === 'current_mode_update') {
-      data = {...data, _meta:promptMetadata(data._meta, 'modelId', () => name),
-        update:{...data.update, _meta:promptMetadata(data.update._meta, 'modelId', () => name)}}
+      data = {...data, _meta:promptMetadata(data._meta, 'modelId', value => selected(value) ?? name),
+        update:{...data.update, _meta:promptMetadata(data.update._meta, 'modelId', value => selected(value) ?? name)}}
     }
     if (channel.startsWith('session:event:') && data?.update?.sessionUpdate === 'config_option_update') {
       const configOptions = data.update.configOptions?.map(option => {
         if (option.category !== 'model') return option
         const options = Array.isArray(option.options)
-          ? option.options.filter(item => [id, name].includes(item?.value ?? item?.id))
-            .map(item => ({...item, ...('value' in item && {value:name}), ...('id' in item && {id:name})}))
+          ? option.options.filter(item => selected(item?.value ?? item?.id))
+            .map(item => ({...item, ...('value' in item && {value:selected(item.value)}), ...('id' in item && {id:selected(item.id)})}))
           : option.options
-        return {...option, currentValue:name, ...(options && {options})}
+        return {...option, currentValue:selected(option.currentValue) ?? name, ...(options && {options})}
       })
       data = {...data, update:{...data.update, configOptions}}
     }
@@ -124,10 +121,10 @@ function prepareTask(create, policy, modelTokenFor) {
         !/^[a-zA-Z0-9_-]{1,128}$/.test(params.sessionId ?? '')) {
       throw new Error('WorkBuddy did not supply a native task')
     }
+    if (!path.isAbsolute(params.cwd)) throw new Error('WorkBuddy did not supply an absolute task directory')
     const cwd = fs.realpathSync(params.cwd)
-    const privateRoot = path.join(policy.privateHome, 'WorkBuddy') + path.sep
-    if (cwd !== policy.workspace && !cwd.startsWith(privateRoot)) {
-      throw new Error('The WorkBuddy task is outside the managed workspace')
+    if (!fs.statSync(cwd).isDirectory()) {
+      throw new Error('WorkBuddy did not supply a task directory')
     }
     if (fs.existsSync(path.join(cwd, '.codebuddy', 'models.json'))) {
       throw new Error('The WorkBuddy workspace overrides its managed model')
@@ -138,8 +135,18 @@ function prepareTask(create, policy, modelTokenFor) {
     if (!product || typeof product !== 'object' || Array.isArray(product)) {
       throw new Error('WorkBuddy did not supply its native model catalog')
     }
-    const id = 'custom-local:' + policy.model
-    const matches = candidate => candidate === id || candidate === policy.model
+    const allowed = policy.models ?? [policy.model]
+    const pick = raw => allowed.find(n => raw === n || raw === 'custom-local:' + n)
+    let requested
+    for (let i = 0; i < params.args.length; ++i) {
+      const arg = params.args[i]
+      if (arg === '--model') requested = params.args[++i]
+      else if (arg.startsWith('--model=')) requested = arg.slice(8)
+    }
+    const chosen = pick(requested ?? params.env?.CODEBUDDY_MODEL) ?? policy.model
+    if (!allowed.includes(chosen)) throw new Error('WorkBuddy default is outside the managed catalog')
+    const id = 'custom-local:' + chosen
+    const matches = candidate => candidate === id || candidate === chosen
     if (product.models?.some(model => matches(model.id) && model.disabled)) {
       throw new Error('WorkBuddy disabled the selected model')
     }
@@ -210,7 +217,7 @@ function install(policyFile, entry) {
     function forServer(server) {
       let scoped = policies.get(server)
       if (!scoped) {
-        scoped = restrictModelAccess({invokeLocal:originalInvoke.bind(server), push:originalPush.bind(server)}, policy.model)
+        scoped = restrictModelAccess({invokeLocal:originalInvoke.bind(server), push:originalPush.bind(server)}, policy.model, policy.models)
         policies.set(server, scoped)
       }
       return scoped

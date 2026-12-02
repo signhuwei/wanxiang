@@ -293,9 +293,10 @@ pub(crate) async fn capture_claude_desktop(
         let outbox = outbox.clone();
         let ending = stop.is_cancelled();
         let _ = tokio::task::spawn_blocking(move || {
-            for (native, id, path) in transcripts {
+            for (native, id, path, cwd) in transcripts {
                 let mut session = (*current).clone();
                 session.session_id = id;
+                session.cwd = cwd;
                 let capture = capture::Capture::desktop(session, path, native.to_string(), outbox.clone());
                 let result = if ending { capture.end(None) } else { capture.pass().map(|_| ()) };
                 if let Err(error) = result {

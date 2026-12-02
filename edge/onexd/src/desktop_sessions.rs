@@ -51,7 +51,7 @@ pub(crate) struct Launch {
     deepseek_models: HashMap<String, AgentProtocol>,
     turns: HashMap<Uuid, Uuid>,
     claude_profile: Option<crate::claude_desktop::Profile>,
-    claude_transcripts: HashMap<Uuid, (String, std::path::PathBuf)>,
+    claude_transcripts: HashMap<Uuid, (String, std::path::PathBuf, std::path::PathBuf)>,
     claude_tokens: HashMap<Uuid, String>,
     workbuddy_capture: Option<Arc<crate::workbuddy_capture::Capture>>,
     ready: bool,
@@ -208,23 +208,26 @@ impl DesktopSessions {
             let registry = self.0.lock().unwrap();
             let control = registry.claude_windows.get(bearer(headers)?)?;
             let launch = registry.launches.get(control)?;
-            if model != launch.model || native.is_nil() {
+            if native.is_nil() || !launch.claude_profile.as_ref()?.models.iter().any(|name| name == model) {
                 return None;
             }
             (control.clone(), launch.claude_profile.clone()?)
         };
-        let model = model.to_owned();
-        let path = tokio::task::spawn_blocking(move || {
-            let transcript = profile.transcript(native, &model)?;
+        let selected_model = model.to_owned();
+        let model = selected_model.clone();
+        let (path, cwd) = tokio::task::spawn_blocking(move || {
+            let mut profile = profile;
+            let (transcript, cwd) = profile.task_source(native, &model)?;
+            profile.cwd = cwd.clone();
             if profile.session_record(native, &model).is_some() {
                 tracing::debug!(native_session = %native, "Claude Desktop confirmed its GUI session record");
             }
-            Some(transcript)
+            Some((transcript, cwd))
         })
         .await
         .ok()??;
         let token = self
-            .receive(
+            .receive_with_workspace(
                 &control,
                 Batch {
                     bind_model: true,
@@ -234,12 +237,15 @@ impl DesktopSessions {
                     records: vec![],
                     documents: vec![],
                 },
+                Some(canonical_workspace_hash(&cwd)?),
             )
             .ok()???;
         let mut registry = self.0.lock().unwrap();
-        let binding = registry.claude_models.get(&token)?.1.clone();
+        let mut binding = registry.claude_models.get(&token)?.1.clone();
+        // Scope this request only; concurrent turns retain independent model identities.
+        binding.approved_model = Some(selected_model);
         let launch = registry.launches.get_mut(&control)?;
-        launch.claude_transcripts.insert(native, (binding.session_id.clone(), path));
+        launch.claude_transcripts.insert(native, (binding.session_id.clone(), path, cwd));
         if !launch.ready {
             tracing::info!(agent = %launch.agent, "native desktop adapter ready");
             launch.ready = true;
@@ -247,7 +253,7 @@ impl DesktopSessions {
         Some(binding)
     }
 
-    pub(crate) fn claude_transcripts(&self, control: &str) -> Vec<(Uuid, String, std::path::PathBuf)> {
+    pub(crate) fn claude_transcripts(&self, control: &str) -> Vec<(Uuid, String, std::path::PathBuf, std::path::PathBuf)> {
         self.0
             .lock()
             .unwrap()
@@ -255,7 +261,7 @@ impl DesktopSessions {
             .get(control)
             .into_iter()
             .flat_map(|launch| launch.claude_transcripts.iter())
-            .map(|(native, (session, path))| (*native, session.clone(), path.clone()))
+            .map(|(native, (session, path, cwd))| (*native, session.clone(), path.clone(), cwd.clone()))
             .collect()
     }
 
@@ -274,6 +280,10 @@ impl DesktopSessions {
     }
 
     fn receive(&self, credential: &str, batch: Batch) -> Result<Option<Option<String>>> {
+        self.receive_with_workspace(credential, batch, None)
+    }
+
+    fn receive_with_workspace(&self, credential: &str, batch: Batch, verified_claude_workspace: Option<String>) -> Result<Option<Option<String>>> {
         let reported_workspace_hash = if let Some(path) = &batch.workspace {
             // Only the active DeepSeek adapter can attest to a native workspace. Resolve it
             // without holding the registry lock, since the directory can be on a network drive.
@@ -303,7 +313,7 @@ impl DesktopSessions {
         {
             return Ok(None);
         }
-        let workspace_hash = reported_workspace_hash.as_deref().unwrap_or(&launch.workspace_hash);
+        let workspace_hash = verified_claude_workspace.as_deref().or(reported_workspace_hash.as_deref()).unwrap_or(&launch.workspace_hash);
         let chosen_model = batch.model.as_deref().unwrap_or(&launch.model);
         let deepseek_protocol = if deepseek && batch.bind_model {
             let Some(protocol) = launch.deepseek_models.get(chosen_model).copied() else { return Ok(None) };
@@ -1388,6 +1398,8 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let outbox = Arc::new(Outbox::open(&root.path().join("events.sqlite")).unwrap());
+        let cwd = root.path().join("workspace");
+        crate::launch::private_dir(&cwd).unwrap();
         let native = "019b7c8c-5786-7f4a-a8ba-80525131b6a2";
         let bind = |control: &str, seq| {
             state.desktop_sessions.start(
@@ -1397,7 +1409,7 @@ mod tests {
                 release.version.clone(),
                 release.id.clone(),
                 model.into(),
-                "workspace".into(),
+                canonical_workspace_hash(&cwd).unwrap(),
                 outbox.clone(),
             );
             state.desktop_sessions.receive(control, batch(native, seq, Kind::User)).unwrap().unwrap().unwrap()
@@ -1416,7 +1428,7 @@ mod tests {
         let records = records.canonicalize().unwrap();
         state
             .desktop_sessions
-            .register_claude_window("before", crate::claude_desktop::Profile { code, records, cwd: cwd.clone(), model: model.into() });
+            .register_claude_window("before", crate::claude_desktop::Profile { code, records, cwd: cwd.clone(), models: vec![model.into()] });
         let helper = claude_model_token("before");
         let (tx, mut usage) = tokio::sync::mpsc::unbounded_channel();
         let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(3)).build().unwrap();

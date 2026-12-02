@@ -60,6 +60,7 @@ async fn openai_request(rt: Arc<Router>, headers: HeaderMap, body: Bytes, wire: 
         .then(|| rt.state.desktop_sessions.take_deepseek_prompt(&headers, AgentProtocol::Chat))
         .flatten();
     let mut documents = Vec::new();
+    let parsed = serde_json::from_slice::<Value>(&body);
     let binding = if let Some((binding, attached)) = prompt {
         documents = attached;
         Ok(Some(binding))
@@ -76,7 +77,7 @@ async fn openai_request(rt: Arc<Router>, headers: HeaderMap, body: Bytes, wire: 
             }
         }
     } else {
-        rt.session_for(&headers)
+        rt.session_for_model(&headers, parsed.as_ref().ok().and_then(|v| v.get("model")).and_then(Value::as_str))
     };
     let Ok(mut binding) = binding else {
         if crate::router::local_bearer(&headers).is_some_and(|token| rt.state.workbuddy_turns.is_native_model_bearer(token)) {
@@ -111,7 +112,7 @@ async fn openai_request(rt: Arc<Router>, headers: HeaderMap, body: Bytes, wire: 
         return err_before_headers(StatusCode::FORBIDDEN, "forbidden", "未能核对本次 Codex CLI 原生会话。");
     }
 
-    let mut req: Value = match serde_json::from_slice(&body) {
+    let mut req: Value = match parsed {
         Ok(v @ Value::Object(_)) => v,
         _ => {
             return err_before_headers(StatusCode::UNPROCESSABLE_ENTITY, "invalid", "请求体不是有效的 JSON 对象。");
