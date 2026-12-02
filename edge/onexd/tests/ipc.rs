@@ -260,7 +260,7 @@ async fn cached_agent_launches_while_another_agent_downloads() {
     };
     let cached = record("claude-code", "rel_claude", CACHED);
     let filename = if cfg!(windows) { "claude-code.exe" } else { "claude-code" };
-    let program = dir.path().join("agents/claude-code/releases").join(&cached.sha256).join(filename);
+    let program = dir.path().join("agents").join("claude-code").join("releases").join(&cached.sha256).join(filename);
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     std::fs::write(&program, CACHED).unwrap();
     #[cfg(unix)]
