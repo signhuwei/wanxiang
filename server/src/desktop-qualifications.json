@@ -55,7 +55,7 @@
       "asar_sha256": "75b9e8559217ce4e0ad2526550a17365231a8ab4eeb86ddfa7c76ec6c4297a00",
       "payload_sha256": "87742f2d8f590303428b5a7921047ad9682c3ff5a37ba3d048b504bf4570f710"
     },
-    "qualified": false
+    "qualified": true
   },
   {
     "agent": "claude-desktop",
