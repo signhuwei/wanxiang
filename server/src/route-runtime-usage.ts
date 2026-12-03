@@ -23,14 +23,14 @@ export type PostRouteProcurement = (charge: RouteProcurementCharge) => Promise<v
 
 type Usage = ReturnType<typeof usageItems>[number] & {
   attemptId: string; deploymentId: string; deploymentRevision: number; configRevision: number; projectionId: string; rateId: string;
-  attempts: Attempt[];
+  attempts: Attempt[]; ingress?: 'anthropic' | 'openai_chat';
 };
 type Attempt = { attempt_id: string; deployment_id: string; deployment_revision: number; outcome: 'connect_refused' | 'completed' };
 type Snapshot = { projection_id: string; platform_revision: number; payload_json: string; valid_until: string; created_at: string };
 type Rate = RoutingSalesRates & { source_rate_key: string | null; valid_from: string; valid_until: string | null };
-type Plan = { routes: Array<{ model_id: string; provider_id: string; deployment_id: string; deployment_revision: number; pool_revision: number }>;
+type Plan = { routes: Array<{ model_id: string; provider_id: string; deployment_id: string; deployment_revision: number; pool_revision: number; protocol: string }>;
   rates: Array<{ model_id: string; rate_version_id: string }>;
-  route_pool: { bindings: Array<{ model_id: string; aliases: string[]; deployment_ids: string[] }>;
+  route_pool: { bindings: Array<{ model_id: string; ingress_protocol: string; aliases: string[]; deployment_ids: string[] }>;
     pools: Array<{ model_id: string; pool_revision: number; max_attempts: number }> } };
 
 function parseAttempts(input: unknown): Attempt[] {
@@ -50,9 +50,11 @@ function parseBatch(value: unknown): Usage[] {
   return rows.map((raw, i) => {
     const item = base[i]!;
     if (!item.lease || !item.complete || item.status !== 'ok' || raw.measurement_basis !== 'upstream_usage') invalid('measurement_basis');
-    // Native Responses reports ordinary input, cached input and output. Cache writes are not a native measurement.
-    if (item.cacheWrite !== 0) invalid('cache_write_tokens');
-    return { ...item, attemptId: routeId(raw.attempt_id, 'attempt_id'), deploymentId: routeId(raw.deployment_id, 'deployment_id'),
+    const ingress = raw.ingress_protocol === undefined ? undefined
+      : enumField(raw.ingress_protocol, 'ingress_protocol', ['anthropic', 'openai_chat'] as const);
+    if (item.cacheWrite !== 0 && ingress !== 'anthropic') invalid('cache_write_tokens');
+    // Omit the default field to retain the digest for older durable Responses receipts.
+    return { ...item, ...(ingress && { ingress }), attemptId: routeId(raw.attempt_id, 'attempt_id'), deploymentId: routeId(raw.deployment_id, 'deployment_id'),
       deploymentRevision: int(raw.deployment_revision, 'deployment_revision', 1),
       configRevision: int(raw.config_revision, 'config_revision', 1), projectionId: routeId(raw.projection_id, 'projection_id'),
       rateId: routeId(raw.rate_version_id, 'rate_version_id'), attempts: parseAttempts(raw.attempts) };
@@ -107,11 +109,11 @@ function validateAttempts(sql: Transaction, device: string, plan: Plan, row: Usa
       row.attempts.slice(0, -1).some(attempt => attempt.outcome !== 'connect_refused') ||
       new Set(row.attempts.map(attempt => attempt.deployment_id)).size !== row.attempts.length ||
       new Set(row.attempts.map(attempt => attempt.attempt_id)).size !== row.attempts.length) throw refused('route_usage_attempts_mismatch');
-  const sameBinding = plan.route_pool.bindings.some(binding => binding.model_id === row.modelId &&
+  const sameBinding = plan.route_pool.bindings.some(binding => binding.model_id === row.modelId && binding.ingress_protocol === (row.ingress ?? 'openai_responses') &&
     binding.aliases.some(alias => alias.endsWith('*') ? row.model.startsWith(alias.slice(0, -1)) : alias === row.model) &&
     row.attempts.every(attempt => binding.deployment_ids.includes(attempt.deployment_id) && plan.routes.some(route =>
       route.model_id === row.modelId && route.pool_revision === poolRevision && route.deployment_id === attempt.deployment_id &&
-      route.deployment_revision === attempt.deployment_revision)));
+      route.deployment_revision === attempt.deployment_revision && route.protocol === binding.ingress_protocol)));
   if (!sameBinding) throw refused('route_usage_deployment_mismatch');
   const attemptIds = JSON.stringify(row.attempts.map(attempt => attempt.attempt_id));
   if (sql.get('SELECT 1 FROM route_runtime_attempts WHERE device_id=? AND attempt_id IN (SELECT value FROM json_each(?))', [device, attemptIds])) {
@@ -144,7 +146,7 @@ function persistReceipt(store: Store, sql: Transaction, tenant: string, device: 
   if (!snapshot || snapshot.projection_id !== row.projectionId || row.at < snapshot.created_at || row.at >= snapshot.valid_until) throw refused('route_usage_projection_mismatch');
   const plan = JSON.parse(snapshot.payload_json) as Plan;
   const route = plan.routes.find(r => r.model_id === row.modelId && r.provider_id === row.provider &&
-    r.deployment_id === row.deploymentId && r.deployment_revision === row.deploymentRevision);
+    r.deployment_id === row.deploymentId && r.deployment_revision === row.deploymentRevision && r.protocol === (row.ingress ?? 'openai_responses'));
   if (!route) throw refused('route_usage_deployment_mismatch');
   validateAttempts(sql, device, plan, row, route.pool_revision);
   if (!plan.rates.some(rate => rate.model_id === row.modelId && rate.rate_version_id === row.rateId)) {

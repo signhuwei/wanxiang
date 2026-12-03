@@ -36,7 +36,7 @@ const modelTestReasons = {
   model_test_cost_limit_exceeded: '此费率下单次预留超过实测成本上限。', model_test_in_progress: '当前管理员已有实测执行中。',
   model_test_price_required: '请填写经核实的实测输入、输出费率。', completion_unknown: '请求结果尚待核对。',
   model_test_mode_unsupported: '当前渠道协议不支持在实测中请求关闭思考。',
-  upstream_model_mismatch: '上游响应型号与测试目标不符。', no_text_returned: '上游未返回文本。',
+  upstream_model_mismatch: '上游响应型号与测试目标不符。', tool_call_unverified: '上游未返回可核验的工具调用', no_text_returned: '上游未返回文本。',
   image_answer_unverified: '上游回复未能识别合成图片中的验证码。',
   reconciled_manually: '已按凭证核对费用。'
 }
@@ -280,22 +280,27 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
     pane.foot.prepend(button('返回实测记录', () => load()))
   }
 
-  function draw(data, batch = false) {
+  function draw(data, mode = 'single') {
     pane.setTitle('模型实测 / ' + discovered.raw_model)
     pane.body.replaceChildren()
     const fields = []
-    if (!batch && data.input_kinds?.includes('image')) fields.push({ key: 'input_kind', label: '输入类型', type: 'select', allowEmpty: false,
+    if (mode === 'single' && data.input_kinds?.includes('image')) fields.push({ key: 'input_kind', label: '输入类型', type: 'select', allowEmpty: false,
       options: [{ value: 'text', label: '文本' }, { value: 'image', label: '合成测试图' }] })
-    if (!batch && data.test_modes?.includes(noThinking)) fields.push({ key: 'test_mode', label: '实测模式', type: 'select', allowEmpty: false,
+    if (mode === 'single' && data.test_modes?.includes(noThinking)) fields.push({ key: 'test_mode', label: '实测模式', type: 'select', allowEmpty: false,
       options: data.test_modes.map(value => ({ value, label: modelTestModes[value] })),
       hint: '仅在上游支持聊天模板关闭思考参数时选择，例如使用相应模板的 Qwen 推理服务。' })
+    if (mode === 'agent') fields.push({ key: 'probe_protocol', label: '协议', type: 'select', allowEmpty: false,
+      options: data.agent_probe_protocols.map(value => ({ value, label: protocolLabels[value] })) },
+    { key: 'probe_auth', label: '认证方式', type: 'select', allowEmpty: false,
+      options: [{ value: 'configured', label: '沿用渠道配置' }, { value: 'bearer', label: 'Bearer' }, { value: 'x_api_key', label: 'x-api-key' }] })
     if (data.requires_tariff) fields.push(
       { key: 'input', label: '实测输入计费（粒橡皮/百万 Token）' },
       { key: 'output', label: '实测输出计费（粒橡皮/百万 Token）' },
       { key: 'source', label: '实测计费依据', hint: '填写供应商价表或经批准的测试报价。' },
     )
-    if (writable && hasAction(data, 'run_model_test')) editForm(pane, { mode: 'edit', label: batch ? '检测四种协议（4 次文本请求）' : '执行一次模型实测',
-      fields, values: { test_mode: 'default', input_kind: 'text' }, async submit(form, options) {
+    if (writable && hasAction(data, 'run_model_test')) editForm(pane, { mode: 'edit', label: mode === 'batch' ? '检测四种协议（4 次文本请求）'
+      : mode === 'agent' ? '验证流式工具调用（1 次请求）' : '执行一次模型实测',
+      fields, values: { test_mode: 'default', input_kind: 'text', probe_protocol: data.agent_probe_protocols?.[0], probe_auth: 'configured' }, async submit(form, options) {
       const payload = { catalog_item_id: discovered.catalog_item_id, test_mode: form.test_mode ?? 'default',
         ...(form.input_kind === 'image' && { input_kind: 'image' }) }
       if (data.requires_tariff) {
@@ -306,7 +311,9 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
         payload.test_tariff = { input_milli_per_mtok: input, output_milli_per_mtok: output, source_reference: source }
       }
       try {
-        if (!batch) return await api.post(path, payload, { ...options, signal })
+        if (mode === 'single') return await api.post(path, payload, { ...options, signal })
+        if (mode === 'agent') return await api.post(path, { ...payload, probe_profile: 'agent', probe_protocol: form.probe_protocol,
+          ...(form.probe_auth !== 'configured' && { probe_auth: form.probe_auth }) }, { ...options, signal })
         for (const protocol of data.probe_protocols) {
           const result = await api.post(path, { ...payload, probe_protocol: protocol }, {
             idempotencyKey: options.idempotencyKey + '-' + protocol, signal
@@ -316,12 +323,18 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
       }
       catch (error) { throw Error(modelTestReasons[error.detail?.reason] ?? error.message) }
     }, done() { void load() } })
-    if (writable && hasAction(data, 'run_model_test') && data.probe_protocols?.length)
-      pane.foot.append(button(batch ? '返回单项实测' : '四协议检测', () => draw(data, !batch)))
+    if (writable && hasAction(data, 'run_model_test')) {
+      if (mode !== 'single') pane.foot.append(button('返回单项实测', () => draw(data)))
+      else {
+        if (data.probe_protocols?.length) pane.foot.append(button('四协议检测', () => draw(data, 'batch')))
+        if (data.agent_probe_protocols?.length) pane.foot.append(button('验证 Agent 协议', () => draw(data, 'agent')))
+      }
+    }
     const imageLimit = data.image_output_token_limit ? '，图片请求的生成上限为 ' + data.image_output_token_limit + ' 个 Token' : ''
     const imageUsage = data.image_usage_token_limit ? '，图片实测的输入、缓存和输出合计最多计量 ' + data.image_usage_token_limit + ' 个 Token' : ''
-    pane.body.prepend(el('p', 'muted', '文本实测最多生成 ' + data.output_token_limit + ' 个 Token' + imageLimit + imageUsage +
-      '。实际用量计入当前管理员橡皮配额。'))
+    const description = mode === 'agent' ? '验证指定协议能否返回流式工具调用和终态用量。'
+      : '文本实测最多生成 ' + data.output_token_limit + ' 个 Token' + imageLimit + imageUsage + '。'
+    pane.body.prepend(el('p', 'muted', description + '实际用量计入当前管理员橡皮配额。'))
     if (data.blocked_reason) pane.body.append(el('p', 'notice', modelTestReasons[data.blocked_reason] ?? jobReasons[data.blocked_reason] ?? data.blocked_reason))
     if (writable && !data.requires_tariff && hasAction(data, 'run_model_test')) pane.body.append(el('p', 'muted', '本次使用此渠道原始型号已登记的生效费率。'))
     const rows = el('section', 'deployment-section')
@@ -329,6 +342,8 @@ export function modelTestsPanel(pane, api, discovered, writable, signal, back) {
     for (const test of data.items ?? []) {
       const line = el('article', 'deployment-card')
       line.append(el('strong', null, [protocolLabels[test.probe_protocol], modelTestLabel(test), formatDateTime(test.completed_at ?? test.created_at)].filter(Boolean).join(' · ')))
+      if (test.probe_profile === 'agent') line.append(el('p', 'muted', ['流式工具实测',
+        { bearer: 'Bearer', x_api_key: 'x-api-key' }[test.probe_auth]].filter(Boolean).join(' · ')))
       if (test.input_kind === 'image') line.append(el('p', 'muted', '图片实测'))
       if (test.test_mode === noThinking) line.append(el('p', 'muted', modelTestModes[noThinking]))
       if (test.usage) line.append(el('p', null,

@@ -168,10 +168,11 @@ pub(crate) struct Execution {
 
 fn endpoint(route: &Route, path: &str) -> String {
     let base = route.base_url.trim_end_matches('/');
+    let root = base.strip_suffix("/v1").or_else(|| base.strip_suffix("/v1beta")).unwrap_or(base);
     match route.protocol.as_str() {
         "openai_chat" => chat::chat_url(base),
-        "openai_responses" => format!("{}/v1/responses", base.strip_suffix("/v1").unwrap_or(base)),
-        _ => format!("{}{}", base.strip_suffix("/v1").unwrap_or(base), path),
+        "openai_responses" => format!("{root}/v1/responses"),
+        _ => format!("{root}{path}"),
     }
 }
 
@@ -750,14 +751,7 @@ pub fn select_route<'a>(routes: &'a [Route], model: &str) -> Option<&'a Route> {
 
 /// Match the exact name advertised by the contract for a managed WorkBuddy model.
 pub(crate) fn select_workbuddy_route<'a>(routes: &'a [Route], model: &str) -> Option<&'a Route> {
-    select_route(routes, model).filter(|route| {
-        route.protocol == "openai_chat"
-            && if route.model.contains('*') {
-                route.upstream_model.as_deref() == Some(model)
-            } else {
-                route.model == model
-            }
-    })
+    select_managed_desktop_route(routes, model, AgentProtocol::Chat)
 }
 
 /// 忽略入口不支持的上游。相同匹配精度时优先同协议，其他并列沿用原路由顺序。
@@ -787,13 +781,19 @@ fn select_ranked_route<'a>(
 }
 
 pub(crate) fn select_codex_desktop_route<'a>(routes: &'a [Route], model: &str) -> Option<&'a Route> {
-    scoped_desktop_route(routes, model, |protocol| matches!(protocol, "openai_chat" | "openai_responses"))
+    select_managed_desktop_route(routes, model, AgentProtocol::Responses)
 }
 
 pub(crate) fn select_claude_desktop_route<'a>(routes: &'a [Route], model: &str) -> Option<&'a Route> {
+    select_managed_desktop_route(routes, model, AgentProtocol::Messages)
+}
+
+fn select_managed_desktop_route<'a>(routes: &'a [Route], model: &str, protocol: AgentProtocol) -> Option<&'a Route> {
     select_ranked_route(routes, model, |route| {
-        if route.model.ends_with('*') && route.upstream_model.as_deref() != Some(model) { return None; }
-        AgentProtocol::Messages.upstream_priority(&route.protocol)
+        if route.model.ends_with('*') && route.upstream_model.as_deref() != Some(model) {
+            return None;
+        }
+        protocol.upstream_priority(&route.protocol)
     })
 }
 
@@ -2031,9 +2031,14 @@ mod tests {
         wildcard.upstream_model = Some("vendor-approved".into());
         let mut alias = wildcard.clone();
         alias.model = "member-model".into();
-        let config = ConfigSnapshot { routes: vec![wildcard, alias], ..Default::default() };
+        let mut messages = alias.clone();
+        messages.protocol = "anthropic".into();
+        let mut responses = alias.clone();
+        responses.protocol = "openai_responses".into();
+        let config = ConfigSnapshot { routes: vec![messages, wildcard, alias, responses], ..Default::default() };
         let desktop = |name: &str| AgentProtocol::Chat.select_agent_route(&config, name, Some("workbuddy"));
-        assert!(desktop("member-model").is_some());
+        assert_eq!(desktop("member-model").unwrap().protocol, "openai_chat");
+        assert_eq!(select_codex_desktop_route(&config.routes, "member-model").unwrap().protocol, "openai_responses");
         assert!(desktop("vendor-approved").is_some());
         assert!(desktop("vendor-invented").is_none());
         assert!(desktop("vendor-*").is_none());

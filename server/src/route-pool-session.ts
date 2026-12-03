@@ -11,6 +11,8 @@ import type { Store, Transaction } from './store';
  */
 export const ROUTE_POOL_CAPABILITY = 'route_pool.v1';
 export const ROUTE_POOL_EXECUTION_CAPABILITY = 'route_pool.exec.v1';
+export const ROUTE_POOL_NATIVE_PROTOCOLS_CAPABILITY = 'route_pool.native_protocols.v1';
+export const ROUTE_POOL_PROTOCOL_AUTH_CAPABILITY = 'route_pool.protocol_auth.v1';
 export const routePoolLeasePending = () => new ApiError('forbidden', { reason: 'route_pool_lease_pending' });
 /** A device registered for the isolated stage connected without the capability: show needs_upgrade, no legacy fallback. */
 export const unsupportedRoutePool = () => new ApiError('unsupported_capability', { reason: 'route_pool_required' });

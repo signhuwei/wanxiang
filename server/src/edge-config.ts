@@ -7,6 +7,7 @@ import { iso } from './credentials';
 import { encryptEdgeSecret } from './edge-secret';
 import { allowedAgentReleases, artifactDownloadPath, hasPinnedAgentTarget, type DesktopCapabilities } from './agent-catalog';
 import { legacyInputCapabilities } from './model-pool';
+import { latestProtocolProbes } from './model-probe';
 import { decryptProviderSecret } from './provider-secret';
 import { balanceFallbackModels, balanceLabels, balanceNotices, balancePolicyEnabled, balancePolicyMode,
   readBalanceMode, recordBalanceMode } from './policy-balance';
@@ -91,20 +92,18 @@ export function effectiveModelConfig(store: Store, contract: { allowed_models_js
   });
   const verifiedByModel: Record<string,string[]> = {};
   const routes = baseRoutes.flatMap(route => {
-    const evidence = store.system.all<{protocol:string;status:string}>(`SELECT protocol,status FROM (
-      SELECT t.probe_protocol protocol,t.status,row_number() OVER(PARTITION BY t.probe_protocol ORDER BY t.created_at DESC,t.rowid DESC) rank
-      FROM platform_model_tests t JOIN providers p ON p.id=t.provider_id AND p.revision=t.provider_revision
-      JOIN provider_channel_defaults d ON d.provider_id=p.id AND d.account_id=t.account_id AND d.endpoint_id=t.endpoint_id
-      JOIN provider_endpoints e ON e.endpoint_id=d.endpoint_id AND e.current_revision=t.endpoint_revision AND e.status='active'
-      WHERE t.provider_id=? AND t.raw_model=? AND t.probe_protocol IS NOT NULL
-    ) WHERE rank=1`, [route.provider_id,route.upstream_model]);
+    const evidence = latestProtocolProbes(store.system, route.provider_id, route.upstream_model);
     if (!evidence.length) return [route];
-    const verified = evidence.filter(test => test.status === 'succeeded').map(test => test.protocol);
-    verifiedByModel[route.model_id] = verified;
-    const protocols = verified.filter(protocol => protocol !== 'gemini');
+    const passed = evidence.filter(test => test.status === 'succeeded');
+    const verified_protocols = passed.map(test => test.protocol);
+    verifiedByModel[route.model_id] = verified_protocols;
+    const direct = passed.filter(test => test.protocol !== 'gemini').map(({ protocol, auth }) => {
+      const expanded = { ...route, protocol, auth, verified_protocols };
+      if (protocol !== route.protocol) delete expanded.input_capabilities;
+      return expanded;
+    });
     // Preserve the configured legacy route until that protocol has actually been tested.
-    if (!evidence.some(test => test.protocol === route.protocol)) protocols.unshift(route.protocol);
-    return protocols.map(protocol => ({...route, protocol, verified_protocols:verified}));
+    return evidence.some(test => test.protocol === route.protocol) ? direct : [{ ...route, verified_protocols }, ...direct];
   });
   const rates = commerceRates(store, contract, rows.map(row => {
     const agreed = prices.get(row.model_id);

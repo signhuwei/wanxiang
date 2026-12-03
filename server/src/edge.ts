@@ -16,9 +16,10 @@ import { bearer, hash, iso, randomToken } from './credentials';
 import { readPolicyHot } from './policy-data';
 import { requiresPolicyRuntime, type ConfigPublisher } from './edge-config';
 import type { Presence } from './presence';
-import { applyReceipt, observeUnsupported, parseReceipt, ROUTE_POOL_CAPABILITY, ROUTE_POOL_EXECUTION_CAPABILITY, routePoolLeasePending, selectsRoutePool,
+import { applyReceipt, observeUnsupported, parseReceipt, ROUTE_POOL_CAPABILITY, ROUTE_POOL_EXECUTION_CAPABILITY, ROUTE_POOL_NATIVE_PROTOCOLS_CAPABILITY,
+  ROUTE_POOL_PROTOCOL_AUTH_CAPABILITY, routePoolLeasePending, selectsRoutePool,
   sendCurrentTarget, unsupportedRoutePool } from './route-pool-session';
-import { meteredRouteExecution, type RoutingProjector } from './route-projection';
+import { meteredRouteExecution, ProjectionFailure, type RoutingProjector } from './route-projection';
 import type { Device, Store } from './store';
 import { parseDesktopToolTargets, type DesktopToolTargets } from './tool-releases';
 
@@ -179,18 +180,34 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
             if (!live()) return;
             await presence.claim(deviceId, connectionId, ttl);
             if (!live()) { await presence.release(deviceId, connectionId); return; }
+            const offered = Array.isArray(msg.capabilities) ? msg.capabilities : [];
+            const nativeProtocols = routePoolSelected && routePool.productionExecution && offered.includes(ROUTE_POOL_NATIVE_PROTOCOLS_CAPABILITY);
+            const perProtocolAuth = nativeProtocols && offered.includes(ROUTE_POOL_PROTOCOL_AUTH_CAPABILITY);
+            const poolCapabilitiesChanged = await projector?.inputs.setDevicePoolCapabilities?.(tenantId, deviceId, nativeProtocols ? {
+              macDesktop: subscription.macDesktop, windowsDeepseekDesktop: subscription.windowsDeepseekDesktop,
+              windowsWorkbuddyDesktop: subscription.windowsWorkbuddyDesktop, codexDesktop: subscription.codexDesktop,
+              claudeDesktop: subscription.claudeDesktop,
+              ...(perProtocolAuth && { perProtocolAuth }),
+            } : null, canWrite);
+            if (!live()) return;
             clearTimeout(timer);
             state = 'ready';
             send({ type: 'welcome', re: msg.id, device_id: deviceId, user_id: userId, tenant_id: tenantId,
               server_time: iso(now()), ack_seq: ackCursor(store.tenant(tenantId), deviceId), heartbeat_ms: heartbeatMs,
               ...(routePoolSelected && { capabilities: routePool.productionExecution
-                ? [ROUTE_POOL_CAPABILITY, ROUTE_POOL_EXECUTION_CAPABILITY] : [ROUTE_POOL_CAPABILITY] }) });
+                ? [ROUTE_POOL_CAPABILITY, ROUTE_POOL_EXECUTION_CAPABILITY, ...(nativeProtocols ? [ROUTE_POOL_NATIVE_PROTOCOLS_CAPABILITY] : []),
+                  ...(perProtocolAuth ? [ROUTE_POOL_PROTOCOL_AUTH_CAPABILITY] : [])]
+                : [ROUTE_POOL_CAPABILITY] }) });
             timer = setTimeout(tick, heartbeatMs);
             if (routePoolSelected && projector) {
             // The device requests a lease after applying its persisted target.
               const resend = () => sendCurrentTarget(store, projector, tenantId, deviceId, now(), live, send).then(() => {});
               routeSessions.set(deviceId, { live, resend });
               diag.connect(deviceId, tenantId, send, live);
+              if (poolCapabilitiesChanged) {
+                try { await projector.project(tenantId, deviceId, now(), { notify: false }); }
+                catch (error) { if (!(error instanceof ProjectionFailure)) throw error; }
+              }
               await resend();
               return;
             }
