@@ -138,7 +138,9 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 
 ## 成员洞天
 
-成员网页在「我的工作」读取 `/caves` 的服务端动作。首个第一方发行使用现有 Tooth v1 的 `skill` 形态。平台发布 `onex-dongtian@1.0.0` 后，在成员有效合约的 `access.tools` 签发该发行。Server 核对发布状态、精确制品摘要和可用性。人工网页操作可以没有 Agent、模型和执行设备。Agent 装配继续按现有目标与平台筛选。可用 `bun server/src/dongtian/tooth.ts > /tmp/onex-dongtian.json` 构建制品，上传产生的原始字节，选择 `delivery=selected`，目标为 Claude Code、Codex。新发行的制品包含 SKILL.md 和模板定义；网页与 Server 命令处理器随本次产品版本交付。
+成员网页在「我的工作」读取 `/caves` 的服务端动作。平台先发布第一方 Tooth v1 的 `skill` 发行，再在成员有效合约的 `access.tools` 签发该发行。人工网页操作可以没有 Agent、模型和执行设备。Server 核对已签发的发行 ID、受信名称和版本、精确制品摘要、发布状态和制品可用性。Agent 的安装另按目标、设备和授权筛选。
+
+`onex-dongtian@1.0.0` 的目标为 Claude Code、Codex CLI。`1.0.1` 增加 Kimi Code CLI 的技能装配，两版使用同一制品。旧租户可继续沿用已签的 1.0.0。要启用新目标，发布 1.0.1 并在合约中选择新发行，同名两版不能同时签给同一适用宿主。运行 `bun server/src/dongtian/tooth.ts --release-metadata` 获得用于登记新发行的 JSON，运行 `bun server/src/dongtian/tooth.ts > /tmp/onex-dongtian.json` 构建上传的原始字节。技能与模板取自同一个 [Agent Plugins 1.0 标准包](../server/src/dongtian/plugin/plugin.json)。成员网页与 Server 命令处理器随产品版本交付。任务委派的可执行宿主仍见本契约的委派接口。
 
 | 方法及路径 | 语义 |
 | --- | --- |

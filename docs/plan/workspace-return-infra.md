@@ -125,3 +125,5 @@ Skill 向模型说明工作方法，MCP 使 Agent 能调用工具或取材料，
 本分支实现了第一方洞天命令处理器和成员 Web 页面，Tooth 制品携带 skill 与模板。安装第二个独立业务包、自定义事件订阅，以及两台独立物理设备的原生 Agent 全流程，仍按通用能力包的验收条件跟进。
 
 复跑 Mac 原生委派时，将 `ONEX_POC_DAEMON`、`ONEX_CLI` 指向同一构建的 onexd 和 onex，将 `ONEX_POC_CLAUDE`、`ONEX_POC_CODEX` 指向原生 Agent 可执行文件。在仓库根目录运行 `bun --no-env-file tests/e2e/workspace-return.ts --create-cave --delegate`。
+
+后续对七类宿主逐项核对了 skill、MCP、hook 与版本限制，并以原厂 Claude、Codex 和 Kimi 复验技能。各自走过的安装与调用路径、受管资格和下一轮验收见 [Tooth 跨 Agent 适配](../specs/tooth-agent-portability.md)。

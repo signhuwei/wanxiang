@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "onex-dongtian",
+  "version": "1.0.0",
+  "description": "在 OneX 组织洞天讨论、个人委托与多人评审，指导成员选取共享材料和绑定工作位置。",
+  "extensions": {
+    "com.onec-ai.onex": {
+      "release": {
+        "version": "1.0.1",
+        "kind": "skill",
+        "agents": ["claude-code", "codex", "kimi-code"],
+        "delivery": "selected"
+      }
+    }
+  }
+}

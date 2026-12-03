@@ -169,6 +169,8 @@ Linux x64 的受管 Claude Code、Codex 和 Kimi Code 可使用可执行 stdio M
 
 支持桌面 Tooth 的 Edge 在 `hello` 中声明 `tooth_v1: true` 以及 `desktop_tool_targets`，例如 `{"deepseek-desktop":["skill"]}`。Server 对每项工具分别取发行目标、生效 Agent、设备平台、已下发的受管发行及客户端声明的工具种类的交集。缺少声明的设备继续接收同一发行中匹配的 CLI 目标。空交集省略该项工具。客户端按本机工具适配清单校验，不支持的工具类型不能用于启动。
 
+第一方洞天 skill 使用 Agent Plugins 1.0 源目录生成以上 Tooth v1 发行。各受管宿主支持的组件、已取得的原生证据，以及下一版清单对安装、部署和运行的设计要求见 [Tooth 跨 Agent 适配](../docs/specs/tooth-agent-portability.md)。
+
 ### 实现时的接口字段
 
 服务端的适配器 ID 是 `seats.limit`、`access.agents`、`access.models`、`access.tools`、`lease.minutes`、`lease.budget`、`quota.distribution`、`quota.monthly`、`balance.warn`、`balance.restrict`、`balance.fallback_models`、`billing.discount` 与 `observation.{admin,group_admin}.{summary,content}`。每项使用 ABI 1。支持的目录名为 `agents`、`models`、`tools`。

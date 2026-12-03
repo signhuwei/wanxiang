@@ -1,0 +1,35 @@
+{
+  "client": "opencode",
+  "version": "1.19.6",
+  "platform": "darwin/arm64",
+  "scope": "isolated native host, loopback provider",
+  "binary_sha256": "caf965f08f58574a79a9b5b579856d1cf443e8ed55d310e3529ddd5ae8cf5698",
+  "skill_root": ".agents/skills/onex-dongtian",
+  "skill_sha256": "62912d4c67efaa07bded17d36b5f387d7c530a36eaf1be05b3cca2e19cbbf3be",
+  "skill_discovered": true,
+  "skill_body_read": true,
+  "mcp_tool": "onexport_identify",
+  "stdio_probe_sha256": "cbc047e934e034b98a8ebd7209b3f8f28146b09ddf03f8416bcbd888c8edc863",
+  "mcp_nonce_result_verified": true,
+  "mcp_descriptor_sha256": "6a3a9ddbc6cb79a39031e455d4daf6186a5fc7539eba784f2e3d2ecac0fed42b",
+  "native_tool_hooks": [
+    {
+      "at": "before",
+      "tool": "skill"
+    },
+    {
+      "at": "after",
+      "tool": "skill"
+    },
+    {
+      "at": "before",
+      "tool": "onexport_identify"
+    },
+    {
+      "at": "after",
+      "tool": "onexport_identify"
+    }
+  ],
+  "original_session_resumed": true,
+  "absent_after_removal": true
+}

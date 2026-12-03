@@ -3,7 +3,7 @@ import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import { hasCavePackage, requireTaskCave } from './cave-package';
 import { onStandaloneTaskAccepted } from './cave-creation-rule';
-import caveTemplates from './dongtian/templates.json';
+import { caveTemplates } from './dongtian/tooth';
 import { decodeMemberBundle } from './member-task-bundle';
 import { hash, iso } from './credentials';
 import { enumField, expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';

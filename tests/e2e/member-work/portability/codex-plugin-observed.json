@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-04",
+  "environment": "macOS 26.6.2 arm64, isolated local marketplace and temporary user home",
+  "validation": {
+    "schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+    "schema_sha256": "0a4aad95ce337878ad38802ebf0daa3fde76abe3f65400c86bcbb1ec0b3ab883",
+    "validator": "Ajv 8.18.0, JSON Schema Draft 2020-12",
+    "manifest_sha256": "f00fc92e81b0adc46f8cb537e470e17e49b1c42e9731a299f5ae4afe2375f291",
+    "valid": true,
+    "invalid_name_control": {"name": "bad--name", "valid": false, "instance_path": "/name"}
+  },
+  "native_client": {
+    "client": "codex-cli 0.164.0",
+    "package_version": "1.0.0",
+    "discovery": "plugin list --available --json",
+    "installed": true,
+    "enabled": true,
+    "rpc": "skills/list",
+    "listed_skill": "onex-dongtian:onex-dongtian",
+    "installed_skill_sha256": "62912d4c67efaa07bded17d36b5f387d7c530a36eaf1be05b3cca2e19cbbf3be",
+    "listed_after_removal": false
+  },
+  "scope": "Portable skill package. Local Codex plugin discovery, install, skills/list and uninstall. No model call or Tooth Edge distribution in this check."
+}

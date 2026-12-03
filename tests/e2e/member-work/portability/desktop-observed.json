@@ -1,0 +1,40 @@
+{
+  "observed_on": "2026-12-04",
+  "platform": "darwin/arm64",
+  "workbuddy": {
+    "managed_version": "5.3.8",
+    "managed_cdhash": "71014f97334210d014d63b464caff4dd07f3f7f2",
+    "installed_version": "5.3.3",
+    "installed_identifier": "com.workbuddy.workbuddy",
+    "installed_team_id": "FN2V63AD2J",
+    "installed_cdhash": "d54febf73ee471447fa40309c6f43288e2faf17a",
+    "codesign_verify_strict": "failed: extra editor_sdk.log in a sealed resource directory",
+    "qualified_container_found_locally": false,
+    "installed_engine_path_in_bundle": "Contents/Resources/app.asar.unpacked/cli/dist/codebuddy.js",
+    "installed_engine_sha256": "5b765c89655b23844dc702e8e816c6630f1ff53ab409918f6d481bd9f0836874",
+    "probe": {
+      "scope": "Embedded engine invoked directly in disposable profiles, outside the managed GUI",
+      "isolation": "No network, home directory or keychain access. Writable space was limited to the temporary profile.",
+      "control": "Empty CODEBUDDY_SESSION_SKILL_DIRS directory",
+      "candidate": "Same directory layout with copies of SKILL.md and templates.json from the Dongtian skill",
+      "transport": "ACP stdio",
+      "args": ["--acp"],
+      "method_results_in_both_profiles": {
+        "initialize": { "protocolVersion": 1 },
+        "session/new": "No session ID or command catalogue observed within 15 seconds"
+      },
+      "skill_discovery_confirmed": false,
+      "model_called": false,
+      "managed_gui_launched": false
+    }
+  },
+  "deepseek-desktop": {
+    "managed_version": "0.2.1-rc.3",
+    "managed_dmg_sha256": "0c2217c2c9110d0b5104af8eb4df55f214239405d079d0a83e30080ce1cbd1e1",
+    "qualified_container_found_locally": false,
+    "adapter_test": "node --test edge/onexd/tests/deepseek-session.test.mjs",
+    "adapter_test_passed": true,
+    "managed_gui_launched": false,
+    "dongtian_skill_discovery_confirmed": false
+  }
+}

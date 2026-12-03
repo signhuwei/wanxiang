@@ -80,7 +80,7 @@ export async function caveFlowFixture() {
       const release=await enableCavePackage(service,tenantId,platform.token);
       return {release,platformToken:platform.token as string};
     }
-    return { tenantId, call, member, report, close, enable, get store(){ return service.store; },
+    return { tenantId, call, member, report, close, enable, get store(){ return service.store; }, get url(){ return service.server.url; },
       restart: async () => { await service.close(); service = await start(); } };
   } catch(error) { await close(); throw error; }
 }

@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from 'hono';
 import { ApiError } from './api';
-import { caveArtifactSha, caveTool } from './dongtian/tooth';
+import { caveTool, issuedCaveSkillSha, legacyCaveTool } from './dongtian/tooth';
 import { pagination, tenantActor, type ManagementOptions } from './management';
 import { readPolicyHot } from './policy-data';
 import type { Store, Transaction } from './store';
@@ -14,9 +14,9 @@ export function hasCavePackage(store: Store, dataDir: string, sql: Reader, user:
   // A human can use the member web app with no model or Agent assigned.
   // Agent launch still applies the ordinary Tooth device and Agent eligibility checks.
   const release = store.system.get<{sha256: string; size: number}>(`SELECT sha256,size FROM tool_releases
-    WHERE kind=? AND name=? AND version=? AND sha256=? AND status='published' AND delivery IS NOT NULL
+    WHERE kind=? AND name=? AND version IN (?,?) AND sha256=? AND status='published' AND delivery IS NOT NULL
       AND id IN (SELECT value FROM json_each(?))`,
-  [caveTool.kind,caveTool.name,caveTool.version,caveArtifactSha,policy.tool_release_ids_json]);
+  [caveTool.kind,caveTool.name,legacyCaveTool.version,caveTool.version,issuedCaveSkillSha,policy.tool_release_ids_json]);
   return !!release && hasToolArtifact(store,dataDir,release);
 }
 

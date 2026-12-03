@@ -1,0 +1,26 @@
+{
+  "host": "kimi-code",
+  "version": "2.3.0",
+  "platform": "darwin/arm64",
+  "binary_sha256": "33eb2b6201ec4864daba89f57e4913126b483fdbe22d70411691ef7dbfca190d",
+  "model": "loopback fake upstream",
+  "tooth_artifact_sha256": "8651153d70d8d3c1f0e94c50abc2b08f0245c9da8079ca2ff5c5ee45293e7072",
+  "control_version": "1.0.0",
+  "control_skill_installed": false,
+  "control_model_calls": 1,
+  "signed_version": "1.0.1",
+  "signed_targets": [
+    "claude-code",
+    "codex",
+    "kimi-code"
+  ],
+  "installed_files": [
+    "SKILL.md",
+    "templates.json"
+  ],
+  "signed_model_calls": 2,
+  "revoked_next_launch_skill_installed": false,
+  "revoked_model_calls": 1,
+  "skill_body_observed_at_upstream": true,
+  "scope": "native skill qualification"
+}

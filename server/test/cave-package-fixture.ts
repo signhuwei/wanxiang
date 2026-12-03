@@ -1,27 +1,40 @@
 import { expect } from 'bun:test';
 import { caveArtifact, caveTool } from '../src/dongtian/tooth';
 
-// Start with an actual published Tooth and sign it into the test tenant via the platform API.
-export async function enableCavePackage(service: {server: {url: URL}}, tenant: string, platformToken: string) {
-  const request = async (path: string, status: number, body?: object | string, method = body ? 'POST' : 'GET') => {
-    const response = await fetch(new URL('/v1/platform/'+path,service.server.url), { method,
+type SkillRelease = Omit<typeof caveTool, 'version'|'agents'> & { version: string; agents: readonly string[] };
+
+// Use the same release and policy endpoints as the platform UI.
+export function cavePublisher(url: URL, tenant: string, platformToken: string) {
+  async function request(path: string, status: number, body?: object | string, method = body ? 'POST' : 'GET') {
+    const response = await fetch(new URL('/v1/platform/'+path,url), { method,
       headers: {Authorization:'Bearer '+platformToken, 'Content-Type':'application/json', 'Idempotency-Key':crypto.randomUUID()},
       body: typeof body === 'string' ? body : JSON.stringify(body) });
     const value = await response.json() as {id:string;revision:number;platform_revision:number;policy_revision:number};
     expect(response.status,path+' '+JSON.stringify(value)).toBe(status);
     return value;
-  };
-  const draft = await request('tool-releases',201,caveTool);
-  const tool = 'tool-releases/'+draft.id;
-  const uploaded = await request(tool+'/artifact?revision='+draft.revision,200,caveArtifact,'PUT');
-  const published = await request(tool+'/publish',200,{revision:uploaded.revision});
-  const policy = 'policy/contracts/'+tenant;
-  const current = await request(policy,200);
-  const values = {'access.tools':[draft.id],'access.agents':['codex','claude-code'],'session.share':true,'seats.limit':10};
-  await request(policy+'/signatures',201,{
-    expected_platform_revision:current.platform_revision,expected_policy_revision:current.policy_revision,
-    base_revision:current.platform_revision || null,reason:'Test the Dongtian member work flow',
-    entries:Object.entries(values).map(([id,adjustment])=>({clause_ref:{id,version:1},template_ref:null,adjustment})),
-  });
-  return published;
+  }
+  async function publish(metadata: SkillRelease, artifact = caveArtifact) {
+    const draft = await request('tool-releases',201,metadata);
+    const path = 'tool-releases/'+draft.id;
+    const uploaded = await request(path+'/artifact?revision='+draft.revision,200,artifact,'PUT');
+    return request(path+'/publish',200,{revision:uploaded.revision});
+  }
+  async function sign(releases: string[], agents: readonly string[]) {
+    const policy = 'policy/contracts/'+tenant;
+    const current = await request(policy,200);
+    const values = {'access.tools':releases,'access.agents':agents,'session.share':true,'seats.limit':10};
+    await request(policy+'/signatures',201,{
+      expected_platform_revision:current.platform_revision,expected_policy_revision:current.policy_revision,
+      base_revision:current.platform_revision || null,reason:'Test the Dongtian member work flow',
+      entries:Object.entries(values).map(([id,adjustment])=>({clause_ref:{id,version:1},template_ref:null,adjustment})),
+    });
+  }
+  return { publish, sign };
+}
+
+export async function enableCavePackage(service: {server: {url: URL}}, tenant: string, platformToken: string) {
+  const publisher = cavePublisher(service.server.url,tenant,platformToken);
+  const release = await publisher.publish(caveTool);
+  await publisher.sign([release.id],['codex','claude-code']);
+  return release;
 }

@@ -15,6 +15,7 @@ const model = 'gpt-5.4';
 type WorkspaceRow = { id: string; display_name: string; session_count: number };
 type SessionRow = { id: string; agent: string };
 const hosts = ['claude-code', 'codex'] as const;
+const cliPaths = { 'claude-code': 'ONEX_POC_CLAUDE', codex: 'ONEX_POC_CODEX', 'kimi-code': 'ONEX_POC_KIMI' } as const;
 const env = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8', GIT_CONFIG_NOSYSTEM: '1' };
 function run(args: string[], cwd: string) {
   const command = Bun.spawnSync(args, { cwd, env: { ...env, HOME: cwd }, stdout: 'pipe', stderr: 'pipe' });
@@ -49,7 +50,7 @@ export function ipc(home: string, request: object): Promise<any> {
   });
 }
 export async function foundation(root: string, origin: string, cleanup: (() => unknown)[],
-  selectedHosts: readonly (typeof hosts[number])[] = hosts) {
+  selectedHosts: readonly (keyof typeof cliPaths)[] = hosts) {
   const home = join(root, 'edge');
   const dataDir = join(root, 'server');
   const daemon = realpathSync(process.env.ONEX_POC_DAEMON!);
@@ -80,10 +81,10 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
   await api('/auth/code', undefined, { target: employeeTarget });
   const employee = await api('/auth/login', undefined, { target: employeeTarget, code: codes.get(employeeTarget), invite_code: inviteCode, kind: 'desktop' });
   const scoped = await api('/auth/select-tenant', employee.token, { tenant_id: tenantId });
-  const cli: { agent: typeof hosts[number]; id: string; version: string; sha256: string }[] = [];
+  const cli: { agent: keyof typeof cliPaths; id: string; version: string; sha256: string }[] = [];
   mkdirSync(join(dataDir, 'agent-artifacts'), { recursive: true });
   for (const agent of selectedHosts) {
-    const path = realpathSync(process.env[agent === 'codex' ? 'ONEX_POC_CODEX' : 'ONEX_POC_CLAUDE']!);
+    const path = realpathSync(process.env[cliPaths[agent]]!);
     const bytes = Bun.file(path);
     const hasher = new Bun.CryptoHasher('sha256');
     for await (const chunk of bytes.stream()) hasher.update(chunk);
@@ -129,7 +130,7 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
     const release = await enableCavePackage(service, tenantId, token);
     return { user: account.user.id as string, token: reviewer.token as string, release: release.id, port: service.server.port! };
   }
-  return { version, home, db, cli, sign, owner: owner.token as string, worker: scoped.token as string,
+  return { version, home, db, cli, sign, platformToken:token as string, owner: owner.token as string, worker: scoped.token as string,
     workerId: employee.user.id as string, api, request, enableCaveReview, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
     login: () => ipc(home, {cmd: 'login',token: dev.device_token}) };
 }

@@ -1,0 +1,28 @@
+{
+  "vendor": "Hermes Agent v0.11.0 (2026.4.23)",
+  "release_git": "90a3e73daf18448ee5239b1e19d92ded0dbc77ae",
+  "system": "Darwin",
+  "arch": "arm64",
+  "root_plugin_listed": false,
+  "native_hook": {
+    "manifest": "plugin.yaml",
+    "event": "post_tool_call",
+    "source": "model_tools.handle_function_call",
+    "observed_tool": "mcp_onexport_identify",
+    "result_and_call_id_verified": true,
+    "calls": 1
+  },
+  "skill_sha256": "62912d4c67efaa07bded17d36b5f387d7c530a36eaf1be05b3cca2e19cbbf3be",
+  "mcp_manifest_sha256": "6a3a9ddbc6cb79a39031e455d4daf6186a5fc7539eba784f2e3d2ecac0fed42b",
+  "probe_sha256": "cbc047e934e034b98a8ebd7209b3f8f28146b09ddf03f8416bcbd888c8edc863",
+  "active": {
+    "skill_listed": true,
+    "tool_listed": true,
+    "skill_body_match": true,
+    "tool_result": "Darwin/arm64 b8634caddba1b91e816c5b0d"
+  },
+  "after_removal": {
+    "skill_listed": false,
+    "tool_listed": false
+  }
+}
