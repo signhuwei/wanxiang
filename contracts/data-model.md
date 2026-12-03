@@ -30,13 +30,23 @@ v0.15 的合约模板、平台合约、租户配置和有效投影见[能力合�
 | `lease_operations` | device_id、op_id、lease_id、used_milli（实报续租快照）、result_json |
 | `devices` | id、user_id、name、os、arch、edge_version、public_key、token_hash、token_expires_at、last_seen_at、status |
 | `invites` | code_hash、role、group_id、max_uses、used、expires_at、created_by |
-| `agent_sessions` | id、device_id、user_id、agent、agent_version、model、started_at、ended_at、event_count、cost_milli |
+| `workspaces` | id、device_id、user_id、display_name、canonical_root_hash。ID 由 Server 首次登记时生成 |
+| `workspace_locations` | device_id、user_id、root_hash、workspace_id。同一租户、设备、成员下的目录摘要只指向一个空间 |
+| `agent_sessions` | id、device_id、user_id、agent、agent_version、model、started_at、ended_at、event_count、cost_milli、workspace_id、workspace_source、workspace_legacy_hash |
 | `session_events` | device_id、seq、session_id、kind、at、payload_json；主键 (device_id, seq) |
 | `usage` | device_id、seq、request_id、session_id、model_id、input/output/cache_read/cache_write_tokens、cost_milli、status、at |
 | `diag_jobs` | id、device_id、kind、status、object_key、requested_by、at |
 | `audit` | id、actor、action、target、detail_json、at |
 
 `ledger.kind=overage_pending` 只记录超过租约额度的正差额。该行用相同的 `lease_id` 和 `request_ref` 关联本次结算，可单独核对，不计入租户余额、已预留或本月消耗。单请求的真实金额仍保存在 `usage.cost_milli`。
+
+## 工作空间与历史会话（租户迁移 027）
+
+同一成员在同一设备上的多个 Agent 可以把独立会话归到同一工作空间。Edge 从可靠的工作目录发送目录摘要和可选末级名称，Server 分配 `wsp_` 开头的不透明 ID。归属独立于工具调用的当前目录、安装的能力包、消息正文和计费事实。
+
+历史回填按原始启动或恢复事件的证据归档。旧版 Claude Code、Codex CLI 和 Kimi Code 的有效启动目录摘要可直接匹配。其他旧 Agent 的摘要须有同一成员、同一设备的独立目录证据佐证。证据缺失、互相冲突或只剩已清理正文的历史记录继续保留。数据库用空的 `workspace_id` 表示未确认归属，读取接口用 `unassigned` 表示该组。`workspace_source` 记录新 Edge 声明、旧 CLI 启动摘要、经佐证归属或本人手动归档。手动归档优先于后到的自动声明。
+
+迁移及归档保留原会话 ID、事件序列、时间和用量。历史迁移在同一事务内提交版本号和归属。运行中补归属或人工改归属会更新会话版本，避免过期编辑覆盖新结果。
 
 ## 权威与索引（v0.1）
 
