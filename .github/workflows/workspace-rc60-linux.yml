@@ -1,0 +1,36 @@
+name: Build and test OneX rc60 Linux CLI
+on:
+  push:
+    branches: [build/workspace-rc60-linux]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      SOURCE_SHA: 418398e45a1148f6505c299378dac262c8c21e6c
+      VERSION: 0.1.0-rc60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 418398e45a1148f6505c299378dac262c8c21e6c
+          persist-credentials: false
+      - name: Build Linux x64 and exercise the packaged CLI
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          output="$RUNNER_TEMP/onex-release"
+          mkdir "$output"
+          python3 deploy/cli/build-edge-target.py "$SOURCE_SHA" "$VERSION" --output "$output"
+          installer="OneX-CLI-$VERSION-linux-x64.sh"
+          bash deploy/cli/smoke-linux.sh "$output/$installer" "$VERSION"
+          cd "$output"
+          sha256sum "$installer" > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: onex-rc60-linux-x64
+          path: ${{ runner.temp }}/onex-release/
+          if-no-files-found: error
+          retention-days: 7
