@@ -47,6 +47,21 @@ test('end of list: null next_cursor disables forward nav', () => {
   expect(p.next()).toBe(false)
 })
 
+test('a refreshed page replaces expired downstream cursors', () => {
+  const p = createPager()
+  p.applyResult('old-2')
+  p.next()
+  p.applyResult('old-3')
+  p.prev()
+  p.applyResult('new-2')
+  p.next()
+  expect(p.cursor()).toBe('new-2')
+  expect(p.canNext()).toBe(false)
+  p.prev()
+  p.applyResult(null)
+  expect(p.canNext()).toBe(false)
+})
+
 test('reset drops all cursor history (query or filter changed)', () => {
   const p = createPager()
   p.applyResult('c2')

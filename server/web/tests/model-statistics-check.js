@@ -80,6 +80,7 @@ try {
   await page.getByRole('table', { name: '每日统计', exact: true }).waitFor()
   await page.getByRole('table', { name: '按 Agent 统计', exact: true }).waitFor()
   await page.getByRole('link', { name: '监察', exact: true }).click()
+  await page.getByRole('button', { name: '人员视图', exact: true }).click()
   await page.getByRole('row').filter({ hasText: memberName }).getByRole('button', { name: '查看', exact: true }).click()
   await page.getByRole('link', { name: '按模型统计', exact: true }).click()
   assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('user_id'), memberId)

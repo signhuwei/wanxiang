@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { day, hash, iso, randomToken } from '../../src/credentials.ts'
 import { indexDevice } from '../../src/store.ts'
 
-export async function checkLiveObservation({app, seed, page, target, capture, summaryOnly}) {
+export async function checkLiveObservation({app, seed, page, capture, summaryOnly, peopleView}) {
   const { tenantId, userId } = seed
   const device = 'dev_'+crypto.randomUUID(), session = 'ses_'+crypto.randomUUID(), token = randomToken()
   const db = app.store.tenant(tenantId)
@@ -24,11 +24,23 @@ export async function checkLiveObservation({app, seed, page, target, capture, su
   async function bounded(p){let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Edge handshake/ack timeout')),5000)})])}finally{clearTimeout(timer)}}
   try {
     await bounded(ready.promise)
-    send({type:'events',id:'initial',batch:[event(1,'session_start',{agent:'claude-code',model:'integration-model'}),event(2,'gap',{reason:'测试源截短',offset:128})]})
+    const metadata = { agent:'claude-code', model:'integration-model' }
+    if (!summaryOnly) metadata.workspace = { root_hash:'abc12345'.repeat(8), name:'联调项目' }
+    send({type:'events',id:'initial',batch:[event(1,'session_start',metadata),event(2,'gap',{reason:'测试源截短',offset:128})]})
     await bounded(ack.promise)
     await page.getByRole('link',{name:'监察',exact:true}).click()
     await page.getByText('实时更新已连接',{exact:true}).waitFor()
-    await page.locator('tr.clickable').filter({hasText:target}).click()
+    await page.getByRole('heading', {name:'工作空间台账'}).waitFor()
+    if (peopleView) {
+      await page.getByRole('button',{name:'人员视图',exact:true}).click()
+      await page.locator('tr[data-key="'+userId+'"]').click()
+    } else {
+      const workspaceName = summaryOnly ? '未关联工作空间' : metadata.workspace.name
+      await page.getByRole('row').filter({hasText:workspaceName}).click()
+    }
+    const observed = page.locator('tr[data-key="'+session+'"]')
+    await observed.getByText(device,{exact:true}).waitFor()
+    await observed.getByText(userId,{exact:true}).waitFor()
     if (summaryOnly) {
       const sessionsRow=page.locator('tr').filter({has:page.getByText('integration-model',{exact:true})})
       let bodyRequests=0

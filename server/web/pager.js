@@ -18,7 +18,10 @@ export function createPager(snapshot) {
     canNext() { return pageStarts[page + 1] !== undefined || lastNext != null },
     applyResult(nextCursor) {
       lastNext = nextCursor ?? null
-      if (lastNext != null && pageStarts[page + 1] === undefined) pageStarts[page + 1] = lastNext
+      if ((pageStarts[page + 1] ?? null) !== lastNext) {
+        pageStarts.length = page + 1
+        if (lastNext != null) pageStarts.push(lastNext)
+      }
     },
     next() {
       if (!this.canNext()) return false

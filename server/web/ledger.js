@@ -21,6 +21,7 @@ export function createLedger(host, {
   signal: routeSignal,
   onOpen,           // (item) => void；有对应 action 时行可点击
   openAction = 'read',
+  openLabel = '查看',
   noOpenText = '',
   onCreate,         // () => void；提供后工具栏出现“新建”
   createLabel = '新建',
@@ -136,7 +137,7 @@ export function createLedger(host, {
     const action = tr.children[columns.length]
     if (previous && Boolean(previous.actions?.includes?.(openAction)) === Boolean(canRead)) return
     action.replaceChildren()
-    if (canRead) action.appendChild(el('button', 'link', '查看'))
+    if (canRead) action.appendChild(el('button', 'link', openLabel))
     else if (noOpenText) action.appendChild(el('span', 'muted', noOpenText))
   }
 

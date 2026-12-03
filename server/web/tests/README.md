@@ -46,6 +46,12 @@ Server 绑定在 `127.0.0.2`（仍是本机回环）而不是 `127.0.0.1`，因�
 
 `/download` 当前依赖 `server/src/server.ts` 的静态路由（本脚本之外，不在 `server/web` 范围内）；该路由落地前，本脚本用 `page.route` 把 `/download` 映射到磁盘上的 `download.html`，先验证页面本身。
 
+### 工作空间监察
+
+`bun --no-env-file server/web/tests/observe-workspaces-check.js` 使用本机 Chrome 打开默认监察入口，拦截工作空间和会话列表及 SSE。覆盖同名空间、跨 Agent、未关联历史、只读摘要、双层分页、共同筛选、正文增量和人员视图。下方真实 Server 检查覆盖 Edge 回流和读取审计。
+
+夹具同时验证重归档的授权入口、版本冲突、丢失响应后的同键重试，以及操作期间的正文请求数。追加 `--people` 到下方的 `--observe-only` 命令，可经人员视图复用同一组真实回流与审计断言。
+
 ### 真实监察延迟
 
 运行 `bun server/web/tests/workspace-check.js --observe-only`（可追加已有截图目录，或加 `--summary-only` 检查只有摘要权限的账号）。脚本在隔离租户中授权 admin 阅读其他成员正文，模拟一个 Edge 完成 WS 握手，并通过真实 `/v1/edge/ws` 发出一条唯一的 `assistant_message`。用同一单调时钟从发送前计时，到 Chrome 阅读区出现该正文并经过两次 `requestAnimationFrame`；超过 5000 ms 测试失败。随后检查 usage 增量、待结算提示、无重复正文和读取审计。`observe-real.png` 来自这个链路；离线脚本不提供模拟监察。这个单样本不能替代真机或负载验收。

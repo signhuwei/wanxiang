@@ -40,7 +40,8 @@ try {
     const path = new URL(route.request().url()).pathname
     if (path.startsWith('/v1/')) return route.continue()
     const file = Bun.file(new URL('..' + (path === '/' ? '/index.html' : path), import.meta.url))
-    return route.fulfill({ status: await file.exists() ? 200 : 404, contentType: file.type, body: await file.exists() ? await file.text() : '' })
+    if (!await file.exists()) return route.fulfill({ status: 404 })
+    return route.fulfill({ contentType: file.type, body: Buffer.from(await file.arrayBuffer()) })
   })
   const button = name => page.getByRole('button', { name, exact: true })
   const link = name => page.getByRole('link', { name, exact: true })
@@ -78,7 +79,7 @@ try {
     await page.getByPlaceholder('6 位验证码').fill(code)
     await button('登录').click()
     await page.waitForURL(/#\/tenant\/members$/)
-    await checkLiveObservation({app,seed,page,target,capture,summaryOnly})
+    await checkLiveObservation({app,seed,page,capture,summaryOnly,peopleView:process.argv.includes('--people')})
     assert.deepEqual(errors, [])
   } else if (process.argv.includes('--issues-only')) {
     const user = app.store.system.get('SELECT owner_user_id FROM tenants WHERE id=?',[seed.tenantId])
@@ -253,7 +254,7 @@ try {
   assert.equal(await currentClause('管理员查看正文').innerText(), summaryOnly ? '关闭' : '允许')
   assert.equal(await currentClause('组管查看摘要').innerText(), '关闭')
   assert.equal(await button('编辑租户配置').count(), 0)
-  await checkLiveObservation({app,seed,page,target,capture,summaryOnly})
+  await checkLiveObservation({app,seed,page,capture,summaryOnly})
   assert.deepEqual(errors, [])
   console.log('真实 Server：登录、成员筛选、分组、邀请码、平台目录、倍率、租户合约和充值通过')
   }

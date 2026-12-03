@@ -445,7 +445,8 @@ function route() {
     else if (hash === '#/tenant/devices') devicesPage(ws, api, lifecycle.signal, mockOn)
     else if (hash === '#/tenant/observe') {
       const view=el('div','policy-tabs-root');ws.append(view)
-      mountTabs(view,[['sessions','会话监察',(area,local)=>observePage(area,api,session,local)],
+      mountTabs(view,[['workspaces','工作空间',(area,local)=>observePage(area,api,session,local)],
+        ['people','人员视图',(area,local)=>observePage(area,api,session,local,'people')],
         ['shared','分享给我',(area,local)=>sharedSessions(area,api,local)]],signal)
     }
     else if (pageHash === '#/tenant/statistics') statisticsPage(ws, api, signal, new URLSearchParams(parameters).get('user_id'))

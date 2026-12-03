@@ -231,6 +231,17 @@ tr.clickable { cursor: pointer; }
   display: flex; justify-content: flex-end; gap: 8px; flex: none; background: var(--canvas);
 }
 .observe-status { display:flex; align-items:center; gap:10px; padding:6px 16px; border-bottom:1px solid var(--line); }
+.observe-filters { flex: none; padding: 6px 16px; border-bottom: 1px solid var(--line); }
+.observe-filters summary { cursor: pointer; width: fit-content; color: var(--green-dark); }
+.observe-filters form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 8px 0 2px; max-height: 30vh; overflow: auto; }
+.observe-filters label { display: grid; gap: 3px; color: var(--muted); }
+.observe-filters input:not([type=datetime-local]) { width: 145px; }
+.observation .child-ledger { display: flex; flex-direction: column; }
+.observation .inline-foot .error-row:empty { display: none; }
+.observation .drill-context .observe-identity { max-width: 19vw; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 760px) {
+  .observation .inline-drill > .drill-context { display: none; }
+}
 .observe-stats { display:none; }
 .drill-context .observe-identity { line-height:16px; }
 .drill-context td:has(.observe-identity) { padding:2px 6px; }

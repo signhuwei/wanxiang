@@ -1,4 +1,5 @@
 import { createLedger } from './ledger.js'
+import { reassignmentColumn, reassignmentPanel } from './observe-reassignment.js'
 import { detailPanel, el, button } from './panel.js'
 import { formatMilli, formatDateTime, agentLabel, AGENT_OPTIONS, quotaUsageLevel, formatQuotaUsage } from './format.js'
 
@@ -141,99 +142,227 @@ export function sharedSessions(host,api,signal) {
       pane.foot.append(more);more.click()
     })})
 }
-export async function observePage(host,api,session,signal) {
-  host.classList.add('page')
-  const status=el('div','observe-status'), peopleHost=el('div','page'); host.append(status,peopleHost)
-  let first, sessions, reading, timer
-  let refreshAll = false
-  const affectedUsers = new Set()
-  try { first=await api.get('/observe/people',{params:{limit:50},signal}) }
-  catch(e) {if(!signal.aborted)status.textContent=e.message;return}
-  if(signal.aborted) return
-  const live=el('span','muted')
-  status.append(live)
-  const openPerson=detailPanel(peopleHost,()=>people,{live:true})
-  function quotaCell(p) {
-    if (p.quota_milli===undefined || p.month_used_milli===undefined) return null
-    const level=quotaUsageLevel(p.month_used_milli,p.quota_milli)
-    if (level!=='error') return null
-    return el('span','status error',formatQuotaUsage(p.month_used_milli,p.quota_milli)+' · 已达配额')
+function sessionFilters(includeMember, apply) {
+  const disclosure = el('details', 'observe-filters')
+  const summary = el('summary', null, '筛选会话')
+  const form = el('form')
+  disclosure.append(summary, form)
+  function field(key, label, options, type = 'text') {
+    const control = el(options ? 'select' : 'input')
+    if (options) {
+      for (const { value, label } of options) control.add(new Option(label, value))
+    } else control.type = type
+    control.name = key
+    control.setAttribute('aria-label', label)
+    const wrapper = el('label', null, label)
+    wrapper.append(control)
+    form.append(wrapper)
   }
-  const people=createLedger(peopleHost,{title:'监察人员',rowKey:'user_id',columns:[{key:'name',title:'人员',render:p=>compactCell(p.name+' · '+formatDateTime(p.last_active_at),`${p.session_count} 个会话 · 本月 ${monthCost(p)}`),update:updateCompactCell},
-    {key:'last_agent',title:'Agent',render:p=>p.last_agent ? agentLabel(p.last_agent) : '—'},{key:'session_count',title:'会话数'},
-    {key:'month_cost_milli',title:'本月费用',render:monthCost},{key:'quota',title:'配额',render:p=>quotaCell(p) || '—',update:(current,next)=>{if(current.textContent!==next.textContent)current.textContent=next.textContent}},
-    {key:'last_active_at',title:'最近活动',render:p=>formatDateTime(p.last_active_at)}],
-    fetchPage:({q,cursor,limit})=>{if(first&&!q&&!cursor){const data=first;first=null;return data}return api.get('/observe/people',{params:{q,cursor,limit},signal})},
-    onOpen:p=>openPerson(p.name,pane=>{
-      pane.body.classList.add('child-ledger'); reading=null
-      if (p.actions?.includes('read')) {
-        const stats = el('a', null, '按模型统计')
-        stats.href = '#/tenant/statistics?' + new URLSearchParams({ user_id: p.user_id })
-        pane.headActions.append(stats)
+  field('agent', 'Agent', [{ value: '', label: '全部 Agent' }, ...AGENT_OPTIONS])
+  if (includeMember) field('user_id', '成员 ID')
+  field('device_id', '设备 ID')
+  field('status', '会话状态', [
+    { value: '', label: '全部状态' }, { value: 'active', label: '进行中' }, { value: 'ended', label: '已结束' }
+  ])
+  field('started_from', '开始时间从（本地）', null, 'datetime-local')
+  field('started_to', '开始时间早于（本地）', null, 'datetime-local')
+  const submit = el('button', 'primary', '应用筛选')
+  const reset = el('button', null, '清除筛选')
+  reset.type = 'button'
+  reset.onclick = () => { form.reset(); form.requestSubmit() }
+  const until = form.elements.started_to
+  form.addEventListener('input', () => until.setCustomValidity(''))
+  form.addEventListener('reset', () => until.setCustomValidity(''))
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    const params = {}
+    for (const [key, raw] of new FormData(form)) {
+      const value = raw.trim()
+      if (value) params[key] = key.startsWith('started_') ? new Date(value).toISOString() : value
+    }
+    if (params.started_from && params.started_to && params.started_from > params.started_to) {
+      until.setCustomValidity('结束边界须晚于或等于起始边界')
+      until.reportValidity()
+      return
+    }
+    const count = Object.keys(params).length
+    summary.textContent = count ? `筛选会话（${count}）` : '筛选会话'
+    apply(params)
+  })
+  form.append(submit, reset)
+  return disclosure
+}
+
+const workspaceColumns = [
+  { title: '工作空间', render: w => compactCell(w.display_name, w.session_count + ' 个会话'), update: updateCompactCell },
+  { key: 'device_id', title: '设备 ID' },
+  { key: 'session_count', title: '会话数' },
+  { title: '最近活动', render: w => formatDateTime(w.last_active_at) }
+]
+
+function quotaCell(p) {
+  if (p.quota_milli === undefined || p.month_used_milli === undefined) return '—'
+  if (quotaUsageLevel(p.month_used_milli, p.quota_milli) !== 'error') return '—'
+  return el('span', 'status error', formatQuotaUsage(p.month_used_milli, p.quota_milli) + ' · 已达配额')
+}
+const peopleColumns = [
+  { title: '人员', render: p => compactCell(p.name + ' · ' + formatDateTime(p.last_active_at),
+    `${p.session_count} 个会话 · 本月 ${monthCost(p)}`), update: updateCompactCell },
+  { title: 'Agent', render: p => p.last_agent ? agentLabel(p.last_agent) : '—' },
+  { key: 'session_count', title: '会话数' }, { title: '本月费用', render: monthCost },
+  { title: '配额', render: quotaCell },
+  { title: '最近活动', render: p => formatDateTime(p.last_active_at) }
+]
+const sessionColumns = [
+  { title: 'Agent', render: s => compactCell(agentLabel(s.agent), formatDateTime(s.started_at) + ' · ' + turns(s)), update: updateCompactCell },
+  { title: '开始时间 ↓', render: s => formatDateTime(s.started_at) }, { key: 'model', title: '模型' },
+  { key: 'user_id', title: '成员 ID' }, { key: 'device_id', title: '设备 ID' },
+  { title: '状态', render: s => s.ended_at ? '已结束' : '进行中' },
+  { title: '轮数', render: turns }, { key: 'input_tokens', title: '输入 token' }, { key: 'output_tokens', title: '输出 token' },
+  { title: '橡皮', render: s => formatMilli(s.cost_milli) }, { key: 'id', title: '会话 ID' }
+]
+
+function sessionDetail(view, api, s, signal) {
+  const node = view.body
+  node.classList.add('conversation')
+  const summary = el('div', 'muted', usageText(s))
+  node.append(summary)
+  sessionActions(view, api, s, signal)
+  let seq = 0, loading = false, pending = false
+  const more = button('读取更多', load)
+  const error = el('span', 'error-row')
+  view.foot.append(error, more)
+  async function load() {
+    if (signal.aborted || !node.isConnected) return
+    if (loading) { pending = true; return }
+    loading = true
+    more.disabled = true
+    try {
+      const data = await api.get('/observe/sessions/' + encodeURIComponent(s.id) + '/events', {
+        params: { after_seq: seq, limit: 50 }, signal
+      })
+      if (signal.aborted) return
+      error.textContent = ''
+      for (const event of data.items) {
+        if (event.seq <= seq) continue
+        seq = event.seq
+        node.append(eventRow(event))
       }
-      let list
-      const open=detailPanel(pane.body,()=>list,{live:true})
-      sessions={host:pane.body,userId:p.user_id,list:list=createLedger(pane.body,{title:'会话',rowKey:'id',signal:pane.signal,openAction:'read_content',noOpenText:'无正文查看权限，可请户主开放',
-        filters:[{key:'agent',label:'Agent',options:[{value:'',label:'全部 Agent'},...AGENT_OPTIONS]}],
-        columns:[{key:'agent',title:'Agent',render:s=>agentLabel(s.agent)},{key:'started_at',title:'开始时间 ↓',render:s=>compactCell(formatDateTime(s.started_at),`${turns(s)} · ${formatMilli(s.cost_milli)} 粒橡皮`),update:updateCompactCell},{key:'model',title:'模型'},
-        {key:'turn_count',title:'轮数',render:turns},{key:'input_tokens',title:'输入 token'},{key:'output_tokens',title:'输出 token'},{key:'cost_milli',title:'橡皮',render:s=>formatMilli(s.cost_milli)}],
-        fetchPage:async ({q,filters,cursor,limit,signal:listSignal})=>{
-          const data=await api.get('/observe/sessions',{params:{user_id:p.user_id,agent:filters.agent,q,cursor,limit},signal:listSignal})
-          if (!listSignal.aborted && reading?.node.isConnected) {
-            const row=data.items.find(s=>s.id===reading.id)
-            if (row && reading.summary.textContent !== usageText(row)) reading.summary.textContent=usageText(row)
-          }
-          return data
-        },
-        onOpen:s=>open(s.agent+' / '+s.model,view=>{
-          const node=view.body;node.classList.add('conversation')
-          const summary=el('div','muted',usageText(s))
-          node.append(summary)
-          sessionActions(view,api,s,signal)
-          let seq=0,loading=false,pending=false
-          const more=button('读取更多',()=>load());view.foot.append(more)
-          async function load() {
-            if(!node.isConnected||signal.aborted) return
-            if(loading){pending=true;return}
-            loading=true;more.disabled=true
-            try {
-              const data=await api.get('/observe/sessions/'+encodeURIComponent(s.id)+'/events',{params:{after_seq:seq,limit:50},signal})
-              if(!node.isConnected||signal.aborted)return
-              for(const e of data.items) {
-                if(e.seq<=seq)continue
-                seq=e.seq
-                node.append(eventRow(e))
-              }
-              more.hidden=!data.next_cursor && data.items.length<50
-            } catch(e){if(!signal.aborted){live.textContent=e.message;more.hidden=false}} finally {loading=false;more.disabled=false;if(pending){pending=false;load()}}
-          }
-          reading={id:s.id,node,load,summary};load()
-        })})}
-    })})
+      more.hidden = !data.next_cursor
+    } catch (e) {
+      if (!signal.aborted) {
+        if (e.status === 403 || e.status === 404) view.close()
+        else { error.textContent = e.message; more.hidden = false }
+      }
+    } finally {
+      loading = false
+      more.disabled = false
+      if (pending) { pending = false; load() }
+    }
+  }
+  load()
+  return { id: s.id, node, load, summary, close: view.close }
+}
+
+export function observePage(host, api, session, signal, mode = 'workspaces') {
+  const byWorkspace = mode === 'workspaces'
+  host.classList.add('page', 'observation')
+  const live = el('span', 'muted')
+  const status = el('div', 'observe-status')
+  status.append(live)
+  const rootHost = el('div', 'page')
+  let filters = {}, sessions, reading
+  host.append(status)
+  if (byWorkspace) host.append(sessionFilters(true, params => {
+    filters = params
+    if (reading?.node.isConnected) reading.close()
+    ledger.refresh()
+    if (sessions?.host.isConnected) sessions.list.refresh()
+  }))
+  host.append(rootHost)
+  const openGroup = detailPanel(rootHost, () => ledger, { live: true })
+  const ledger = createLedger(rootHost, {
+    title: byWorkspace ? '工作空间台账' : '监察人员', rowKey: byWorkspace ? 'id' : 'user_id',
+    columns: byWorkspace ? workspaceColumns : peopleColumns, searchable: !byWorkspace, signal,
+    fetchPage: ({ q, cursor, limit, signal }) => api.get(byWorkspace ? '/observe/workspaces' : '/observe/people',
+      { params: { ...filters, q, cursor, limit }, signal }),
+    onOpen: group => openGroup(byWorkspace ? group.display_name : group.name, pane => openSessions(group, pane))
+  })
+  function openSessions(group, pane) {
+    const scope = byWorkspace ? { workspace_id: group.id } : { user_id: group.user_id }
+    const paneSignal = AbortSignal.any([signal, pane.signal])
+    let personFilters = {}
+    reading = null
+    pane.body.classList.add('child-ledger')
+    if (!byWorkspace) {
+      const stats = el('a', null, '按模型统计')
+      stats.href = '#/tenant/statistics?' + new URLSearchParams(scope)
+      pane.headActions.append(stats)
+      pane.body.append(sessionFilters(false, params => {
+        personFilters = params
+        if (reading?.node.isConnected) reading.close()
+        list.refresh()
+      }))
+    }
+    const listHost = el('div', 'page')
+    pane.body.append(listHost)
+    const open = detailPanel(listHost, () => list, { live: true })
+    const assignment = reassignmentColumn(s => {
+      list.setSelected(s.id)
+      open('重归档会话 · ' + s.id, view => reassignmentPanel(view, api, s, AbortSignal.any([paneSignal, view.signal]), () => {
+        ledger.reloadInBackground()
+        list.reloadInBackground()
+      }))
+    })
+    const list = createLedger(listHost, {
+      title: '会话', signal: paneSignal, columns: [...sessionColumns, assignment], openAction: 'read_content',
+      noOpenText: '无正文查看权限，可请户主开放', searchLabel: '查询会话 ID、Agent 或模型',
+      fetchPage: async ({ q, cursor, limit, signal }) => {
+        const data = await api.get('/observe/sessions', {
+          params: { ...filters, ...personFilters, ...scope, q, cursor, limit }, signal
+        })
+        if (!signal.aborted && reading?.node.isConnected) {
+          const row = data.items.find(s => s.id === reading.id)
+          if (row && !row.actions?.includes('read_content')) reading.close()
+          else if (row && reading.summary.textContent !== usageText(row)) reading.summary.textContent = usageText(row)
+        }
+        return data
+      },
+      onOpen: s => open(agentLabel(s.agent) + ' / ' + (s.model || s.id), view => {
+        reading = sessionDetail(view, api, s, AbortSignal.any([paneSignal, view.signal]))
+      })
+    })
+    sessions = { host: listHost, list, userId: scope.user_id }
+  }
+
+  let timer, retry, refreshSessions = false
   function refresh(summary) {
-    if(reading?.node.isConnected && (!summary.session_id || summary.session_id===reading.id)) reading.load()
-    if (summary.user_id) affectedUsers.add(summary.user_id)
-    else refreshAll = true
+    if (summary.type !== 'workspace' && reading?.node.isConnected && (!summary.session_id || summary.session_id === reading.id)) reading.load()
+    if (byWorkspace || !summary.user_id || summary.user_id === sessions?.userId) refreshSessions = true
     if (timer) return
     timer = setTimeout(() => {
       timer = null
       if (signal.aborted) return
-      people.reloadInBackground()
-      if (sessions?.host.isConnected && (refreshAll || affectedUsers.has(sessions.userId))) {
-        sessions.list.reloadInBackground()
-      }
-      affectedUsers.clear()
-      refreshAll = false
+      ledger.reloadInBackground()
+      if (refreshSessions && sessions?.host.isConnected) sessions.list.reloadInBackground()
+      refreshSessions = false
     }, 200)
   }
-  let retry
   async function connect() {
     try {
-      const res=await fetch('/v1/observe/stream',{headers:{Authorization:'Bearer '+session.token,Accept:'text/event-stream'},signal})
-      if(!res.ok || !res.headers.get('content-type')?.includes('text/event-stream')) throw Error('实时订阅不可用')
-      live.textContent='实时更新已连接'; refresh({}); await readStream(res.body, refresh)
-    } catch { /* 页面离开时一并取消 */ }
-    if(!signal.aborted){live.textContent='实时更新已断开，稍后重连';retry=setTimeout(()=>{refresh({});connect()},3000)}
+      const res = await fetch('/v1/observe/stream', {
+        headers: { Authorization: 'Bearer ' + session.token, Accept: 'text/event-stream' }, signal
+      })
+      if (!res.ok || !res.headers.get('content-type')?.includes('text/event-stream')) throw Error('实时订阅不可用')
+      live.textContent = '实时更新已连接'
+      refresh({})
+      await readStream(res.body, refresh)
+    } catch { /* Reconnect while this tab is active. */ }
+    if (!signal.aborted) {
+      live.textContent = '实时更新已断开，稍后重连'
+      retry = setTimeout(connect, 3000)
+    }
   }
-  signal.addEventListener('abort',()=>{clearTimeout(timer);clearTimeout(retry);reading=null;sessions=null},{once:true});connect()
+  signal.addEventListener('abort', () => { clearTimeout(timer); clearTimeout(retry) }, { once: true })
+  connect()
 }

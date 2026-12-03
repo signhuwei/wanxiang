@@ -19,6 +19,7 @@ export function detailPanel(host, ledger = () => null, { live = false } = {}) {
   let active, dirty = false, replacing = false
   return (title, draw) => {
     const list = ledger(), snap = list?.suspend()
+    const trigger = live && host.contains(document.activeElement) ? document.activeElement : null
     if (active) {
       replacing = true
       active.close()
@@ -30,6 +31,10 @@ export function detailPanel(host, ledger = () => null, { live = false } = {}) {
       active = null
       if (!replacing && list && snap) {
         if (live) {
+          if (document.activeElement === document.body) {
+            const target = trigger?.isConnected ? trigger : host.querySelector('tr.selected button')
+            target?.focus({ preventScroll: true })
+          }
           if (dirty) list.reloadInBackground()
         } else {
           list.resume(snap)
