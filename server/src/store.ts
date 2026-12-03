@@ -45,7 +45,7 @@ export class QueuedDatabase implements Reader {
         if (next !== version + 1) throw new Error(`Missing migration ${version + 1}`);
         sqliteTransaction(this.db, () => {
           this.db.exec(readFileSync(join(dir, name), 'utf8'));
-          if (kind === 'tenant' && next === 26) backfillWorkspaces(this.db, this.tx);
+          if (kind === 'tenant' && next === 27) backfillWorkspaces(this.db, this.tx);
           this.db.exec(`PRAGMA user_version = ${next}`);
         });
         version = next;

@@ -14,7 +14,7 @@ const createDevice = `INSERT INTO devices(id,user_id,name,os,arch,public_key,tok
   VALUES (?,?,'Mac','darwin','arm64','fixture',?,'2099-01-01T00:00:00Z','active')`;
 type Binding = {id: string; workspace_id: string | null; workspace_source: string | null};
 
-test('upgrades a v25 tenant in place using only unambiguous session roots and preserves history on reopen', () => {
+test.each([25,26])('upgrades a v%i tenant in place using only unambiguous session roots and preserves history on reopen', (version) => {
   const dir = mkdtempSync(join(tmpdir(), 'onex-workspace-upgrade-'));
   const path = join(dir,'legacy.sqlite');
   const raw = new Database(path);
@@ -27,8 +27,8 @@ test('upgrades a v25 tenant in place using only unambiguous session roots and pr
   ] as const;
   try {
     const migrations = join(import.meta.dir,'../migrations/tenant');
-    for (const file of readdirSync(migrations).filter(f=>Number(f.slice(0,3))<=25).sort()) raw.exec(readFileSync(join(migrations,file),'utf8'));
-    raw.exec('PRAGMA user_version=25');
+    for (const file of readdirSync(migrations).filter(f=>Number(f.slice(0,3))<=version).sort()) raw.exec(readFileSync(join(migrations,file),'utf8'));
+    raw.exec(`PRAGMA user_version=${version}`);
     for (const id of ['alice','bob']) raw.run(createMember, [id]);
     for (const [id,user] of [['dev1','alice'],['dev2','alice'],['dev3','bob']]) raw.run(createDevice,[id,user,id]);
     let sequence = 0;
