@@ -43,11 +43,23 @@ const managed = (properties: Record<string, unknown>) => object({ ...properties,
 const tokenName = { ...text, minLength: 1, maxLength: 128 };
 const timestamp = { ...text, format: 'date-time' };
 const nullableTimestamp = { ...nullableText, format: 'date-time' };
+const workspaceId = { ...text, pattern: '^wsp_[0-9a-f]{32}$' };
+const observedWorkspaceId = { oneOf: [workspaceId, { const: 'unassigned' }] };
+const sessionFilters = [
+  { name: 'workspace_id', in: 'query', schema: observedWorkspaceId },
+  { name: 'user_id', in: 'query', schema: text },
+  { name: 'device_id', in: 'query', schema: text },
+  { name: 'agent', in: 'query', schema: { ...text, enum: observedAgents } },
+  { name: 'status', in: 'query', schema: { enum: ['active', 'ended'] } },
+  { name: 'started_from', in: 'query', schema: timestamp, description: 'UTC，含下界' },
+  { name: 'started_to', in: 'query', schema: timestamp, description: 'UTC，不含上界' },
+];
 const personalTokenFields = { id: text, name: tokenName, created_at: timestamp, expires_at: timestamp,
   last_used_at: nullableTimestamp, revoked_at: nullableTimestamp, revision, actions };
 const personalTokenRecord = object({ ...personalTokenFields, tenant_id: tenantId }, Object.keys(personalTokenFields));
 const listOf = (schema: object, parameters: object[] = []) => ({ security: bearer, parameters: [...listParams, ...parameters], responses: { 200: response('分页结果',
   object({ items: { type: 'array', items: schema }, total: sequence, next_cursor: nullableText, actions })), 401: status[401], 403: status[403], 422: status[422] } });
+const workspaceOptions = listOf(object({ id: workspaceId, display_name: text, device_id: text, actions }), [idPath]);
 const detailOf = (schema: object, hasId = true) => ({ security: bearer, ...(hasId && { parameters: [idPath] }),
   responses: { 200: response('详情', schema), 401: status[401], 403: status[403], 404: error('对象不存在') } });
 const write = (input: object, output: object, mode: 'create' | 'update' | 'upsert', hasId = false) => ({
@@ -1111,11 +1123,17 @@ export const openapi = {
       parameters: statisticsParameters, responses: { 200: { description: '按日期及 Agent 汇总', content: {
         'application/vnd.apache.parquet': { schema: { type: 'string', format: 'binary' } },
       } }, 401: status[401], 403: status[403], 404: error('成员不存在或不在可见范围内'), 422: status[422] } } },
-    '/v1/observe/sessions': { get: listOf(managed({ id: text, device_id: text, user_id: text, agent: text, agent_version: text, model: nullableText,
+    '/v1/observe/workspaces': { get: listOf(object({ id: observedWorkspaceId, display_name: text, device_id: nullableText,
+      session_count: sequence, last_active_at: timestamp, actions }), sessionFilters) },
+    '/v1/observe/sessions/{id}/workspace-options': { get: { ...workspaceOptions,
+      responses: { ...workspaceOptions.responses, 404: error('会话不存在或不属于本人') } } },
+    '/v1/observe/sessions/{id}/workspace': { put: {
+      ...write(object({ workspace_id: workspaceId, revision }), object({ id: text, workspace_id: workspaceId, revision }), 'update', true),
+      parameters: [idPath, { ...headers[0], required: true }],
+    } },
+    '/v1/observe/sessions': { get: listOf(managed({ id: text, workspace_id: observedWorkspaceId, device_id: text, user_id: text, agent: text, agent_version: text, model: nullableText,
       started_at: text, ended_at: nullableText, event_count: sequence, turn_count: sequence, cost_milli: sequence, input_tokens: sequence, output_tokens: sequence,
-      cache_read_tokens: sequence, cache_write_tokens: sequence, pending_usage_count: sequence }), [
-      { name: 'user_id', in: 'query', schema: text },
-      { name: 'agent', in: 'query', schema: { ...text, enum: observedAgents } }]) },
+      cache_read_tokens: sequence, cache_write_tokens: sequence, pending_usage_count: sequence }), sessionFilters) },
     '/v1/observe/sessions/{id}/events': { get: { ...listOf(managed({ device_id: text, seq: sequence, session_id: text, kind: text,
       at: text, source_offset: { type: ['integer', 'null'] }, payload: { type: 'object' } }), [idPath, { name: 'after_seq', in: 'query', schema: sequence }]),
       description: '按序号读取正文；每次成功读取审计。' } },

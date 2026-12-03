@@ -40,7 +40,7 @@ test('signed execution controls preview, restore, private providers, sharing and
     });
     const app = new Hono(), opts = { now: () => at, codeSecret: 'fixture', dataDir: dir, masterKey };
     app.onError((error, c) => { if (error instanceof ApiError) return c.json({ error: error.body() }, error.status); throw error });
-    policyRoutes(app, store, opts); upstreamRoutes(app, store, opts); observationRoutes(app, store, opts.now);
+    policyRoutes(app, store, opts); upstreamRoutes(app, store, opts); observationRoutes(app, store, opts.now, opts.codeSecret);
     const call = (token: string, path: string, method = 'GET', body?: unknown, key = randomToken()) => app.request(path, {
       method,
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'Idempotency-Key': key }, ...(body !== undefined && { body: JSON.stringify(body) })

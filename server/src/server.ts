@@ -160,7 +160,7 @@ export async function createServer(opts: Options) {
     agentArtifactRoutes(app, store, artifactManagement);
     toolReleaseRoutes(app, store, artifactManagement);
     billingRoutes(app, store, management);
-    const observation = observationRoutes(app, store, now);
+    const observation = observationRoutes(app, store, now, opts.codeSecret);
     closeStatistics = statisticsRoutes(app, store, { ...opts, now, pending });
     const diag = diagRoutes(app, store, management, opts.objectStorage);
     deviceRoutes(app, store, management, diag);

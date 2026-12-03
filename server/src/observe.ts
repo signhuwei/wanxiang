@@ -8,6 +8,8 @@ import { readContract } from './capability-data';
 import { iso, monthBounds } from './credentials';
 import type { IngestSummary } from './ingest';
 import { enumField, int, pagination, tenantActor } from './management';
+import { hasWorkspaceTarget, unassigned, workspaceAssignmentRoutes, workspaceId, workspaceName, type WorkspaceChange } from './observe-workspaces';
+import { utcTime } from './routing-http';
 import type { Store } from './store';
 import { visibility } from './visibility';
 
@@ -49,9 +51,42 @@ function pageNumber(value: string | undefined, name: string) {
   return int(Number(value), name);
 }
 
-type Subscriber = { push: (entries: IngestSummary[]) => void; close: () => void };
+function sessionFilter(c: Context, permissionScope: Scope, query: string) {
+  const scope = scoped(permissionScope, 's.user_id');
+  const clauses = [`WHERE 1 ${scope.sql}`];
+  const params = [...scope.params];
+  function add(predicate: string, value: string) {
+    clauses.push('AND ' + predicate);
+    params.push(value);
+  }
+  if (query) add("instr(lower(s.id || ' ' || s.agent || ' ' || coalesce(s.model, '')), lower(?)) > 0", query);
+  for (const key of ['user_id', 'device_id'] as const) {
+    const value = c.req.query(key);
+    if (value) add(`s.${key} = ?`, field(value, key));
+  }
+  const agent = c.req.query('agent');
+  if (agent !== undefined) add('s.agent = ?', enumField(agent, 'agent', observedAgents));
+  const status = c.req.query('status');
+  if (status !== undefined) {
+    const active = enumField(status, 'status', ['active', 'ended']) === 'active';
+    clauses.push(active ? 'AND s.ended_at IS NULL' : 'AND s.ended_at IS NOT NULL');
+  }
+  const from = c.req.query('started_from'), to = c.req.query('started_to');
+  const start = from === undefined ? null : utcTime(from, 'started_from');
+  const end = to === undefined ? null : utcTime(to, 'started_to');
+  if (start && end && start > end) invalid('started_from', 'started_to');
+  if (start) add('s.started_at >= ?', start);
+  if (end) add('s.started_at < ?', end);
+  const workspace = c.req.query('workspace_id');
+  if (workspace === unassigned) clauses.push('AND s.workspace_id IS NULL');
+  else if (workspace !== undefined) add('s.workspace_id = ?', workspaceId(workspace));
+  return { where: clauses.join(' '), params };
+}
 
-export function observationRoutes(app: Hono, store: Store, now: () => number) {
+type Summary = IngestSummary | WorkspaceChange;
+type Subscriber = { push: (entries: Summary[]) => void; close: () => void };
+
+export function observationRoutes(app: Hono, store: Store, now: () => number, secret: string) {
   const subscribers = new Map<string, Set<Subscriber>>();
   let closing = false;
   const reader = (c: Context, body = false) => {
@@ -90,6 +125,27 @@ export function observationRoutes(app: Hono, store: Store, now: () => number) {
       actions: readable })), n));
   });
 
+  function publish(tenant: string, entries: Summary[]) {
+    if (entries.length) for (const sub of subscribers.get(tenant) ?? []) sub.push(entries);
+  }
+  workspaceAssignmentRoutes(app, store, now, secret, publish);
+
+  app.get('/v1/observe/workspaces', c => {
+    const { db, scope } = reader(c);
+    const p = pagination(c);
+    const { where, params } = sessionFilter(c, scope, p.query);
+    const groups = `SELECT s.workspace_id, count(*) AS session_count,
+      max(coalesce(s.last_event_at, s.started_at)) AS last_active_at
+      FROM agent_sessions s ${where} GROUP BY s.workspace_id`;
+    const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM (${groups})`, params)!;
+    const rows = db.all<{ id: string; device_id: string | null; display_name: string; session_count: number; last_active_at: string }>(
+      `SELECT coalesce(g.workspace_id, ?) AS id, w.device_id,
+        CASE WHEN g.workspace_id IS NULL THEN '未关联工作空间' ELSE ${workspaceName} END AS display_name,
+        g.session_count, g.last_active_at FROM (${groups}) g LEFT JOIN workspaces w ON w.id = g.workspace_id
+        ORDER BY g.last_active_at DESC, id LIMIT ? OFFSET ?`, [unassigned, ...params, p.limit, p.offset]);
+    return c.json(p.page(rows.map(row => ({ ...row, actions: readable })), n));
+  });
+
   app.get('/v1/observe/sessions', (c) => {
     const actor = reader(c);
     const { db, scope: permissionScope } = actor;
@@ -97,16 +153,11 @@ export function observationRoutes(app: Hono, store: Store, now: () => number) {
     const groupMembers = content.group === null ? null : new Set(db.all<{ user_id: string }>(
       `SELECT user_id FROM members WHERE ${groupFilter}`, [content.group]).map(({ user_id }) => user_id));
     const p = pagination(c);
-    const id = c.req.query('user_id');
-    const rawAgent = c.req.query('agent');
-    const agent = rawAgent === undefined ? undefined : enumField(rawAgent, 'agent', observedAgents);
-    const scope = scoped(permissionScope, 's.user_id');
-    const where = `WHERE instr(lower(s.id || ' ' || s.agent || ' ' || coalesce(s.model, '')), lower(?)) > 0
-      ${scope.sql} ${id ? 'AND s.user_id = ?' : ''} ${agent ? 'AND s.agent = ?' : ''}`;
-    const params = [p.query, ...scope.params, ...(id ? [field(id, 'user_id')] : []), ...(agent ? [agent] : [])];
+    const { where, params } = sessionFilter(c, permissionScope, p.query);
     const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM agent_sessions s ${where}`, params)!;
-    const rows = db.all<{ user_id: string } & Record<string, unknown>>(`WITH page AS (SELECT s.id, s.device_id, s.user_id, s.agent, s.agent_version,
-      s.model, s.started_at, s.ended_at, s.event_count, s.content_purged_at, s.revision FROM agent_sessions s ${where}
+    const rows = db.all<{ user_id: string; has_target: number } & Record<string, unknown>>(`WITH page AS (SELECT s.id, s.device_id, s.user_id, s.agent, s.agent_version,
+      s.model, s.started_at, s.ended_at, s.event_count, s.content_purged_at, s.revision, coalesce(s.workspace_id, ?) AS workspace_id,
+      CASE WHEN s.user_id = ? THEN ${hasWorkspaceTarget} ELSE 0 END AS has_target FROM agent_sessions s ${where}
       ORDER BY s.started_at DESC, s.id LIMIT ? OFFSET ?)
       SELECT p.*, (SELECT count(*) FROM session_events e WHERE e.session_id = p.id AND e.kind = 'user_message'
         AND coalesce(json_extract(e.payload_json, '$.sidechain'), 0) = 0
@@ -116,12 +167,13 @@ export function observationRoutes(app: Hono, store: Store, now: () => number) {
         total(u.cache_read_tokens) AS cache_read_tokens, total(u.cache_write_tokens) AS cache_write_tokens,
         count(CASE WHEN u.settlement_status = 'pending' OR u.settlement_status = 'unverified' THEN 1 END) AS pending_usage_count
       FROM page p LEFT JOIN usage u ON u.device_id = p.device_id AND u.session_id = p.id GROUP BY p.id
-      ORDER BY p.started_at DESC, p.id`, [...params, p.limit, p.offset]);
-    return c.json(p.page(rows.map((row) => {
+      ORDER BY p.started_at DESC, p.id`, [unassigned, actor.userId, ...params, p.limit, p.offset]);
+    return c.json(p.page(rows.map(({ has_target, ...row }) => {
       const canRead = content.self !== null ? row.user_id === content.self : groupMembers === null || groupMembers.has(row.user_id);
       const grants=sessionPermissions(db,row.user_id);
-      return { ...row, actions: canRead&&!row.content_purged_at ? ['read','read_content',...(grants.export?['export']:[]),
-        ...(grants.share&&actor.userId===row.user_id?['share']:[])] : readable };
+      const actions = canRead&&!row.content_purged_at ? ['read','read_content',...(grants.export?['export']:[]),
+        ...(grants.share&&actor.userId===row.user_id?['share']:[])] : readable;
+      return { ...row, actions: has_target ? [...actions, 'reassign_workspace'] : actions };
     }), n));
   });
 
@@ -224,7 +276,7 @@ export function observationRoutes(app: Hono, store: Store, now: () => number) {
           controller.enqueue(encoder.encode(value));
         };
         const sub = {
-          push(entries: IngestSummary[]) {
+          push(entries: Summary[]) {
             try {
               const actor = reader(c);
               const { self, group } = actor.scope;
@@ -259,9 +311,7 @@ export function observationRoutes(app: Hono, store: Store, now: () => number) {
   });
 
   return {
-    publish(tenant: string, entries: IngestSummary[]) {
-      if (entries.length) for (const sub of subscribers.get(tenant) ?? []) sub.push(entries);
-    },
+    publish,
     close() {
       closing = true;
       for (const subs of subscribers.values()) for (const sub of subs) sub.close();

@@ -98,9 +98,33 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/observe/people` | 人员台账：`session_count`、`cost_milli`（全部时间）、`month_cost_milli`（本月，Asia/Shanghai）、`last_active_at`、`last_agent`（最近会话的 Agent，无会话时为 null）、`quota_milli`、`month_used_milli`（个人配额口径，同 `/members`） |
-| GET | `/observe/sessions` | 支持 `user_id` 和精确的 `agent` 筛选（`claude-code`、`codex`、`kimi-code`），筛选结果计算 `total` 和分页。按 `started_at` 倒序。字段含 `turn_count`（主会话中 `user_message` 的条数，不含子 Agent 和系统注入）、`event_count`、`cost_milli`、`pending_usage_count` |
+| GET | `/observe/workspaces` | 按可见会话聚合工作空间，返回通用分页。按 `last_active_at` 倒序、`id` 升序排列。 |
+| GET | `/observe/sessions` | 会话台账，按 `started_at` 倒序、`id` 升序。新增 `workspace_id`。保留主会话轮次 `turn_count`（排除子 Agent 和系统注入）、`event_count`、`cost_milli`、`pending_usage_count` 等摘要字段和原有动作。 |
+| GET | `/observe/sessions/:id/workspace-options` | 本人会话的可选目标空间。通用分页，按名称、ID 升序，`q` 搜索显示名称或 ID。 |
+| PUT | `/observe/sessions/:id/workspace` | 本人明确重归档。请求头 `Idempotency-Key`，JSON 请求体 `{workspace_id,revision}`。 |
 | GET | `/observe/sessions/:id/events` | `?after_seq=`，对话事件；每次读取写审计。只有会话对象的 `actions` 含 `read_content` 时才能调用；`read` 只表示能看摘要 |
 | GET | `/observe/stream` | SSE，推送新会话和新事件的摘要 |
+
+### 工作空间与会话筛选
+
+两个列表先应用当前租户和现有会话摘要权限，再同时应用所有筛选。空间行的 `session_count` 和 `last_active_at` 只统计匹配的可见会话。最近活动取会话的最后事件时间，缺失时取开始时间。零条匹配会话的空间省略。工作空间列表的 `total` 为组数，会话列表的 `total` 为会话数。
+
+| 可选参数 | 语义 |
+| --- | --- |
+| `user_id`、`device_id`、`agent` | 精确匹配。Agent 取服务端托管 Agent 枚举。 |
+| `started_from`、`started_to` | 按会话开始时间查询，含下界、不含上界。接受 UTC 时间，如 `2026-12-03T00:00:00Z`，小数秒最多三位。 |
+| `status` | `active` 选取 `ended_at` 为空的会话，`ended` 选取有结束时间的会话。 |
+| `workspace_id` | 指定 `wsp_` 加 32 位小写十六进制的空间 ID，或使用 `unassigned` 查看未关联会话。省略时包括全部可见会话。 |
+| `q` | 在会话 ID、Agent、模型的拼接文本中进行大小写不敏感的字面搜索，沿用原会话搜索口径。 |
+
+空间行返回 `{id,display_name,device_id,session_count,last_active_at,actions:["read"]}`。没有名称的空间显示为“工作空间 ”加 ID 后八位。未关联的可见会话合为一行，`id="unassigned"`、`display_name="未关联工作空间"`、`device_id=null`。UI 钻取时保留当前筛选，加上所选行的 `workspace_id` 重新分页查询会话。详情继续按原会话 ID 读取。
+
+### 本人重归档
+
+1. 会话的 `actions` 包含 `reassign_workspace` 时显示入口。调用 `workspace-options` 分页读取本人同设备、区别于当前空间的已有目标，包括空空间。每项返回 `id`、`display_name`、`device_id` 和 `actions:["read"]`。
+2. 选择目标后，PUT 请求使用目标 ID 和当前会话的 `revision`，为本次操作生成幂等键。成功返回 200 和 `{id,workspace_id,revision}`。变更写入 `session.workspace.reassign` 审计，记录操作者、会话、时间、前后空间及版本，并将归属来源记为 `manual`，后续回流尊重该归属。原有事件、时间、用量、分享和正文权限均沿用。版本匹配且目标已是当前空间时，返回当前版本。
+3. 响应丢失时用相同键和请求体重试。24 小时内重放原成功结果。版本冲突或同键异参返回 409，版本冲突时重新读取会话，由用户确认后用新键提交。缺少幂等键、非法 ID 或版本返回 422。他人会话、未知目标、其他成员或其他设备的目标均返回 404。
+4. 实际变更提交后，现有 `/observe/stream` 按原摘要可见范围推送 `{type:"workspace",user_id,session_id,previous_workspace_id,workspace_id}`。未关联来源为 `unassigned`。UI 用既有筛选刷新受影响的空间和会话分页，保留会话 ID 继续读取详情。回流的 `session`、`event`、`usage` 和 `cursor` 通知沿用现有结构，重连时重读当前页。
 
 ## 平台
 
