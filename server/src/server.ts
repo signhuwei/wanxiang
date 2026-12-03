@@ -10,6 +10,8 @@ import { agentArtifactRoutes, AGENT_ARTIFACT_DOWNLOAD_PATH, AGENT_ARTIFACT_UPLOA
 import { artifactDeliveryRoutes } from './artifact-delivery';
 import { taskDelegationRoutes } from './task-delegations';
 import { memberTaskRoutes } from './member-tasks';
+import { caveRoutes } from './caves';
+import { caveCreationRuleRoutes } from './cave-creation-rule';
 import { authRoutes } from './auth';
 import { billingRoutes } from './billing';
 import { capabilityRoutes } from './capability-contracts';
@@ -108,6 +110,7 @@ export async function createServer(opts: Options) {
     const smallBody = limitedBody(8192);
     const memberBundleBody = limitedBody(6 * 1024 * 1024);
     const memberTaskBody = limitedBody(131072);
+    const caveBody = limitedBody(65536);
     const capabilityBody = limitedBody(65536);
     const capabilityWrite = /^\/v1\/(?:contract\/configuration(?:\/preview)?|platform\/(?:contract-templates|capability-contracts\/[^/]+(?:\/preview)?))$/;
     // Artifact upload routes check authorization before reading their own bounded body.
@@ -120,6 +123,7 @@ export async function createServer(opts: Options) {
       if (c.req.method === 'POST' && c.req.path === '/v1/edge/issues') return issueBody(c,next);
       if (c.req.method === 'POST' && /^\/v1\/member-tasks\/[^/]+\/deliver$/.test(c.req.path)) return memberBundleBody(c, next);
       if (c.req.method === 'POST' && /^\/v1\/member-tasks(?:\/|$)/.test(c.req.path)) return memberTaskBody(c, next);
+      if (c.req.method === 'POST' && c.req.path === '/v1/caves') return caveBody(c, next);
       if (isRawUpload(c)) return next();
       const isWrite = c.req.method === 'POST' || c.req.method === 'PUT';
       return isWrite && (capabilityWrite.test(c.req.path) || /^\/v1\/(?:platform\/)?policy\//.test(c.req.path)) ? capabilityBody(c, next) : smallBody(c, next);
@@ -147,6 +151,8 @@ export async function createServer(opts: Options) {
     registrationRoutes(app, store, management);
     tenantRoutes(app, store, management);
     memberTaskRoutes(app, store, management);
+    caveRoutes(app, store, management);
+    caveCreationRuleRoutes(app, store, management);
     taskDelegationRoutes(app, store, management);
     issueRoutes(app, store, management);
     platformRoutes(app, store, management);

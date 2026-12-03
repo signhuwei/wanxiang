@@ -99,9 +99,9 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 
 | 方法 | 路径 | 参数和结果 |
 | --- | --- | --- |
-| GET | `/member-tasks/recipients` | 按通用分页查可派工的其他成员，只返回标识、显示名、修订及动作。 |
-| GET | `/member-tasks` | 通用分页。`box=inbox` 为收到的任务，`box=sent` 为发出的任务，省略时返回本人两种任务。列表通过 `create_member_task` 授权派工。 |
-| POST | `/member-tasks` | `{assignee_id,title,description?}`，持久化后返回 201 与任务详情。标题必填，最多 160；说明可空，最多 4096。 |
+| GET | `/member-tasks/recipients` | 按通用分页查可派工的其他成员。可选 `cave_id` 限制为本洞天已加入者。 |
+| GET | `/member-tasks` | 通用分页。`box=inbox` 为收到的任务，`box=sent` 为发出的任务。可选 `cave_id` 只查本人在指定洞天的任务。列表通过 `create_member_task` 声明派工动作。 |
+| POST | `/member-tasks` | `{assignee_id,title,description?,cave_id?}`。创建成功返回 201。标题最多 160 字符，说明最多 4096。提供洞天时，其模板须允许派工，双方须已入洞且获准使用洞天包。旧客户端发出的独立任务保持原工作方式。 |
 | GET | `/member-tasks/:id` | 返回双方、标题、说明、状态、任务修订、交付版本、各版文本及摘要、退回理由和最终收据。其他成员或其他租户查询同一 ID 得到 404。 |
 | POST | `/member-tasks/:id/claim` | 接收人提交 `{revision}` 接单，状态从 `assigned` 变为 `working`。 |
 | POST | `/member-tasks/:id/deliver` | 接收人提交 `{revision,content}`，状态从 `working` 变为 `submitted`。每次交付固定一版正文和其 UTF-8 字节的 SHA-256。正文必填，最多 16384。可选 `bundle_base64` 随同该版写入一份 Git bundle。 |
@@ -122,7 +122,7 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 | GET `/member-tasks/:id/delegations` | 任务双方分页读取记录。返回任务 `revision`。列表动作 `delegate` 表示可授权，单项 `launch` 表示可显示启动命令，`stop` 表示可停止。 |
 | POST `/member-tasks/:id/delegations` | 已接单的执行成员提交 `{revision,agent:"codex",budget_milli}`。须有有效 Codex 授权，正整数预算按毫橡皮记录。同一任务同时最多一个有效授权。 |
 | POST `/member-tasks/:id/delegations/:grant/stop` | 任一任务参与方提交 `{revision}` 停止后续付费请求。两种成员写操作支持幂等键，并推进任务修订。 |
-| POST `/edge/task-delegations/:id/bind` | 设备 Bearer 提交 `{session_id,agent:"codex"}`。成功返回任务 ID、标题、说明与绑定身份，同设备、同启动会话允许重试。 |
+| POST `/edge/task-delegations/:id/bind` | 设备 Bearer 提交 `{session_id,agent:"codex",root_hash?}`。洞天任务要求受管启动目录摘要匹配执行成员在本设备为该洞天绑定的工作空间，成功回执带 `workspace_id` 和 `cave:{id,template,template_version,rules,excerpt}`。Edge 将模板规约和成员显式发布的材料分别交给 Agent。Server 对摘录读取记审计，原始会话、私有目录不会进入回执。独立任务兼容旧 Edge。 |
 | POST `/edge/task-delegations/:id/reserve` | 设备逐请求提交 `{session_id,native_session_id,request_id,reservation_nonce,model_id,lease_id,reserved_milli}`。事务内重新核对任务、双方成员、Agent、模型、设备、租约、会话和可用预算。成功响应含 `request_id`。同设备重复请求号返回 409。 |
 | POST `/edge/task-delegations/:id/cancel-unstarted` | 预留回执不明且尚未发出上游请求时，绑定设备提交 `{session_id,request_id,reservation_nonce}` 撤回。Server 释放对应预留，记住该请求号，拒绝延迟到达的预留。已见用量的请求返回 409。|
 
@@ -135,6 +135,24 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 Server 当前持续保存任务标题及说明、各版交付正文及退回理由、Git bundle 原始字节、委派最终答复和签收收据。签收后，任务双方仍可按原有权限查看历史版本和取件。任务资料的保留期限、起算时间，以及正文到期后应保留哪些收据和摘要，待产品确定。
 
 租户配置的 `session.retention_days` 从 Agent 会话结束时起算，到期清理服务端的会话事件和分享记录。委派材料或答复若也出现在回流的会话里，该份副本随会话清理，任务记录仍按上一段保留。带 `Idempotency-Key` 的派工写操作还会缓存当时的任务详情，其中可含交付正文和退回理由。该响应按幂等键的有效期重放，过期记录在同库后续写入幂等记录时清理。
+
+## 成员洞天
+
+成员网页在「我的工作」读取 `/caves` 的服务端动作。首个第一方发行使用现有 Tooth v1 的 `skill` 形态。平台发布 `onex-dongtian@1.0.0` 后，在成员有效合约的 `access.tools` 签发该发行。Server 核对发布状态、精确制品摘要和可用性。人工网页操作可以没有 Agent、模型和执行设备。Agent 装配继续按现有目标与平台筛选。可用 `bun server/src/dongtian/tooth.ts > /tmp/onex-dongtian.json` 构建制品，上传产生的原始字节，选择 `delivery=selected`，目标为 Claude Code、Codex。新发行的制品包含 SKILL.md 和模板定义；网页与 Server 命令处理器随本次产品版本交付。
+
+| 方法及路径 | 语义 |
+| --- | --- |
+| GET `/caves` | 分页列出本人已创建、已加入、受邀的洞天。可创建时给出 `create`。未获包时为空列表和空动作。其他洞天与规则入口须有包授权。 |
+| POST `/caves` | `{title,template,occurred_at?,source?,invitee_ids?}`，必须带 `Idempotency-Key`。模板取 `discussion`、`personal`、`review`。名称上限 200 字符，首次至多邀请 32 位其他有效成员。Server 在同一租户事务生成洞天 ID、创建者身份、初始邀请和审计，返回 201。无需绑定目录。 |
+| GET `/caves/:id` | 待加入者只见邀请概要。已加入者可见共享摘录、成员、模板规则和自己的执行位置。原会话引用和自动创建的来源任务仅创建者可见。无关系成员查询返回 404。读共享摘录逐次审计。 |
+| POST `/caves/:id/invitations`、`/caves/:id/accept-invite` | 创建者以 `{user_id}` 邀请，受邀者接受后才能读取共享材料。已有摘录的洞天扩大受众时复核来源成员的有效身份及分享授权。重复接受、重复邀请不会叠加成员身份。 |
+| GET `/caves/workspaces`、POST `/caves/:id/workspaces` | 分页选择本人有效设备的核心工作空间，提交 `{workspace_id}` 建立位置关联。一个洞天可关联不同设备，同一工作空间可用于多个洞天。关联保留原会话权限。 |
+| POST `/caves/:id/template` | 创建者提交 `{template,revision}` 并按返回的修订继续操作。沿用洞天 ID、成员、材料和已有任务。评审模板开放新的双人任务，讨论及个人模板可继续查阅或完成已有任务。 |
+| GET、POST `/cave-creation-rule` | 本人可读或以 `{enabled,revision}` 设置“签收独立任务时创建私人评审洞天”。默认关闭。签收事务核对当期包授权，生效时记录规则修订、来源任务和新洞天。原任务保持其参与者范围。 |
+
+成员显式分享摘录时，`source` 为 `{session_id,seq,excerpt}`。Server 核对本人会话、当期 `session.share`、原始消息已确认且未过期、摘录是其中连续原文，最长 2048 字符。系统注入和工具结果不能充当来源。共享的是独立保存的摘录，其读取逐次审计。留存期与原会话独立。
+
+创建回执区分客户端发生时间 `occurred_at` 和服务端首次确认时间 `created_at`。同成员同键同意图在重开数据库后仍返回原 ID 和当前可见详情，异意图返回 409。创建、中断重试和改模板均不会扩大对历史会话或其他成员文件的读取权限。停用发行或撤回签发后，洞天入口下线，洞天内写入与新执行按当期授权拒绝。既有核心工作空间、会话和独立任务继续沿用原权限。
 
 ## 监察
 

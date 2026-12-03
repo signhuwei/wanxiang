@@ -14,6 +14,10 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn root_hash(&self) -> &str {
+        &self.root_hash
+    }
+
     pub(crate) fn for_capture(path: &Path, outbox: &Outbox) -> Option<Self> {
         Self::resolve(path, outbox.path().parent()?)
     }

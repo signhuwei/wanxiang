@@ -29,7 +29,8 @@ import { platformToolsPage } from './policy-tools.js'
 import { groupsPage } from './groups.js'
 import { bindTokenLoginTrigger, renderLogin, tenantChoiceList } from './login.js'
 import { renderMembersPage } from './members.js'
-import { memberWorkPage } from './member-work.js'
+import { memberWorkHome } from './caves.js'
+import { clearCaveDrafts } from './cave-draft.js'
 import { releasesPage } from './releases.js'
 import { serverReleasesPage } from './server-releases.js'
 import { personalTokensPage } from './personal-tokens.js'
@@ -41,14 +42,23 @@ import { mockEnabled, installMock } from './mock/index.js'
 const mockOn = mockEnabled()
 if (mockOn) installMock()
 
-const sessionStore = createSessionStore({ key: mockOn ? 'onex.session.mock' : 'onex.session' })
+const sessionKey = mockOn ? 'onex.session.mock' : 'onex.session'
+const sessionStore = createSessionStore({ key: sessionKey })
 let session = sessionStore.load()
 let restoredSession = session
 let checkingSessionActions = Boolean(restoredSession)
 let pendingToken = null // 登录流程中、选租户之前的全局令牌
 let openLoginTokenForm
 
+// A logout or account switch in another tab must also close this member's private views and pending excerpts.
+window.addEventListener('storage', event => {
+  if (!session || (event.key !== sessionKey && event.key !== null) || sessionStore.load()?.token === session.token) return
+  clearCaveDrafts(session)
+  location.reload()
+})
+
 function clearSession(destination = '#/login') {
+  clearCaveDrafts(session)
   session = null
   pendingToken = null
   restoredSession = null
@@ -443,7 +453,7 @@ function route() {
         ['directory', '分组台账', area => groupsPage(area, api, session.actions || [], { policyManaged: true })])
       mountTabs(view, tabs, signal)
     }
-    else if (hash === '#/tenant/work') memberWorkPage(ws, api, signal)
+    else if (pageHash === '#/tenant/work') void memberWorkHome(ws, api, session, signal, new URLSearchParams(parameters))
     else if (hash === '#/tenant/devices') devicesPage(ws, api, lifecycle.signal, mockOn)
     else if (hash === '#/tenant/observe') {
       const view=el('div','policy-tabs-root');ws.append(view)

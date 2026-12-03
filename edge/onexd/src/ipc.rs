@@ -326,8 +326,8 @@ async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) 
                 .await,
             false,
         ),
-        Request::LaunchDelegatedCodex { delegation_id, cwd, env, model } => (
-            launch(ipc, socket, "codex", None, &cwd, &env, model.as_deref(), None, Some(&delegation_id)).await,
+        Request::LaunchDelegatedCodex { delegation_id, cwd, env, model, private_stdin } => (
+            launch(ipc, socket, "codex", None, &cwd, &env, model.as_deref(), None, Some((&delegation_id, private_stdin))).await,
             false,
         ),
         Request::Download { agent } => (start_download(ipc, &agent), false),
@@ -834,7 +834,7 @@ async fn launch(
     env: &std::collections::BTreeMap<String, String>,
     model: Option<&str>,
     agent_version: Option<&str>,
-    delegation_id: Option<&str>,
+    delegation_id: Option<(&str, bool)>,
 ) -> Value {
     let (Some(ctx), Some(router_addr)) = (&ipc.launch, &ipc.router_addr) else {
         return err("invalid", "这个 onexd 不支持启动 Agent");
@@ -1158,7 +1158,8 @@ async fn launch(
                 warn!(agent, %error, "could not prepare managed tools");
                 return err("invalid", "无法加载受管工具");
             }
-            let delegation = if let Some(id) = delegation_id {
+            let mut delegation_stdin = None;
+            let delegation = if let Some((id, private_stdin)) = delegation_id {
                 let origin = ipc.server_url.as_deref().unwrap_or("");
                 let device = ipc.state.conn.lock().unwrap().device_id.clone().unwrap_or_default();
                 l.session_id = crate::native_capture::session_id(&device, "member-delegation", id);
@@ -1166,9 +1167,19 @@ async fn launch(
                 let setup = async {
                     let binding = crate::delegation::Binding::new(origin, id, &l.session_id, &device, &ctx.home, &l.launch_id)?;
                     if binding.send_pending(token).await? { return Ok(None); }
-                    let prompt = binding.prompt(id, &device, token).await?;
+                    l.cwd = l.cwd.canonicalize().map_err(|_| "无法核验委派工作目录")?;
+                    let workspace = if private_stdin { crate::workspace::Workspace::for_capture(&l.cwd, &ipc.outbox) } else { None };
+                    let prompt = binding.prompt(id, &device, token, workspace.as_ref().map(|w| w.root_hash())).await?;
                     let output = binding.prepare_output()?;
-                    l.args.extend(["exec".into(), "--output-last-message".into(), output, "--".into(), prompt]);
+                    let argument = match prompt {
+                        crate::delegation::Prompt::Task(text) => text,
+                        crate::delegation::Prompt::Cave(text) if private_stdin => {
+                            delegation_stdin = Some(text);
+                            "-".into()
+                        }
+                        crate::delegation::Prompt::Cave(_) => return Err("洞天委派需要支持私有输入的新版 CLI"),
+                    };
+                    l.args.extend(["exec".into(), "--output-last-message".into(), output, "--".into(), argument]);
                     Ok(Some(binding))
                 }.await;
                 match setup {
@@ -1287,8 +1298,10 @@ async fn launch(
                 },
             );
             *ipc.state.active_session.write().unwrap() = Some(l.session_id.clone());
-            json!({"ok": true, "launch_id": l.launch_id, "session_id": l.session_id, "program": l.program,
-                "args": l.args, "env": l.env, "cwd": l.cwd, "model": model, "run_dir": l.run_dir})
+            let mut response = json!({"ok": true, "launch_id": l.launch_id, "session_id": l.session_id, "program": l.program,
+                "args": l.args, "env": l.env, "cwd": l.cwd, "model": model, "run_dir": l.run_dir});
+            if let Some(text) = delegation_stdin { response["delegation_stdin"] = text.into(); }
+            response
         }
         Err(e) => err("invalid", &format!("无法准备启动：{e:#}")),
     }

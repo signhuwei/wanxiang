@@ -109,7 +109,7 @@ function artifactPath(dataDir: string, sha256: string) {
   return join(dataDir, 'tool-artifacts', sha256);
 }
 
-function hasToolArtifact(store: Store, dataDir: string, row: Pick<ToolRelease, 'sha256' | 'size'>): row is { sha256: string; size: number } {
+export function hasToolArtifact(store: Store, dataDir: string, row: Pick<ToolRelease, 'sha256' | 'size'>): row is { sha256: string; size: number } {
   if (!row.sha256 || !/^[0-9a-f]{64}$/.test(row.sha256) || !row.size || row.size > maxWireBytes) return false;
   return hasDeliveryArtifact(store, { kind: 'tool', sha256: row.sha256, size: row.size, path: artifactPath(dataDir, row.sha256) });
 }

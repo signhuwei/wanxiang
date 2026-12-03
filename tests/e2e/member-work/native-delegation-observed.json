@@ -1,0 +1,35 @@
+{
+  "date": "2026-12-04 Asia/Shanghai",
+  "system": "macOS arm64",
+  "mode": "--create-cave --delegate",
+  "model": "loopback fake upstream",
+  "daemon": "onexd 0.1.0-rc37",
+  "daemon_sha256": "3af3d8203e029e42e8ca788be861345a00e5af3e8071116b7054112b124a48e1",
+  "cli_sha256": "252d80e45c856d1e1ca3064b1b42c700323f9a41941197ff5fe14aa4d2a08e10",
+  "agent_versions": [
+    {
+      "agent": "claude-code",
+      "version": "2.1.116"
+    },
+    {
+      "agent": "codex",
+      "version": "0.164.0"
+    }
+  ],
+  "source_native_sessions": 2,
+  "source_seq": 8,
+  "cave": "cav_01M8Z15F7XWT4J141D6EZQJ0DM",
+  "native_delegation": {
+    "task": "task_01M8Z15FA2FDWGV4SSG3D7F196",
+    "delegation": "dlg_01M8Z15FA64QDGDPN9QJ34XR23",
+    "codexNativeSession": "6dcb7253-c271-528d-b186-316b3a2ac12c",
+    "observedUpstreamCalls": 1,
+    "stdinPlaceholderObserved": true,
+    "argvContainsMaterial": false,
+    "sharedExcerptOnly": true,
+    "otherMemberPathsAbsent": true,
+    "usedMilli": 2,
+    "acceptedVersion": 1,
+    "sha256": "5f1983dd799eb08c95c1efeb0e2b213c30f5711ae2c0f22b8dce1af4cca26eb5"
+  }
+}

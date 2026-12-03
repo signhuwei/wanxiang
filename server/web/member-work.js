@@ -28,7 +28,7 @@ function input(tag, name, limit) {
   return node
 }
 
-function recipientPicker(host, api, signal) {
+export function recipientPicker(host, api, signal, { caveId, label = '接收人' } = {}) {
   const search = el('input')
   search.type = 'search'
   const select = el('select')
@@ -37,7 +37,7 @@ function recipientPicker(host, api, signal) {
   const message = el('div', 'muted')
   message.setAttribute('role', 'status')
   const more = button('更多成员', () => load(true), 'link')
-  host.append(inputField('查找成员', search, true), inputField('接收人', select, true), message, more)
+  host.append(inputField('查找成员', search, true), inputField(label, select, true), message, more)
   let controller, timer, cursor
   function reset() {
     clearTimeout(timer)
@@ -57,7 +57,7 @@ function recipientPicker(host, api, signal) {
     search.setAttribute('aria-busy', 'true')
     try {
       const page = await api.get(base + '/recipients', {
-        params: { q: search.value.trim(), cursor: append ? cursor : null, limit: 30 }, signal: local
+        params: { cave_id: caveId, q: search.value.trim(), cursor: append ? cursor : null, limit: 30 }, signal: local
       })
       if (local.aborted) return
       for (const member of page.items) select.add(new Option(member.name + ' · ' + member.id, member.id))
@@ -88,11 +88,11 @@ function recipientPicker(host, api, signal) {
   return select
 }
 
-function createTask(pane, api, signal, onSaved) {
+function createTask(pane, api, signal, onSaved, caveId) {
   const fields = el('div', 'form-grid')
   const notice = el('p', 'notice error')
   notice.setAttribute('role', 'alert')
-  const recipient = recipientPicker(fields, api, signal)
+  const recipient = recipientPicker(fields, api, signal, { caveId })
   const title = input('input', 'title', 160)
   const description = input('textarea', 'description', 4096)
   fields.append(inputField('标题', title, true), inputField('任务说明', description, true))
@@ -107,7 +107,7 @@ function createTask(pane, api, signal, onSaved) {
     }
     submit.disabled = true
     try {
-      const task = await send(base, { assignee_id: recipient.value, title: title.value, description: description.value })
+      const task = await send(base, { assignee_id: recipient.value, title: title.value, description: description.value, cave_id: caveId })
       if (!signal.aborted) onSaved(task)
     } catch (error) {
       if (!signal.aborted) notice.textContent = error.message
@@ -250,7 +250,7 @@ function taskDetail(pane, api, signal, task, onSaved, refresh) {
   }
 }
 
-export function memberWorkPage(host, api, signal) {
+export function memberWorkPage(host, api, signal, cave, selectedId) {
   let list
   const open = detailPanel(host, () => list, { live: true })
   function entry(item) {
@@ -262,13 +262,13 @@ export function memberWorkPage(host, api, signal) {
         list.reloadInBackground()
         taskDetail(pane, api, local, task, saved, () => entry(task))
       }
-      if (!item) return createTask(pane, api, local, saved)
+      if (!item) return createTask(pane, api, local, saved, cave?.id)
       const task = await api.get(base + '/' + encodeURIComponent(item.id), { signal: local })
       if (!local.aborted) taskDetail(pane, api, local, task, saved, () => entry(task))
     })
   }
   list = createLedger(host, {
-    title: '我的工作', signal, searchLabel: '查找任务', emptyText: '暂无任务', filters: [
+    title: cave ? cave.title + ' · 任务与交付' : '我的工作', signal, searchLabel: '查找任务', emptyText: '暂无任务', filters: [
       { key: 'box', label: '任务范围', options: [
         { value: '', label: '全部任务' }, { value: 'inbox', label: '我收到的' }, { value: 'sent', label: '我派发的' }
       ] }
@@ -278,9 +278,11 @@ export function memberWorkPage(host, api, signal) {
       { key: 'assignee_name', title: '接收人' }, { key: 'status', title: '状态', render: t => states[t.status] || t.status },
       { key: 'updated_at', title: '更新时间', render: t => formatDateTime(t.updated_at) }
     ],
-    fetchPage: ({ filters, q, cursor, limit, signal }) => api.get(base, { params: { ...filters, q, cursor, limit }, signal }),
-    onOpen: entry, onCreate: () => entry(null), createAction: 'create_member_task', createLabel: '派发任务'
+    fetchPage: ({ filters, q, cursor, limit, signal }) => api.get(base, { params: { ...filters, cave_id: cave?.id, q, cursor, limit }, signal }),
+    onOpen: entry, onCreate: !cave || cave.actions.includes('create_task') ? () => entry(null) : undefined,
+    createAction: 'create_member_task', createLabel: '派发任务'
   })
   host.querySelector('.toolbar').append(button('刷新任务', () => list.reload()))
   window.addEventListener('focus', () => list.reloadInBackground(), { signal })
+  if (selectedId) entry({ id: selectedId, title: '任务详情' })
 }

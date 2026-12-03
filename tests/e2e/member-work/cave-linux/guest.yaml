@@ -1,0 +1,16 @@
+vmType: vz
+arch: aarch64
+images:
+  - location: https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/cloud/alpine-3.22.8-aarch64-uefi-cloudinit-r0.qcow2
+    arch: aarch64
+    digest: sha512:1058154815107b1ebb094483dbe520eff2f2809309c42047f14d3dbf82b2c77aa0e0dc3b36760482870a62675bbf7e860132b67e48afb0d9a7ede36f8f2c241c
+cpus: 2
+memory: 1400MiB
+disk: 2GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+portForwards:
+  - guestPortRange: [1,65535]
+    ignore: true

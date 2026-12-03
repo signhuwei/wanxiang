@@ -64,19 +64,39 @@ const memberTaskDescription = { ...text, maxLength: 4096 };
 const memberTaskContent = { ...text, minLength: 1, maxLength: 16384 };
 const memberTaskReason = { ...text, minLength: 1, maxLength: 1024 };
 const memberTaskDigest = { ...text, pattern: '^[0-9a-f]{64}$' };
-const delegation = object({
+const caveId = { ...text, pattern: '^cav_[0-9A-HJKMNP-TV-Z]{26}$' };
+const caveFilter = {name:'cave_id',in:'query',schema:caveId};
+const caveTemplate = { ...text, enum: ['discussion','personal','review'] };
+const caveMembership = { ...text, enum: ['creator','member','invited'] };
+const caveSummary = object({ id:caveId,title:text,template:caveTemplate,template_version:revision,revision,
+  creator_id:text,membership:caveMembership,occurred_at:timestamp,created_at:timestamp,actions });
+const caveSource = object({session_id:text,seq:revision,excerpt:{...text,minLength:1,maxLength:2048}});
+const caveWorkspace = object({id:workspaceId,device_id:text,display_name:text});
+const caveRules = object({purpose:text,instructions:{type:'array',items:text}});
+const caveDetail = object({ ...caveSummary.properties,excerpt:nullableText,
+  source:{anyOf:[object({session_id:text,seq:revision}),{type:'null'}]},
+  members:{type:'array',items:object({user_id:text,name:text,status:caveMembership})},
+  workspaces:{type:'array',items:caveWorkspace},
+  rules:caveRules,
+  origin:object({kind:{const:'task_accepted'},task_id:text,rule_revision:revision}) }, caveSummary.required);
+const caveRule = object({enabled:boolean,revision,actions});
+const baseDelegation = object({
   id: text, task_id: text, agent: { const: 'codex' }, budget_milli: revision, device_id: nullableText,
   session_id: nullableText, native_session_id: nullableText, created_at: timestamp, stopped_at: nullableTimestamp,
   used_milli: sequence, reserved_milli: sequence, overage_milli: sequence, actions,
   result: { anyOf: [object({sha256:text,created_at:timestamp}), {type:'null'}] },
 });
+const delegation = object({...baseDelegation.properties,workspace_id:workspaceId},baseDelegation.required);
 const delegationBind = object({ id: text, task_id: text, title: text, description: text, agent: { const: 'codex' },
-  session_id: text, device_id: text });
-const memberTaskSummary = managed({
+  session_id: text, device_id: text,workspace_id:workspaceId,
+  cave:object({id:caveId,template:caveTemplate,template_version:revision,rules:caveRules,excerpt:nullableText}) },
+  ['id','task_id','title','description','agent','session_id','device_id']);
+const baseMemberTask = managed({
   id: text, issuer_id: text, issuer_name: text, assignee_id: text, assignee_name: text, title: memberTaskTitle,
   status: { ...text, enum: ['assigned', 'working', 'submitted', 'accepted'] }, delivery_version: sequence,
   created_at: timestamp, updated_at: timestamp,
 });
+const memberTaskSummary = object({...baseMemberTask.properties,cave_id:caveId},baseMemberTask.required);
 const memberTaskDelivery = object({
   version: revision, content: memberTaskContent, sha256: memberTaskDigest, created_at: timestamp, return_reason: nullableText,
   bundle: object({ sha256: memberTaskDigest, size: { ...revision, maximum: 4194304 }, actions }),
@@ -87,7 +107,7 @@ const memberTaskReceipt = object({
 const memberTaskDetail = object({
   ...memberTaskSummary.properties, description: memberTaskDescription,
   deliveries: { type: 'array', items: memberTaskDelivery }, receipt: { anyOf: [memberTaskReceipt, { type: 'null' }] },
-});
+},[...memberTaskSummary.required,'description','deliveries','receipt']);
 const workspaceOptions = listOf(object({ id: workspaceId, display_name: text, device_id: text, actions }), [idPath]);
 const detailOf = (schema: object, hasId = true) => ({ security: bearer, ...(hasId && { parameters: [idPath] }),
   responses: { 200: response('详情', schema), 401: status[401], 403: status[403], 404: error('对象不存在') } });
@@ -1095,9 +1115,22 @@ export const openapi = {
     '/v1/diag/{id}/download': { get: { summary: '下载诊断日志包', security: bearer, parameters: [idPath],
       responses: { 200: { description: '日志包二进制', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
         401: status[401], 403: status[403], 404: error('任务未完成、无权查看或保留期已过') } } },
+    '/v1/caves': {
+      get:listOf(caveSummary),
+      post:{...write(object({title:{...text,minLength:1,maxLength:200},template:caveTemplate,occurred_at:timestamp,
+        invitee_ids:{type:'array',items:text,uniqueItems:true,maxItems:32},source:caveSource},['title','template']),caveDetail,'create'),
+        parameters:[{...headers[0],required:true,description:'同成员的同一创建意图使用同一个键，跨重启返回同一洞天。'}]},
+    },
+    '/v1/caves/workspaces': {get:listOf(caveWorkspace)},
+    '/v1/caves/{id}': {get:detailOf(caveDetail)},
+    '/v1/caves/{id}/accept-invite': {post:write(object({}),caveDetail,'update',true)},
+    '/v1/caves/{id}/invitations': {post:write(object({user_id:text}),caveDetail,'update',true)},
+    '/v1/caves/{id}/workspaces': {post:write(object({workspace_id:workspaceId}),caveDetail,'update',true)},
+    '/v1/caves/{id}/template': {post:write(object({template:caveTemplate,revision}),caveDetail,'update',true)},
+    '/v1/cave-creation-rule': {get:detailOf(caveRule,false),post:write(object({revision,enabled:boolean}),caveRule,'update')},
     '/v1/member-tasks': {
-      get: listOf(memberTaskSummary, [{ name: 'box', in: 'query', schema: { ...text, enum: ['inbox', 'sent'] } }]),
-      post: write(object({ assignee_id: text, title: memberTaskTitle, description: memberTaskDescription },
+      get: listOf(memberTaskSummary, [caveFilter,{ name: 'box', in: 'query', schema: { ...text, enum: ['inbox', 'sent'] } }]),
+      post: write(object({ assignee_id: text, title: memberTaskTitle, description: memberTaskDescription,cave_id:caveId },
         ['assignee_id', 'title']), memberTaskDetail, 'create'),
     },
     '/v1/member-tasks/{id}/delegations': {
@@ -1117,7 +1150,7 @@ export const openapi = {
       post: { ...write(object({session_id:text,content:memberTaskContent}),object({sha256:text}),'update',true), parameters:[idPath] },
     },
     '/v1/edge/task-delegations/{id}/bind': {
-      post: { ...write(object({session_id:text,agent:{const:'codex'}}),delegationBind,'update',true), parameters:[idPath] },
+      post: { ...write(object({session_id:text,agent:{const:'codex'},root_hash:memberTaskDigest},['session_id','agent']),delegationBind,'update',true), parameters:[idPath] },
     },
     '/v1/edge/task-delegations/{id}/reserve': {
       post: { ...write(object({session_id:text,native_session_id:text,request_id:text,reservation_nonce:text,model_id:text,
@@ -1126,7 +1159,7 @@ export const openapi = {
     '/v1/edge/task-delegations/{id}/cancel-unstarted': {
       post: { ...write(object({session_id:text,request_id:text,reservation_nonce:text}),object({request_id:text}),'update',true), parameters:[idPath] },
     },
-    '/v1/member-tasks/recipients': { get: listOf(managed({ id: text, name: text })) },
+    '/v1/member-tasks/recipients': { get: listOf(managed({ id: text, name: text }),[caveFilter]) },
     '/v1/member-tasks/{id}': { get: detailOf(memberTaskDetail) },
     '/v1/member-tasks/{id}/deliveries/{version}/bundle': { get: { security: bearer, parameters: [
       idPath, { name: 'version', in: 'path', required: true, schema: revision },

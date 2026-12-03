@@ -77,6 +77,7 @@ bun --no-env-file deploy/release.ts publish-server "$ONEX_PUBLIC_ORIGIN" \
 | Colima 基线 `418398e` | 43 | 27 |
 | 成员派工首版 `e178957` | 43 | 28 |
 | 含附件、委派及 Linux MCP 的 `3137d52` | 44 | 30 |
+| 含洞天创建与归属的成员工作分支（租户迁移 031、032） | 44 | 32 |
 
 **发布切换期间**，Compose 执行器停下 Server，快照 `system.sqlite`、全部 `tenant-*.sqlite` 以及现存的 `-wal`、`-shm`。候选镜像启动或健康检查失败时，执行器恢复同一份快照和旧镜像，核对旧镜像 ID 与健康接口的提交。发布成功后执行器会删除本次临时快照。[执行器中的 snapshotDatabases、restoreDatabases 与 recover](release-worker.ts)
 

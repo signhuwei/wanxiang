@@ -231,7 +231,7 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let delegated = delegation.is_some();
     let req = if let Some(delegation_id) = delegation {
-        Request::LaunchDelegatedCodex { delegation_id, cwd: cwd.to_string_lossy().into(), env, model }
+        Request::LaunchDelegatedCodex { delegation_id, cwd: cwd.to_string_lossy().into(), env, private_stdin: true, model }
     } else { Request::Launch {
         agent: agent.into(),
         program,
@@ -267,7 +267,7 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     // Ctrl+C 交给前台的 Agent；这里只等它退出
     let status = match terminal {
         Ok(terminal) => {
-            let result = cmd.status().with_context(|| format!("启动 {binary} 失败"));
+            let result = run_child(&mut cmd, l["delegation_stdin"].as_str()).with_context(|| format!("启动 {binary} 失败"));
             drop(terminal);
             result
         }
@@ -284,6 +284,19 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
         eprintln!("OneX：通知 onexd 结束时出错：{e:#}");
     }
     std::process::exit(code.unwrap_or(if status.success() { 0 } else { 1 }));
+}
+
+// The private IPC reply is transient. A cave prompt never becomes a process argument or a launch file.
+fn run_child(cmd: &mut std::process::Command, input: Option<&str>) -> std::io::Result<std::process::ExitStatus> {
+    let Some(input) = input else { return cmd.status() };
+    let mut child = cmd.stdin(std::process::Stdio::piped()).spawn()?;
+    let result = child.stdin.take().expect("piped child stdin").write_all(input.as_bytes());
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    child.wait()
 }
 
 /// Unix：`PATH` 按目录找 `name`，要求有可执行位。Windows 没有可执行位的概念，按 `PATHEXT`
@@ -427,6 +440,17 @@ fn socket_path() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn delegated_cave_input_goes_to_stdin_without_arguments() {
+        let input = "review\n成员摘录";
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "test \"$#\" -eq 0 && test \"$(wc -c)\" -eq \"$INPUT_LENGTH\""]);
+        cmd.env("INPUT_LENGTH", input.len().to_string());
+        assert!(super::run_child(&mut cmd, Some(input)).unwrap().success());
+        assert!(!cmd.get_args().any(|arg| arg.to_string_lossy().contains(input)));
+    }
+
     use super::*;
 
     #[test]

@@ -2,17 +2,20 @@ import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import { readContract } from './capability-data';
+import { requireTaskCave } from './cave-package';
+import { readCaveContext } from './caves';
 import { hash, iso } from './credentials';
 import { deviceActor } from './device-actor';
 import { expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
 import { readPolicyHot } from './policy-data';
 import type { Store, Transaction } from './store';
+import { directoryHash } from './workspace-binding';
 
 type Reader = Pick<Transaction, 'get' | 'all'>;
 type Work = { id: string; issuer_id: string; assignee_id: string; status: string; revision: number;
-  title: string; description: string; both_active: number };
+  title: string; description: string; both_active: number; cave_id: string | null };
 type Grant = { id: string; task_id: string; agent: string; budget_milli: number; device_id: string | null;
-  session_id: string | null; native_session_id: string | null; created_at: string; stopped_at: string | null };
+  session_id: string | null; native_session_id: string | null; workspace_id: string | null; created_at: string; stopped_at: string | null };
 type Amounts = { used_milli: number; reserved_milli: number };
 const base = '/v1/member-tasks/:id/delegations';
 const deviceBase = '/v1/edge/task-delegations/:id';
@@ -41,7 +44,9 @@ function wire(sql: Reader, grant: Grant, task: Work, user: string) {
   }
   const result = sql.get<{sha256:string;created_at:string}>('SELECT sha256,created_at FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
   if (result) actions.push('read_result');
-  return { ...grant, ...totals, result, actions, overage_milli: Math.max(0, totals.used_milli - grant.budget_milli) };
+  const { workspace_id, ...metadata } = grant;
+  return { ...metadata, ...(task.assignee_id === user && workspace_id && { workspace_id }), ...totals,
+    result, actions, overage_milli: Math.max(0, totals.used_milli - grant.budget_milli) };
 }
 
 function scope(sql: Reader, user: string) {
@@ -64,10 +69,18 @@ function sessionId(value: unknown, name: string) {
   return value;
 }
 
+function requireBoundWorkspace(sql: Reader, cave: string | null, grant: Grant, user: string, device: string) {
+  if (cave && !sql.get(`SELECT 1 FROM cave_workspace_bindings
+    WHERE cave_id=? AND workspace_id=? AND user_id=? AND device_id=?`, [cave,grant.workspace_id,user,device])) {
+    throw new ApiError('forbidden',{ reason: 'cave_workspace_required' });
+  }
+}
+
 export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   app.get(base, c => {
     const actor = tenantActor(store,c,opts.now());
     const task = work(actor.db,c.req.param('id'),actor.userId);
+    requireTaskCave(store,opts.dataDir,actor.db,task.cave_id,actor.userId);
     const p = pagination(c);
     const total = actor.db.get<{n:number}>('SELECT count(*) n FROM task_delegations WHERE task_id=?',[task.id])!.n;
     const rows = actor.db.all<Grant>('SELECT * FROM task_delegations WHERE task_id=? ORDER BY id DESC LIMIT ? OFFSET ?',
@@ -86,6 +99,7 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
         const at = opts.now();
         const { userId } = tenantActor(store,c,at);
         const task = work(sql,c.req.param('id')!,userId);
+        requireTaskCave(store,opts.dataDir,sql,task.cave_id,userId);
         if (!task.both_active) throw new ApiError('forbidden');
         const stamp = iso(at);
         let grant: Grant;
@@ -126,6 +140,7 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
     return actor.db.write(sql => {
       const { userId } = tenantActor(store,c,opts.now());
       const task = work(sql,c.req.param('id')!,userId);
+      requireTaskCave(store,opts.dataDir,sql,task.cave_id,userId);
       const grant = grantById(sql,c.req.param('grant')!);
       if (grant.task_id !== task.id) throw new ApiError('not_found');
       const result = sql.get<{content:string;sha256:string;created_at:string}>(
@@ -147,18 +162,32 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
         const { user,device } = deviceActor(store,c,at);
         const grant = grantById(sql,c.req.param('id')!);
         const task = work(sql,grant.task_id,user);
+        requireTaskCave(store,opts.dataDir,sql,task.cave_id,user);
         if (!mayDelegate(sql,task,user) || grant.stopped_at) throw new ApiError('forbidden');
         if (grant.device_id && (grant.device_id !== device || grant.session_id !== sid)) throw new ApiError('forbidden');
         if (bind) {
           if (body.agent !== grant.agent) throw new ApiError('forbidden');
+          let workspace: string | null = null;
+          if (task.cave_id) {
+            const root = directoryHash(body.root_hash);
+            const bound = root && sql.get<{ workspace_id: string }>(`SELECT b.workspace_id FROM cave_workspace_bindings b
+              JOIN workspaces w ON w.id=b.workspace_id WHERE b.cave_id=? AND b.user_id=? AND b.device_id=?
+              AND w.canonical_root_hash=?`, [task.cave_id,user,device,root]);
+            if (!bound || (grant.device_id && grant.workspace_id !== bound.workspace_id)) {
+              throw new ApiError('forbidden',{ reason: 'cave_workspace_required' });
+            }
+            workspace = bound.workspace_id;
+          }
           if (!grant.device_id) {
             if (sql.get('SELECT 1 FROM task_delegations WHERE device_id=? AND session_id=?',[device,sid])) throw new ApiError('conflict');
-            sql.run('UPDATE task_delegations SET device_id=?,session_id=? WHERE id=?',[device,sid,grant.id]);
+            sql.run('UPDATE task_delegations SET device_id=?,session_id=?,workspace_id=? WHERE id=?',[device,sid,workspace,grant.id]);
           }
           return c.json({id:grant.id,task_id:task.id,title:task.title,description:task.description,
-            session_id:sid,agent:grant.agent,device_id:device});
+            session_id:sid,agent:grant.agent,device_id:device,...(workspace && task.cave_id && { workspace_id: workspace,
+              cave: readCaveContext(sql,task.cave_id,user,iso(at),{ purpose:'delegation.bind',delegation_id:grant.id }) })});
         }
         if (!grant.device_id) throw new ApiError('forbidden');
+        requireBoundWorkspace(sql,task.cave_id,grant,user,device);
         const native = sessionId(body.native_session_id,'native_session_id');
         if (grant.native_session_id && grant.native_session_id !== native) throw new ApiError('forbidden');
         const model = field(body.model_id,'model_id');
@@ -203,6 +232,13 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
         [device,request,device,request]);
       if (records.some(row => row.delegation_id !== grant.id || row.reservation_nonce !== nonce))
         throw new ApiError('conflict');
+      // A retracted cave grant may release its own existing hold. Only a live grant can
+      // create a new tombstone for a reservation that hasn't arrived yet.
+      if (task.cave_id && !records.length) {
+        requireTaskCave(store,opts.dataDir,sql,task.cave_id,user);
+        requireBoundWorkspace(sql,task.cave_id,grant,user,device);
+        if (grant.stopped_at || !mayDelegate(sql,task,user)) throw new ApiError('forbidden');
+      }
       if (sql.get('SELECT 1 FROM usage WHERE device_id=? AND session_id=? AND request_id=?',
           [device,grant.native_session_id,request])) throw new ApiError('conflict');
       sql.run(`INSERT INTO task_unstarted_requests(device_id,request_id,delegation_id,reservation_nonce)
@@ -225,6 +261,8 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
       const task = work(sql,grant.task_id,user);
       if (!task.both_active || task.assignee_id !== user || grant.device_id !== device || grant.session_id !== sid)
         throw new ApiError('forbidden');
+      requireTaskCave(store,opts.dataDir,sql,task.cave_id,user);
+      requireBoundWorkspace(sql,task.cave_id,grant,user,device);
       const prior = sql.get<{sha256:string}>('SELECT sha256 FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
       if (prior) {
         if (prior.sha256 !== sha256) throw new ApiError('conflict');

@@ -119,6 +119,9 @@ pub enum Request {
         delegation_id: String,
         cwd: String,
         env: std::collections::BTreeMap<String, String>,
+        /// The caller can deliver a private task prompt over the child's stdin.
+        #[serde(default)]
+        private_stdin: bool,
         #[serde(default)]
         model: Option<String>,
     },

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { constants, copyFileSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { startFakeUpstream } from './fake-upstream/index';
 import { connect } from 'node:net';
@@ -91,7 +91,7 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
     const versionText = run([path, '--version'], root);
     const version = versionText.match(/\d+\.\d+\.\d+/)![0];
     const id = 'rel_' + agent;
-    copyFileSync(path, artifactPath(dataDir, sha256));
+    copyFileSync(path, artifactPath(dataDir, sha256), constants.COPYFILE_FICLONE);
     await service.store.system.write(sql => sql.run(`INSERT INTO agent_releases(id,agent,version,os,arch,url,sha256,size,status)
       VALUES (?,?,?,'darwin','arm64','https://fixture.invalid/unused',?,?,'active')`, [id, agent, version, sha256, bytes.size]));
     cli.push({ agent, id, version, sha256 });
@@ -103,11 +103,12 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
     sql.run("INSERT INTO rates(model_id,input_milli_per_mtok,output_milli_per_mtok,cache_read_milli_per_mtok,cache_write_milli_per_mtok,effective_from) VALUES('mdl_p',100000,100000,0,0,?)", [new Date().toISOString()]);
   });
   await db.write(sql => sql.run(`INSERT INTO ledger(id,kind,amount_milli,"by",at,note) VALUES('led_p','topup',1000000,'fixture',?,'workspace')`, [new Date().toISOString()]));
-  async function sign(ids: string[]) {
+  async function sign(ids: string[], shareSessions = false) {
     const path = '/platform/policy/contracts/' + tenantId;
     const head = await api(path, token);
     const terms = { 'access.agents': selectedHosts, 'access.releases': cli.map(c => c.id), 'access.tools': ids,
-      'access.models': ['mdl_p'], 'network.providers': ['prv_p'], 'lease.budget': 100000, 'seats.limit': 5 };
+      'access.models': ['mdl_p'], 'network.providers': ['prv_p'], 'lease.budget': 100000, 'seats.limit': 5,
+      ...(shareSessions && { 'session.share': true }) };
     return api(path + '/signatures', token, { expected_platform_revision: head.platform_revision,
       expected_policy_revision: head.policy_revision, base_revision: head.platform_revision || null, reason: 'Synthetic workspace',
       entries: Object.entries(terms).map(([id, adjustment]) => ({ clause_ref: { id, version: 1 }, template_ref: null, adjustment })) });
@@ -119,8 +120,17 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
   const info = await until(() => ipc(home, { cmd: 'device_info' }), x => !!x.public_key, 'device key');
   const dev = await api('/devices', scoped.token, { name: 'workspace', os: 'darwin', arch: 'arm64', public_key: info.public_key });
   const owner = await api('/auth/select-tenant', token, {tenant_id:tenantId});
+  async function enableCaveReview() {
+    const { enableCavePackage } = await import('../../server/test/cave-package-fixture');
+    const target = 'reviewer@workspace.test';
+    await api('/auth/code', undefined, { target });
+    const account = await api('/auth/login', undefined, { target, code: codes.get(target), invite_code: inviteCode, kind:'desktop' });
+    const reviewer = await api('/auth/select-tenant', account.token, { tenant_id: tenantId });
+    const release = await enableCavePackage(service, tenantId, token);
+    return { user: account.user.id as string, token: reviewer.token as string, release: release.id, port: service.server.port! };
+  }
   return { version, home, db, cli, sign, owner: owner.token as string, worker: scoped.token as string,
-    workerId: employee.user.id as string, api, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
+    workerId: employee.user.id as string, api, request, enableCaveReview, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
     login: () => ipc(home, {cmd: 'login',token: dev.device_token}) };
 }
 // Run with the freshly built onexd and real macOS arm64 Claude Code and Codex binaries.
@@ -134,18 +144,26 @@ try {
   assert.equal(process.platform + '/' + process.arch, 'darwin/arm64');
   const upstream = await startFakeUpstream({ port: 0 });
   cleanup.push(() => upstream.stop());
-  const f = await foundation(root,upstream.url.origin,cleanup);
+  const delegate = process.argv.includes('--delegate');
+  assert(!delegate || process.argv.includes('--create-cave'), '--delegate needs --create-cave');
+  const capture = delegate ? (await import('./member-work/native-cave-delegation')).captureModelInput(upstream.url) : null;
+  if (capture) cleanup.push(() => capture.stop());
+  const f = await foundation(root,capture?.origin ?? upstream.url.origin,cleanup);
   await f.sign([]);
   await f.login();
   cleanup.push(() => ipc(f.home,{cmd:'logout'}));
   await until(() => ipc(f.home, {cmd:'status'}), r => r.lease?.state === 'active', 'active lease');
-  for (const folder of ['east','west']) {
+  const createCave = process.argv.includes('--create-cave');
+  const directories = createCave ? ['east'] : ['east','west'];
+  const privateMarker = 'private-' + randomUUID();
+  const excerpt = 'Review the sum of 12 and 18.';
+  for (const folder of directories) {
     const cwd = join(root,folder);
     mkdirSync(cwd);
     run(['git','init','-q'],cwd);
     for (const agent of hosts) {
       const launch = await ipc(f.home,{cmd:'launch',agent,cwd,model,env:{PATH:env.PATH, TERM:'xterm-256color'}});
-      const prompt = 'Greet the reader in one sentence.';
+      const prompt = createCave ? privateMarker + ' ' + agent + '. ' + excerpt : 'Greet the reader in one sentence.';
       const args = agent === 'codex' ? ['exec','--json',prompt] : ['-p',prompt];
       const proc = Bun.spawn([launch.program,...launch.args,...args], {env:launch.env,cwd:launch.cwd,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
       const timeout = setTimeout(() => proc.kill('SIGKILL'), 75000);
@@ -159,11 +177,11 @@ try {
       }
     }
   }
-  const groups = await until(() => f.list('/observe/workspaces'), r => r.items.length === 2 && r.items.every((w:WorkspaceRow) => w.session_count === 2), 'workspace aggregation');
+  const groups = await until(() => f.list('/observe/workspaces'), r => r.items.length === directories.length && r.items.every((w:WorkspaceRow) => w.session_count === 2), 'workspace aggregation');
   if (!process.argv.includes('--legacy-edge')) {
-    assert.deepEqual(groups.items.map((w:WorkspaceRow) => w.display_name).sort(), ['east','west']);
+    assert.deepEqual(groups.items.map((w:WorkspaceRow) => w.display_name).sort(), directories);
   }
-  const expectedRoots = new Set(['east','west'].map(name => createHash('sha256').update(join(root,name)).digest('hex')));
+  const expectedRoots = new Set(directories.map(name => createHash('sha256').update(join(root,name)).digest('hex')));
   const ids = new Set<string>();
   for (const group of groups.items) {
     const page = await f.list('/observe/sessions?workspace_id=' + group.id);
@@ -186,8 +204,13 @@ try {
     assert.ok(expectedRoots.delete([...rootHashes][0]));
   }
   assert.equal(expectedRoots.size,0);
-  assert.equal(ids.size,4);
-  console.log(JSON.stringify({ daemon:f.version, agents:f.cli.map(({agent,version}) => ({agent,version})), workspaces:2, nativeSessions:ids.size, toolReleases:0 }));
+  assert.equal(ids.size,directories.length * hosts.length);
+  const evidence = { daemon:f.version, agents:f.cli.map(({agent,version}) => ({agent,version})), workspaces:directories.length, nativeSessions:ids.size };
+  if (createCave) {
+    const { verifyNativeCave } = await import('./member-work/native-cave');
+    const caveEvidence = await verifyNativeCave(f, groups.items[0].id, privateMarker, excerpt, capture && {capture,cwd:join(root,directories[0])});
+    console.log(JSON.stringify({...evidence, ...caveEvidence}));
+  } else console.log(JSON.stringify({...evidence,toolReleases:0}));
 } finally {
   const errors = [];
   for (const action of cleanup.reverse()) {

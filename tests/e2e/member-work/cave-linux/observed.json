@@ -1,0 +1,157 @@
+{
+  "native_mac_issuer_and_lima_executor": {
+    "cave": "cav_01M8Z0RTEWM8TG92J1Q75KNT11",
+    "task": "task_01M8Z0RTFZ4S6CB8EQ62HNKGV5",
+    "tooth_release": "tool_01M8Z0RTB3QVVZMAYBBMN0WGX4",
+    "mac": {
+      "kernel": "Darwin 25.6.0",
+      "arch": "arm64",
+      "daemon_version": "onexd 0.1.0-rc37",
+      "daemon_sha256": "37fdc92a7df3504fd17cf68c271561bc52bb29c8b3105d1bef8d55a16f5529c0",
+      "workspace": "wsp_2e6bef2ef5e04eb8a5edef3f4efc3c98",
+      "agents": [
+        {
+          "agent": "claude-code",
+          "version": "2.1.116"
+        },
+        {
+          "agent": "codex",
+          "version": "0.164.0"
+        }
+      ],
+      "native_sessions": [
+        {
+          "id": "157b0a52-7458-5b80-b36d-90279b7eb43a",
+          "agent": "codex"
+        },
+        {
+          "id": "c7755d53-7504-4e99-b54e-c6f02bb1622b",
+          "agent": "claude-code"
+        }
+      ],
+      "source_seq": 8,
+      "excerpt": "Review the sum of 12 and 18.",
+      "original_read_by_other_member_http": 404,
+      "original_sessions_retained": true
+    },
+    "linux": {
+      "environment": "isolated Lima VM on macOS",
+      "kernel": "Linux 6.12.115-0-virt",
+      "arch": "aarch64",
+      "uid": 501,
+      "root_hash": "de5b1d2c07e86ec23e8312447256bc672faa3f89fe3f8053692152f2abbebe1d",
+      "workspace": "wsp_6185473743744107b7a0f80682d28ec7",
+      "device": "dev_01M8Z0RTFHZG1P0X0HJ3CRA7B0",
+      "acked": 2,
+      "session_input": "synthetic Edge WS events",
+      "workspace_temp_removed": true
+    },
+    "accepted": {
+      "version": 1,
+      "file_sha256": "de1673f9ab25002d97e29d702bcb9f46a619abeb64700b3e612458615df853a1"
+    }
+  },
+  "isolated_server_regression_linux_member": {
+    "environment": "isolated Lima VM on macOS",
+    "kernel": "Linux 6.12.115-0-virt",
+    "arch": "aarch64",
+    "uid": 501,
+    "root_hash": "fd19d3c5cc80a9140bddf01d07ea104bd36cbc7e184486f21e60ddcf9332d7ff",
+    "session_input": "synthetic Edge WS events",
+    "actions": [
+      {
+        "method": "GET",
+        "path": "caves/cav_01M8Z0Q5T180QH49F6VS95RV03",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "caves/cav_01M8Z0Q5T180QH49F6VS95RV03/workspaces",
+        "status": 403
+      },
+      {
+        "method": "POST",
+        "path": "caves/cav_01M8Z0Q5T180QH49F6VS95RV03/accept-invite",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "caves/cav_01M8Z0Q5T180QH49F6VS95RV03/workspaces",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "caves/cav_01M8Z0Q5T180QH49F6VS95RV03/workspaces",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "caves/cav_01M8Z0Q5T180QH49F6VS95RV03/workspaces",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "caves/cav_01M8Z0Q5V5750A2GWKAQMKAR55",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "member-tasks/task_01M8Z0Q5VEDGFAWCRPMS7DJ2H0/claim",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "member-tasks/task_01M8Z0Q5VEDGFAWCRPMS7DJ2H0/deliver",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "caves/cav_01M8Z0Q5T180QH49F6VS95RV03",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "member-tasks?cave_id=cav_01M8Z0Q5T180QH49F6VS95RV03",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "caves/cav_01M8Z0Q5T180QH49F6VS95RV03/template",
+        "status": 403
+      },
+      {
+        "method": "GET",
+        "path": "member-tasks?cave_id=cav_01M8Z0Q5T180QH49F6VS95RV03",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "member-tasks/task_01M8Z0Q5VGRAXHBDP6BX42EF7M/claim",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "member-tasks/task_01M8Z0Q5VGRAXHBDP6BX42EF7M/deliver",
+        "status": 200
+      },
+      {
+        "method": "GET",
+        "path": "caves/cav_01M8Z0Q5XY9ATAZ8Z2PSBRM11Q",
+        "status": 404
+      },
+      {
+        "method": "GET",
+        "path": "member-tasks/task_01M8Z0Q5VEDGFAWCRPMS7DJ2H0",
+        "status": 403
+      }
+    ],
+    "workspace": "wsp_0b1ccb92d2a74aedbeb0986bfccf58ce",
+    "device": "dev_01M8Z0Q5RMKKN0Y3F699W2VZCN",
+    "acked": 2,
+    "cave": "cav_01M8Z0Q5T180QH49F6VS95RV03",
+    "file_sha256": "de1673f9ab25002d97e29d702bcb9f46a619abeb64700b3e612458615df853a1",
+    "task": "task_01M8Z0Q5VGRAXHBDP6BX42EF7M",
+    "version": 1,
+    "workspace_temp_removed": true
+  }
+}
