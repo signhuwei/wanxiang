@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { Transaction } from './store';
 
-function directoryHash(value: unknown) {
+const unusableDigests = new Set([
+  'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', // empty string
+  '0000000000000000000000000000000000000000000000000000000000000000',
+  'cdb4ee2aea69cc6a83331bbe96dc2caa9a299d21329efb0336fc02a82e1839a8', // "."
+]);
+const legacyCli = new Set(['claude-code', 'codex', 'kimi-code']);
+
+export function directoryHash(value: unknown) {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/i.test(value)) return null;
   const digest = value.toLowerCase();
-  return digest === 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' || /^0+$/.test(digest) ? null : digest;
+  return unusableDigests.has(digest) ? null : digest;
 }
 
 function directoryName(value: unknown) {
@@ -12,36 +19,60 @@ function directoryName(value: unknown) {
   return value === '.' || value === '..' ? null : value;
 }
 
+// Keep session bodies opaque. Normalize only the new, optional lifecycle metadata.
+export function workspacePayload(kind: string, payload: Record<string, unknown>) {
+  if ((kind !== 'session_start' && kind !== 'session_resume') || !Object.hasOwn(payload, 'workspace')) return payload;
+  const hint = payload.workspace;
+  const object = hint && typeof hint === 'object' && !Array.isArray(hint) ? hint as Record<string, unknown> : {};
+  const root = directoryHash(object.root_hash);
+  const name = directoryName(object.name);
+  return {...payload, workspace: root ? {root_hash: root, ...(name && {name})} : null};
+}
+
+type Location = {id: string; canonical_root_hash: string | null};
+
 export function bindWorkspace(sql: Transaction, device: string, user: string, session: string, kind: string, payload: Record<string, unknown>) {
   if (kind !== 'session_start' && kind !== 'session_resume') return;
   const explicit = Object.hasOwn(payload, 'workspace');
-  const hint = payload.workspace;
+  const hint = payload.workspace as {root_hash:string; name?:string} | null | undefined;
   const legacy = kind === 'session_start' ? directoryHash(payload.cwd_hash) : null;
-  const descriptor = typeof hint === 'object' && hint !== null && !Array.isArray(hint) ? hint as Record<string, unknown> : null;
-  const root = explicit ? directoryHash(descriptor?.root_hash) : legacy;
+  const root = explicit ? hint?.root_hash : legacy;
   if (!root) return;
-  const name = directoryName(descriptor?.name);
   const binding = sql.get<{workspace_id: string | null; workspace_source: string | null}>(
     'SELECT workspace_id,workspace_source FROM agent_sessions WHERE id=? AND device_id=? AND user_id=?', [session, device, user]);
   if (!binding || binding.workspace_source === 'manual') return;
 
-  const lookup = (digest: string) => sql.get<{workspace_id:string}>(
-    'SELECT workspace_id FROM workspace_locations WHERE device_id=? AND user_id=? AND root_hash=?', [device,user,digest])?.workspace_id;
+  const lookup = (digest: string) => sql.get<Location>(
+    'SELECT w.id,w.canonical_root_hash FROM workspace_locations l JOIN workspaces w ON w.id=l.workspace_id WHERE l.device_id=? AND l.user_id=? AND l.root_hash=?',
+    [device, user, digest]);
   const known = lookup(root);
-  // A legacy Edge may have hashed the spelling selected by the user before canonicalization.
-  const alias = explicit && legacy && legacy !== root ? lookup(legacy) : undefined;
-  if (binding.workspace_id && binding.workspace_id !== (known ?? alias)) return;
-  const id = known ?? alias ?? 'wsp_' + randomUUID().replaceAll('-', '');
-  if (!known && !alias) {
-    sql.run('INSERT INTO workspaces(id,device_id,user_id,display_name) VALUES (?,?,?,?)', [id,device,user,name]);
-  } else if (name) {
-    sql.run('UPDATE workspaces SET display_name=? WHERE id=? AND display_name IS NULL', [name,id]);
+  const trusted = explicit || (typeof payload.agent === 'string' && legacyCli.has(payload.agent));
+  if (!trusted && !known) {
+    if (!binding.workspace_id) sql.run('UPDATE agent_sessions SET workspace_legacy_hash=? WHERE id=?', [root,session]);
+    return;
+  }
+
+  // Promote a legacy spelling only while the location is compatible with the canonical root.
+  const alias = explicit && legacy && legacy !== root ? lookup(legacy) : null;
+  const usableAlias = alias && (!alias.canonical_root_hash || alias.canonical_root_hash === root) ? alias : null;
+  const space = known ?? usableAlias;
+  if (binding.workspace_id && binding.workspace_id !== space?.id) return;
+  const id = space?.id ?? 'wsp_' + randomUUID().replaceAll('-', '');
+  if (!space) {
+    sql.run('INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES (?,?,?,?,?)',
+      [id,device,user,hint?.name ?? null,explicit ? root : null]);
+  } else if (explicit) {
+    sql.run('UPDATE workspaces SET display_name=coalesce(display_name,?), canonical_root_hash=coalesce(canonical_root_hash,?) WHERE id=?',
+      [hint?.name ?? null,root,id]);
   }
   if (!known) sql.run('INSERT INTO workspace_locations(device_id,user_id,root_hash,workspace_id) VALUES (?,?,?,?)', [device,user,root,id]);
   if (explicit && legacy && legacy !== root && !alias) {
     sql.run('INSERT INTO workspace_locations(device_id,user_id,root_hash,workspace_id) VALUES (?,?,?,?)', [device,user,legacy,id]);
   }
   if (!binding.workspace_id) {
-    sql.run('UPDATE agent_sessions SET workspace_id=?,workspace_source=? WHERE id=?', [id,explicit ? 'edge_root' : 'legacy_cwd_hash',session]);
+    const source = explicit ? 'edge_root' : trusted ? 'legacy_cwd_hash' : 'corroborated_cwd_hash';
+    sql.run('UPDATE agent_sessions SET workspace_id=?,workspace_source=? WHERE id=?', [id,source,session]);
   }
+  sql.run("UPDATE agent_sessions SET workspace_id=?,workspace_source='corroborated_cwd_hash' WHERE device_id=? AND user_id=? AND workspace_id IS NULL AND workspace_source IS NULL AND workspace_legacy_hash IN (SELECT root_hash FROM workspace_locations WHERE workspace_id=?)",
+    [id,device,user,id]);
 }

@@ -1,4 +1,4 @@
-import { bindWorkspace } from './workspace-binding';
+import { bindWorkspace, workspacePayload } from './workspace-binding';
 import { purgeExpiredContent } from './session-governance';
 import { ApiError, field, invalid } from './api';
 import { deviceAllowed, reconcileUsage } from './billing';
@@ -60,7 +60,7 @@ export function eventItems(value: unknown) {
     const payload = row.payload;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) invalid('payload');
     return { seq: int(row.seq, 'seq', 1), session: field(row.session_id, 'session_id'), kind, at: eventTime(row.at),
-      offset: row.source_offset == null ? null : int(row.source_offset, 'source_offset'), payload: payload as Record<string, unknown> };
+      offset: row.source_offset == null ? null : int(row.source_offset, 'source_offset'), payload: workspacePayload(kind, payload as Record<string, unknown>) };
   });
 }
 
