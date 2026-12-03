@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
+import { decodeMemberBundle } from './member-task-bundle';
 import { hash, iso } from './credentials';
 import { enumField, expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
 import type { Store, Transaction } from './store';
@@ -59,11 +60,18 @@ function summary({ both_active, ...task }: Omit<Task, 'description'>, user: stri
 
 function detail(sql: Reader, store: Store, task: Task, user: string) {
   const { description, ...row } = task;
-  const deliveries = sql.all<Delivery>(`SELECT version,content,sha256,created_at,return_reason FROM member_task_deliveries
-    WHERE task_id = ? ORDER BY version`, [task.id]);
-  const receipt = sql.get<Receipt>(`SELECT r.version,d.sha256,r.accepted_by,r.accepted_at
+  const deliveries = sql.all<Delivery & { bundle_sha256: string | null; bundle_size: number | null }>(
+    `SELECT d.version,d.content,d.sha256,d.created_at,d.return_reason,b.sha256 AS bundle_sha256,length(b.bytes) AS bundle_size
+     FROM member_task_deliveries d LEFT JOIN member_task_bundles b USING (task_id,version)
+     WHERE d.task_id=? ORDER BY d.version`, [task.id]
+  ).map(({ bundle_sha256, bundle_size, ...delivery }) => ({
+    ...delivery, ...(bundle_sha256 && { bundle: { sha256: bundle_sha256, size: bundle_size, actions: ['download'] } }),
+  }));
+  const signed = sql.get<Receipt>(`SELECT r.version,d.sha256,r.accepted_by,r.accepted_at
     FROM member_task_receipts r JOIN member_task_deliveries d ON d.task_id=r.task_id AND d.version=r.version
     WHERE r.task_id=?`, [task.id]);
+  const bundle = signed && deliveries.find(d => d.version === signed.version)?.bundle;
+  const receipt = signed && { ...signed, ...(bundle && { bundle_sha256: bundle.sha256 }) };
   return { ...summary(row, user, memberNames(store, [task.issuer_id, task.assignee_id])), description, deliveries, receipt };
 }
 
@@ -78,12 +86,23 @@ function applyCommand(sql: Transaction, task: Task, action: Command, body: Recor
     sql.run(`INSERT INTO member_task_deliveries (task_id,version,content,sha256,created_at)
       VALUES (?,?,?,?,?)`, [task.id, version, content, hash(content), at]);
   }
+  if (action === 'deliver' && body.bundle_base64 !== undefined) {
+    const bundle = decodeMemberBundle(body.bundle_base64);
+    sql.run('INSERT INTO member_task_bundles(task_id,version,sha256,bytes) VALUES (?,?,?,?)',
+      [task.id, version, bundle.sha256, bundle.bytes]);
+  }
   if (action === 'return' || action === 'accept') {
     if (int(body.delivery_version, 'delivery_version', 1) !== version) throw new ApiError('conflict');
     if (action === 'return') {
       const reason = taskText(body.reason, 'reason', 1024);
       sql.run('UPDATE member_task_deliveries SET return_reason=? WHERE task_id=? AND version=?', [reason, task.id, version]);
     } else {
+      const bundle = sql.get<{ sha256: string; issuer_downloaded_at: string | null }>(
+        'SELECT sha256,issuer_downloaded_at FROM member_task_bundles WHERE task_id=? AND version=?', [task.id, version]);
+      if (bundle && (!bundle.issuer_downloaded_at || body.bundle_sha256 !== bundle.sha256)) {
+        throw new ApiError('conflict', { reason: 'bundle_review_required' });
+      }
+      if (!bundle && body.bundle_sha256 !== undefined) invalid('bundle_sha256');
       sql.run(`INSERT INTO member_task_receipts (task_id,version,accepted_by,accepted_at) VALUES (?,?,?,?)`,
         [task.id, version, user, at]);
     }
@@ -131,6 +150,26 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
   app.get(base + '/:id', (c) => {
     const { db, userId } = tenantActor(store, c, opts.now());
     return c.json(detail(db, store, findTask(db, c.req.param('id')!, userId), userId));
+  });
+  app.get(base + '/:id/deliveries/:version/bundle', async c => {
+    const { db } = tenantActor(store, c, opts.now());
+    const raw = c.req.param('version');
+    if (!raw || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) invalid('version');
+    const version = Number(raw);
+    const { bytes, sha256 } = await db.write(sql => {
+      const { userId } = tenantActor(store, c, opts.now());
+      const task = findTask(sql, c.req.param('id')!, userId);
+      const bundle = sql.get<{ bytes: Uint8Array<ArrayBuffer>; sha256: string }>(
+        'SELECT bytes,sha256 FROM member_task_bundles WHERE task_id=? AND version=?', [task.id, version]);
+      if (!bundle) throw new ApiError('not_found');
+      if (c.req.method === 'GET' && userId === task.issuer_id) {
+        sql.run(`UPDATE member_task_bundles SET issuer_downloaded_at=? WHERE task_id=? AND version=? AND issuer_downloaded_at IS NULL`,
+          [iso(opts.now()), task.id, version]);
+      }
+      return bundle;
+    });
+    return c.body(bytes, 200, { 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': `attachment; filename="delivery-v${version}.bundle"`, ETag: `"${sha256}"`, 'Cache-Control': 'no-store' });
   });
   function write(action?: Command) {
     return async (c: Context) => {

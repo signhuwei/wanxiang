@@ -1,7 +1,8 @@
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
-import { bearer, hash, iso } from './credentials';
+import { iso } from './credentials';
+import { deviceActor } from './device-actor';
 import { enumField, expectRevision, int, pagination, platformActor, type ManagementOptions } from './management';
 import { strictObject } from './routing-http';
 import type { Store, Transaction } from './store';
@@ -40,18 +41,6 @@ function safeLogs(value: unknown) {
     }
   }
   return value;
-}
-function deviceActor(store: Store, c: Context, at: number) {
-  const token = bearer(c.req.header('Authorization'));
-  if (!token) throw new ApiError('unauthenticated');
-  const digest = hash(token);
-  const scope = store.system.get<{tenant_id:string}>(`SELECT tenant_id FROM device_directory d JOIN tenants t ON t.id=d.tenant_id
-    WHERE d.token_hash=? AND t.status='active'`, [digest]);
-  if (!scope) throw new ApiError('unauthenticated');
-  const device = store.tenant(scope.tenant_id).get<{user_id:string; id:string}>(`SELECT d.id,d.user_id FROM devices d JOIN members m ON m.user_id=d.user_id
-    WHERE d.token_hash=? AND d.status='active' AND d.token_expires_at>? AND m.status='active'`, [digest, iso(at)]);
-  if (!device) throw new ApiError('unauthenticated');
-  return {tenant:scope.tenant_id, user:device.user_id, device:device.id};
 }
 const source = ' FROM issues i JOIN tenants t ON t.id=i.tenant_id JOIN platform_users u ON u.id=i.user_id ';
 const columns = 'i.id,i.tenant_id,i.user_id,t.name tenant_name,u.name user_name,i.text,i.created_at,i.image_count,i.log_count,i.status,i.revision,i.updated_at';

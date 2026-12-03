@@ -426,6 +426,7 @@ impl DesktopSessions {
             return Ok(Some(None));
         }
         let binding = LaunchBinding {
+            delegation: None,
             session_id: session,
             agent: launch.agent.clone(),
             release_id: Some(launch.release_id.clone()),
@@ -506,6 +507,7 @@ impl DesktopSessions {
                             &native.thread_id.to_string(),
                         );
                         return Ok(Some(LaunchBinding {
+                            delegation: None,
                             session_id,
                             agent: launch.agent.clone(),
                             first_native_session: None,

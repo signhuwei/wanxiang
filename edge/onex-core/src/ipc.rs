@@ -114,6 +114,14 @@ pub enum Request {
         #[serde(default)]
         agent_version: Option<String>,
     },
+    /// A distinct operation makes older daemons reject delegated launches instead of ignoring the binding.
+    LaunchDelegatedCodex {
+        delegation_id: String,
+        cwd: String,
+        env: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        model: Option<String>,
+    },
     /// Agent 退出：删除本次策略文件
     LaunchDone {
         launch_id: String,

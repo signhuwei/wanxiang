@@ -189,6 +189,7 @@ async fn openai_request(rt: Arc<Router>, headers: HeaderMap, body: Bytes, wire: 
         }
         execution.require_verified_images();
     }
+    let delegation = binding.as_ref().and_then(|claim| claim.delegation.clone());
     let first_native_session = binding.and_then(|binding| binding.first_native_session);
     let to_chat = wire == Wire::Responses && route.protocol == "openai_chat";
     let Some(rate) = rate else {
@@ -255,6 +256,16 @@ async fn openai_request(rt: Arc<Router>, headers: HeaderMap, body: Bytes, wire: 
             max_output = Some((field, tokens));
         }
     }
+    let delegated_reservation = if delegation.is_some() {
+        let Some(limits) = rt.state.config.read().unwrap().model_limits.get(&route.model_id).copied() else {
+            return err_before_headers(StatusCode::FORBIDDEN, "delegation_denied", "委派请求缺少已签发的模型上下文上限");
+        };
+        let ceiling = limits.max_output_tokens.unwrap_or(limits.context_window).get();
+        let output = max_output.map(|(_, n)| n).unwrap_or(4096).min(ceiling);
+        req["max_output_tokens"] = output.into();
+        max_output = Some(("max_output_tokens", output));
+        Some(crate::delegation::reservation(&rate, limits.context_window.get(), output))
+    } else { None };
     let deepseek_ticket = if deepseek {
         let (field, requested) = max_output.unwrap_or(("max_tokens", 4096));
         match admit_deepseek(&rt.state.lease, &rate, &model, est_input, requested) {
@@ -335,10 +346,21 @@ async fn openai_request(rt: Arc<Router>, headers: HeaderMap, body: Bytes, wire: 
             return err_before_headers_block(blocked);
         }
     };
+    let request_id = id::new("req");
+    let mut unstarted = if let Some(binding) = &delegation {
+        let Some(lease_id) = ticket.lease_id() else {
+            return err_before_headers(StatusCode::FORBIDDEN, "delegation_denied", "委派需要有效租约");
+        };
+        match binding.reserve(&rt.state, session_id.as_deref().unwrap_or(""), &request_id,
+            &route.model_id, lease_id, delegated_reservation.expect("delegated upper bound")).await {
+            Ok(reservation) => Some(reservation),
+            Err(msg) => return err_before_headers(StatusCode::FORBIDDEN, "delegation_denied", msg),
+        }
+    } else { None };
     rt.state.upstream.lock().unwrap().inflight += 1;
 
     let rec = UsageRecord {
-        request_id: id::new("req"),
+        request_id,
         message_id: None,
         provider_id: route.provider_id.clone(),
         model,
@@ -374,13 +396,16 @@ async fn openai_request(rt: Arc<Router>, headers: HeaderMap, body: Bytes, wire: 
                 req_ctx.finish();
                 return err_before_headers_block(b);
             }
-            r = outbound.send() => r,
+            r = async {
+                if let Some(hold) = unstarted.as_mut() { hold.start(); }
+                outbound.send().await
+            } => r,
         };
         match resp {
             Ok(r) => break r,
             Err(e) => {
                 let reached = !e.is_connect();
-                if !reached {
+                if !reached && delegation.is_none() {
                     if let Some((provider, model)) =
                         execution.next(&rt, &mut outbound, &mut req_ctx.permit, "", &req_ctx.rec.model, None).await
                     {

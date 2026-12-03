@@ -83,7 +83,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
       }
     };
     const subscription = { tenant: tenantId, agentCache: false, macDesktop: false, windowsDeepseekDesktop: false, windowsWorkbuddyDesktop: false, codexDesktop: false, claudeDesktop: false, supportsCapabilityContract: false, supportsCapabilityPolicy: false, supportsPolicyRuntime:false,
-      desktopToolTargets: {} as DesktopToolTargets, live: canWrite, send };
+      linuxMcpX64: false, desktopToolTargets: {} as DesktopToolTargets, live: canWrite, send };
     const policyCap = () => subscription.supportsCapabilityPolicy && (subscription.supportsPolicyRuntime ||
       !requiresPolicyRuntime(store,readPolicyHot(store.tenant(tenantId),userId)));
     const stop = (code: number, reason: string) => {
@@ -159,6 +159,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
               || (msg.windows_workbuddy_desktop_v1 !== undefined && typeof msg.windows_workbuddy_desktop_v1 !== 'boolean')
               || (msg.codex_desktop_v1 !== undefined && typeof msg.codex_desktop_v1 !== 'boolean')
               || (msg.claude_desktop_v1 !== undefined && typeof msg.claude_desktop_v1 !== 'boolean')
+              || (msg.linux_mcp_x64_v1 !== undefined && typeof msg.linux_mcp_x64_v1 !== 'boolean')
               || (msg.tooth_v1 !== undefined && typeof msg.tooth_v1 !== 'boolean') || desktopToolTargets === null
               || !isSeq(msg.config_revision) || !isSeq(msg.outbox_last_seq) || (msg.lease_id != null && !isText(msg.lease_id))) {
               stop(1008, 'hello required'); return;
@@ -172,6 +173,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
             subscription.windowsWorkbuddyDesktop = msg.windows_workbuddy_desktop_v1 === true;
             subscription.codexDesktop = msg.codex_desktop_v1 === true;
             subscription.claudeDesktop = msg.claude_desktop_v1 === true;
+            subscription.linuxMcpX64 = msg.linux_mcp_x64_v1 === true;
             subscription.desktopToolTargets = msg.tooth_v1 === true ? desktopToolTargets : {};
             const routePool = selectsRoutePool(projector, tenantId, deviceId, msg);
             routePoolSelected = routePool.selected;

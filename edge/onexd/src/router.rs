@@ -574,6 +574,7 @@ impl Router {
         if token.as_bytes().ct_eq(self.local_token.as_bytes()).into() {
             return Ok(self.state.active_session.read().unwrap().clone().map(|session_id| {
                 crate::state::LaunchBinding {
+                    delegation: None,
                     approved_model: None,
                     session_id,
                     agent: String::new(),
@@ -614,6 +615,9 @@ impl Router {
         headers: &HeaderMap,
         binding: &mut crate::state::LaunchBinding,
     ) -> Result<(), ()> {
+        if binding.delegation.is_some() && !headers.contains_key("x-codex-turn-metadata") {
+            return Err(());
+        }
         if binding.agent != "codex" || !headers.contains_key("x-codex-turn-metadata") {
             return Ok(());
         }
@@ -2101,6 +2105,7 @@ mod tests {
         state.launch_tokens.write().unwrap().insert(
             "launch".into(),
             crate::state::LaunchBinding {
+                delegation: None,
                 agent: "claude-code".into(),
                 release_id: Some("rel".into()),
                 approved_model: None,
@@ -2186,6 +2191,7 @@ mod tests {
         state.launch_tokens.write().unwrap().insert(
             "codex-window".into(),
             crate::state::LaunchBinding {
+                delegation: None,
                 session_id: "launch-placeholder".into(),
                 agent: "codex".into(),
                 release_id: None,
@@ -2290,6 +2296,7 @@ mod tests {
         state.launch_tokens.write().unwrap().insert(
             "kimi-window".into(),
             crate::state::LaunchBinding {
+                delegation: None,
                 session_id: "launch-placeholder".into(),
                 agent: "kimi-code".into(),
                 release_id: None,

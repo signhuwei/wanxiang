@@ -23,8 +23,13 @@ v0.15 的合约模板、平台合约、租户配置和有效投影见[能力合�
 | 表 | 主要字段 |
 | --- | --- |
 | `members` | user_id、role、group_id、status、quota_milli（null 为不限） |
+| `task_delegations` | 委派、任务、Agent、获准预算、设备、启动会话、原生会话、创建及停止时间。每个工作项仅可有一条活动授权 |
+| `task_request_holds` | 设备和请求唯一。记录逐请求委派、租约、型号、原生会话、预留金额和匹配的用量序号、实耗。用量写入和预留核销在同一事务 |
+| `task_unstarted_requests` | 已绑定设备撤回未出站请求的凭据。按设备、请求号去重，防止延迟到达的预留再次占用预算 |
+| `task_delegation_results` | 每次委派的最终答复、SHA-256 和返回时间。参与成员读取正文时写入审计 |
 | `member_tasks` | 人工派工的发起人、接收人、标题、说明、状态、当前任务修订和交付版号 |
 | `member_task_deliveries` | 以任务及版号为主键，记录该版交付的原文、SHA-256、时间和退回理由 |
+| `member_task_bundles` | 以任务及交付版本为主键，保存可选 Git bundle 原始字节、SHA-256 和发起人首次取件时间 |
 | `member_task_receipts` | 每任务一张收据，外键绑定具体交付版本，记录签收人和签收时间。签收和任务状态在同一事务提交 |
 | `groups` | id、name、parent_id、quota_milli |
 | `contract` | revision、seat_limit、allowed_agents_json、agent_release_pins_json、allowed_models_json、lease_minutes、lease_budget_milli、visibility_json、updated_by、updated_at |

@@ -1,0 +1,246 @@
+import type { Context, Hono } from 'hono';
+import { ulid } from 'ulid';
+import { ApiError, field, invalid, json, operation } from './api';
+import { readContract } from './capability-data';
+import { hash, iso } from './credentials';
+import { deviceActor } from './device-actor';
+import { expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
+import { readPolicyHot } from './policy-data';
+import type { Store, Transaction } from './store';
+
+type Reader = Pick<Transaction, 'get' | 'all'>;
+type Work = { id: string; issuer_id: string; assignee_id: string; status: string; revision: number;
+  title: string; description: string; both_active: number };
+type Grant = { id: string; task_id: string; agent: string; budget_milli: number; device_id: string | null;
+  session_id: string | null; native_session_id: string | null; created_at: string; stopped_at: string | null };
+type Amounts = { used_milli: number; reserved_milli: number };
+const base = '/v1/member-tasks/:id/delegations';
+const deviceBase = '/v1/edge/task-delegations/:id';
+
+function work(sql: Reader, id: string, user: string) {
+  const row = sql.get<Work>(`SELECT t.*, (i.status='active' AND a.status='active') AS both_active
+    FROM member_tasks t JOIN members i ON i.user_id=t.issuer_id JOIN members a ON a.user_id=t.assignee_id
+    WHERE t.id=? AND ? IN (t.issuer_id,t.assignee_id)`, [id,user]);
+  if (!row) throw new ApiError('not_found');
+  return row;
+}
+
+function amounts(sql: Reader, id: string): Amounts {
+  return sql.get<Amounts>(`SELECT coalesce(sum(actual_milli),0) AS used_milli,
+    coalesce(sum(CASE WHEN actual_milli IS NULL AND cancelled=0 THEN reserved_milli END),0) AS reserved_milli
+    FROM task_request_holds WHERE delegation_id=?`, [id])!;
+}
+
+function wire(sql: Reader, grant: Grant, task: Work, user: string) {
+  const totals = amounts(sql, grant.id);
+  const active = !grant.stopped_at;
+  const actions = [];
+  if (active && task.both_active) {
+    actions.push('stop');
+    if (task.assignee_id === user && !grant.device_id) actions.push('launch');
+  }
+  const result = sql.get<{sha256:string;created_at:string}>('SELECT sha256,created_at FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
+  if (result) actions.push('read_result');
+  return { ...grant, ...totals, result, actions, overage_milli: Math.max(0, totals.used_milli - grant.budget_milli) };
+}
+
+function scope(sql: Reader, user: string) {
+  return readPolicyHot(sql,user) ?? readContract(sql);
+}
+function mayDelegate(sql: Reader, task: Work, user: string) {
+  const contract = scope(sql,user);
+  return task.both_active && task.assignee_id === user && task.status === 'working' && contract
+    && JSON.parse(contract.allowed_agents_json).includes('codex');
+}
+
+function grantById(sql: Reader, id: string) {
+  const grant = sql.get<Grant>('SELECT * FROM task_delegations WHERE id=?', [id]);
+  if (!grant) throw new ApiError('not_found');
+  return grant;
+}
+
+function sessionId(value: unknown, name: string) {
+  if (typeof value !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)) invalid(name);
+  return value;
+}
+
+export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOptions) {
+  app.get(base, c => {
+    const actor = tenantActor(store,c,opts.now());
+    const task = work(actor.db,c.req.param('id'),actor.userId);
+    const p = pagination(c);
+    const total = actor.db.get<{n:number}>('SELECT count(*) n FROM task_delegations WHERE task_id=?',[task.id])!.n;
+    const rows = actor.db.all<Grant>('SELECT * FROM task_delegations WHERE task_id=? ORDER BY id DESC LIMIT ? OFFSET ?',
+      [task.id,p.limit,p.offset]);
+    const canCreate = mayDelegate(actor.db,task,actor.userId)
+      && !actor.db.get('SELECT 1 FROM task_delegations WHERE task_id=? AND stopped_at IS NULL',[task.id]);
+    return c.json({...p.page(rows.map(row => wire(actor.db,row,task,actor.userId)),total,canCreate ? ['delegate'] : []), revision:task.revision});
+  });
+
+  function memberCommand(stop: boolean) {
+    return async (c: Context) => {
+      const actor = tenantActor(store,c,opts.now());
+      const body = await json(c);
+      const op = operation(c,opts.codeSecret,opts.now(),actor.userId,body);
+      return actor.db.write(sql => {
+        const at = opts.now();
+        const { userId } = tenantActor(store,c,at);
+        const task = work(sql,c.req.param('id')!,userId);
+        if (!task.both_active) throw new ApiError('forbidden');
+        const stamp = iso(at);
+        let grant: Grant;
+        if (stop) {
+          grant = grantById(sql,c.req.param('grant')!);
+          if (grant.task_id !== task.id) throw new ApiError('not_found');
+          const cached = op.read(sql);
+          if (cached) return cached;
+          expectRevision(body.revision,task.revision);
+          if (grant.stopped_at) throw new ApiError('conflict');
+          sql.run('UPDATE task_delegations SET stopped_at=? WHERE id=?',[stamp,grant.id]);
+        } else {
+          if (!mayDelegate(sql,task,userId)) throw new ApiError('forbidden');
+          const cached = op.read(sql);
+          if (cached) return cached;
+          expectRevision(body.revision,task.revision);
+          if (body.agent !== 'codex') invalid('agent');
+          const budget = int(body.budget_milli,'budget_milli',1);
+          if (sql.get('SELECT 1 FROM task_delegations WHERE task_id=? AND stopped_at IS NULL',[task.id])) throw new ApiError('conflict');
+          const id = 'dlg_'+ulid();
+          sql.run('INSERT INTO task_delegations(id,task_id,agent,budget_milli,created_at) VALUES(?,?,?,?,?)',
+            [id,task.id,body.agent,budget,stamp]);
+          grant = grantById(sql,id);
+        }
+        sql.run('UPDATE member_tasks SET revision=revision+1,updated_at=? WHERE id=?',[stamp,task.id]);
+        sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+          ['aud_'+ulid(),userId,stop?'member_task.delegation.stop':'member_task.delegation.create',task.id,
+            JSON.stringify({delegation_id:grant.id,budget_milli:grant.budget_milli}),stamp]);
+        return op.complete(sql,{status:stop?200:201,payload:wire(sql,grantById(sql,grant.id),task,userId)});
+      });
+    };
+  }
+  app.post(base,memberCommand(false));
+  app.post(base+'/:grant/stop',memberCommand(true));
+
+  app.get(base+'/:grant/result', async c => {
+    const actor = tenantActor(store,c,opts.now());
+    return actor.db.write(sql => {
+      const { userId } = tenantActor(store,c,opts.now());
+      const task = work(sql,c.req.param('id')!,userId);
+      const grant = grantById(sql,c.req.param('grant')!);
+      if (grant.task_id !== task.id) throw new ApiError('not_found');
+      const result = sql.get<{content:string;sha256:string;created_at:string}>(
+        'SELECT content,sha256,created_at FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
+      if (!result) throw new ApiError('not_found');
+      sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+        ['aud_'+ulid(),userId,'member_task.delegation.read_result',task.id,JSON.stringify({delegation_id:grant.id}),iso(opts.now())]);
+      return c.json(result);
+    });
+  });
+
+  function deviceCommand(bind: boolean) {
+    return async (c: Context) => {
+      const actor = deviceActor(store,c,opts.now());
+      const body = await json(c);
+      const sid = sessionId(body.session_id,'session_id');
+      return store.tenant(actor.tenant).write(sql => {
+        const at = opts.now();
+        const { user,device } = deviceActor(store,c,at);
+        const grant = grantById(sql,c.req.param('id')!);
+        const task = work(sql,grant.task_id,user);
+        if (!mayDelegate(sql,task,user) || grant.stopped_at) throw new ApiError('forbidden');
+        if (grant.device_id && (grant.device_id !== device || grant.session_id !== sid)) throw new ApiError('forbidden');
+        if (bind) {
+          if (body.agent !== grant.agent) throw new ApiError('forbidden');
+          if (!grant.device_id) {
+            if (sql.get('SELECT 1 FROM task_delegations WHERE device_id=? AND session_id=?',[device,sid])) throw new ApiError('conflict');
+            sql.run('UPDATE task_delegations SET device_id=?,session_id=? WHERE id=?',[device,sid,grant.id]);
+          }
+          return c.json({id:grant.id,task_id:task.id,title:task.title,description:task.description,
+            session_id:sid,agent:grant.agent,device_id:device});
+        }
+        if (!grant.device_id) throw new ApiError('forbidden');
+        const native = sessionId(body.native_session_id,'native_session_id');
+        if (grant.native_session_id && grant.native_session_id !== native) throw new ApiError('forbidden');
+        const model = field(body.model_id,'model_id');
+        if (!JSON.parse(scope(sql,user)!.allowed_models_json).includes(model)) throw new ApiError('forbidden');
+        const request = field(body.request_id,'request_id');
+        const nonce = sessionId(body.reservation_nonce,'reservation_nonce');
+        const lease = field(body.lease_id,'lease_id');
+        const held = int(body.reserved_milli,'reserved_milli',1);
+        const liveLease = sql.get(`SELECT 1 FROM leases WHERE id=? AND device_id=? AND user_id=?
+          AND status='active' AND expires_at>?`,[lease,device,user,iso(at)]);
+        if (!liveLease) throw new ApiError('forbidden',{reason:'inactive_lease'});
+        if (sql.get(`SELECT 1 FROM task_request_holds WHERE device_id=? AND request_id=?
+          UNION ALL SELECT 1 FROM task_unstarted_requests WHERE device_id=? AND request_id=?`,
+          [device,request,device,request])) throw new ApiError('conflict');
+        const { used_milli,reserved_milli } = amounts(sql,grant.id);
+        if (held > grant.budget_milli-used_milli-reserved_milli) throw new ApiError('forbidden',{reason:'task_budget_exhausted'});
+        if (!grant.native_session_id) {
+          if (sql.get('SELECT 1 FROM task_delegations WHERE device_id=? AND native_session_id=?',[device,native])) throw new ApiError('conflict');
+          sql.run('UPDATE task_delegations SET native_session_id=? WHERE id=?',[native,grant.id]);
+        }
+        sql.run(`INSERT INTO task_request_holds(device_id,request_id,delegation_id,native_session_id,model_id,lease_id,reserved_milli,reservation_nonce)
+          VALUES(?,?,?,?,?,?,?,?)`,[device,request,grant.id,native,model,lease,held,nonce]);
+        return c.json({request_id:request});
+      });
+    };
+  }
+  app.post(deviceBase+'/cancel-unstarted', async c => {
+    const actor = deviceActor(store,c,opts.now());
+    const body = await json(c);
+    const sid = sessionId(body.session_id,'session_id');
+    const nonce = sessionId(body.reservation_nonce,'reservation_nonce');
+    const request = field(body.request_id,'request_id');
+    return store.tenant(actor.tenant).write(sql => {
+      const {user,device} = deviceActor(store,c,opts.now());
+      const grant = grantById(sql,c.req.param('id')!);
+      const task = work(sql,grant.task_id,user);
+      if (task.assignee_id !== user || grant.device_id !== device || grant.session_id !== sid)
+        throw new ApiError('forbidden');
+      const records = sql.all<{delegation_id:string; reservation_nonce:string}>(`
+        SELECT delegation_id,reservation_nonce FROM task_request_holds WHERE device_id=? AND request_id=?
+        UNION ALL SELECT delegation_id,reservation_nonce FROM task_unstarted_requests WHERE device_id=? AND request_id=?`,
+        [device,request,device,request]);
+      if (records.some(row => row.delegation_id !== grant.id || row.reservation_nonce !== nonce))
+        throw new ApiError('conflict');
+      if (sql.get('SELECT 1 FROM usage WHERE device_id=? AND session_id=? AND request_id=?',
+          [device,grant.native_session_id,request])) throw new ApiError('conflict');
+      sql.run(`INSERT INTO task_unstarted_requests(device_id,request_id,delegation_id,reservation_nonce)
+        VALUES(?,?,?,?) ON CONFLICT(device_id,request_id) DO NOTHING`,[device,request,grant.id,nonce]);
+      sql.run('UPDATE task_request_holds SET cancelled=1 WHERE device_id=? AND request_id=?',[device,request]);
+      return c.json({request_id:request});
+    });
+  });
+  app.post(deviceBase+'/result', async c => {
+    const actor = deviceActor(store,c,opts.now());
+    const body = await json(c);
+    const sid = sessionId(body.session_id,'session_id');
+    const content = field(body.content,'content',16_384);
+    if (!content.isWellFormed() || content.includes('\0')) invalid('content');
+    const sha256 = hash(content);
+    return store.tenant(actor.tenant).write(sql => {
+      const at = opts.now();
+      const { user,device } = deviceActor(store,c,at);
+      const grant = grantById(sql,c.req.param('id')!);
+      const task = work(sql,grant.task_id,user);
+      if (!task.both_active || task.assignee_id !== user || grant.device_id !== device || grant.session_id !== sid)
+        throw new ApiError('forbidden');
+      const prior = sql.get<{sha256:string}>('SELECT sha256 FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
+      if (prior) {
+        if (prior.sha256 !== sha256) throw new ApiError('conflict');
+        return c.json({sha256});
+      }
+      if (!mayDelegate(sql,task,user) || grant.stopped_at ||
+          !sql.get('SELECT 1 FROM task_request_holds WHERE delegation_id=? AND cancelled=0',[grant.id]))
+        throw new ApiError('forbidden');
+      sql.run('INSERT INTO task_delegation_results(delegation_id,content,sha256,created_at) VALUES(?,?,?,?)',[grant.id,content,sha256,iso(at)]);
+      sql.run('UPDATE task_delegations SET stopped_at=? WHERE id=?',[iso(at),grant.id]);
+      sql.run('UPDATE member_tasks SET revision=revision+1,updated_at=? WHERE id=?',[iso(at),task.id]);
+      sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+        ['aud_'+ulid(),user,'member_task.delegation.result',task.id,JSON.stringify({delegation_id:grant.id,sha256}),iso(at)]);
+      return c.json({sha256});
+    });
+  });
+  app.post(deviceBase+'/bind',deviceCommand(true));
+  app.post(deviceBase+'/reserve',deviceCommand(false));
+}

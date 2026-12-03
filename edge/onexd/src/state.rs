@@ -114,6 +114,7 @@ pub(crate) fn is_desktop_agent(agent: &str) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct LaunchBinding {
+    pub delegation: Option<crate::delegation::Binding>,
     pub session_id: String,
     pub agent: String,
     pub release_id: Option<String>,

@@ -570,6 +570,7 @@ async fn run_signed_pool_responses(primary_offline: bool, stream_read: Option<St
     edge.state.launch_tokens.write().unwrap().insert(
         token.into(),
         LaunchBinding {
+            delegation: None,
             session_id: session.into(),
             agent: "codex".into(),
             release_id: Some(release_id),

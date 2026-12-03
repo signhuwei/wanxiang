@@ -64,6 +64,14 @@ const memberTaskDescription = { ...text, maxLength: 4096 };
 const memberTaskContent = { ...text, minLength: 1, maxLength: 16384 };
 const memberTaskReason = { ...text, minLength: 1, maxLength: 1024 };
 const memberTaskDigest = { ...text, pattern: '^[0-9a-f]{64}$' };
+const delegation = object({
+  id: text, task_id: text, agent: { const: 'codex' }, budget_milli: revision, device_id: nullableText,
+  session_id: nullableText, native_session_id: nullableText, created_at: timestamp, stopped_at: nullableTimestamp,
+  used_milli: sequence, reserved_milli: sequence, overage_milli: sequence, actions,
+  result: { anyOf: [object({sha256:text,created_at:timestamp}), {type:'null'}] },
+});
+const delegationBind = object({ id: text, task_id: text, title: text, description: text, agent: { const: 'codex' },
+  session_id: text, device_id: text });
 const memberTaskSummary = managed({
   id: text, issuer_id: text, issuer_name: text, assignee_id: text, assignee_name: text, title: memberTaskTitle,
   status: { ...text, enum: ['assigned', 'working', 'submitted', 'accepted'] }, delivery_version: sequence,
@@ -71,10 +79,11 @@ const memberTaskSummary = managed({
 });
 const memberTaskDelivery = object({
   version: revision, content: memberTaskContent, sha256: memberTaskDigest, created_at: timestamp, return_reason: nullableText,
-});
+  bundle: object({ sha256: memberTaskDigest, size: { ...revision, maximum: 4194304 }, actions }),
+}, ['version', 'content', 'sha256', 'created_at', 'return_reason']);
 const memberTaskReceipt = object({
-  version: revision, sha256: memberTaskDigest, accepted_by: text, accepted_at: timestamp,
-});
+  version: revision, sha256: memberTaskDigest, accepted_by: text, accepted_at: timestamp, bundle_sha256: memberTaskDigest,
+}, ['version', 'sha256', 'accepted_by', 'accepted_at']);
 const memberTaskDetail = object({
   ...memberTaskSummary.properties, description: memberTaskDescription,
   deliveries: { type: 'array', items: memberTaskDelivery }, receipt: { anyOf: [memberTaskReceipt, { type: 'null' }] },
@@ -144,7 +153,7 @@ const publicCliRelease = object({ id: text, target: cliTarget, version: text, co
 const toolId = { ...text, pattern: '^tool_[0-9A-HJKMNP-TV-Z]{26}$' };
 const toolFields = { name: text, version: text, kind: { ...text, enum: ['skill', 'mcp', 'hook', 'http_search'] },
   agents: { type: 'array', minItems: 1, uniqueItems: true, items: { ...text, enum: Object.keys(toolTargetCatalog) } },
-  os: { enum: ['macos', 'windows', null] }, arch: { enum: ['arm64', 'x64', null] },
+  os: { enum: ['macos', 'windows', 'linux', null] }, arch: { enum: ['arm64', 'x64', null] },
   entrypoint: nullableText, args: { type: 'array', items: text } };
 const toolDelivery = { ...text, enum: ['system', 'direct', 'selected'] };
 const toolReleaseBase = managed({ id: toolId, ...toolFields, status: { ...text, enum: ['draft', 'published', 'disabled'] },
@@ -1091,12 +1100,43 @@ export const openapi = {
       post: write(object({ assignee_id: text, title: memberTaskTitle, description: memberTaskDescription },
         ['assignee_id', 'title']), memberTaskDetail, 'create'),
     },
+    '/v1/member-tasks/{id}/delegations': {
+      get: { security: bearer, parameters: [idPath,...listParams.filter(p => p.name !== 'q')], responses: {
+        200: response('任务委派及预算',object({ items: { type: 'array', items: delegation }, total: sequence,
+          revision, next_cursor: nullableText, actions })), 404: error('对象不存在'), ...status } },
+      post: write(object({revision,agent:{const:'codex'},budget_milli:revision}),delegation,'create',true),
+    },
+    '/v1/member-tasks/{id}/delegations/{grant}/stop': {
+      post: { ...write(object({revision}),delegation,'update',true),
+        parameters:[idPath,{...idPath,name:'grant'},...headers] },
+    },
+    '/v1/member-tasks/{id}/delegations/{grant}/result': { get: { security: bearer,
+      parameters: [idPath,{...idPath,name:'grant'}], responses: { 200: response('经审计的最终答复',
+        object({content:memberTaskContent,sha256:text,created_at:timestamp})),404:error('对象不存在'),...status } } },
+    '/v1/edge/task-delegations/{id}/result': {
+      post: { ...write(object({session_id:text,content:memberTaskContent}),object({sha256:text}),'update',true), parameters:[idPath] },
+    },
+    '/v1/edge/task-delegations/{id}/bind': {
+      post: { ...write(object({session_id:text,agent:{const:'codex'}}),delegationBind,'update',true), parameters:[idPath] },
+    },
+    '/v1/edge/task-delegations/{id}/reserve': {
+      post: { ...write(object({session_id:text,native_session_id:text,request_id:text,reservation_nonce:text,model_id:text,
+        lease_id:text,reserved_milli:revision}),object({request_id:text}),'update',true), parameters:[idPath] },
+    },
+    '/v1/edge/task-delegations/{id}/cancel-unstarted': {
+      post: { ...write(object({session_id:text,request_id:text,reservation_nonce:text}),object({request_id:text}),'update',true), parameters:[idPath] },
+    },
     '/v1/member-tasks/recipients': { get: listOf(managed({ id: text, name: text })) },
     '/v1/member-tasks/{id}': { get: detailOf(memberTaskDetail) },
+    '/v1/member-tasks/{id}/deliveries/{version}/bundle': { get: { security: bearer, parameters: [
+      idPath, { name: 'version', in: 'path', required: true, schema: revision },
+    ], responses: { 200: { description: '指定交付版本的 Git bundle', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
+      401: status[401], 403: status[403], 404: error('任务、交付版本或附件不存在'), 422: status[422] } } },
     '/v1/member-tasks/{id}/claim': { post: memberTaskUpdate(object({ revision })) },
-    '/v1/member-tasks/{id}/deliver': { post: memberTaskUpdate(object({ revision, content: memberTaskContent })) },
+    '/v1/member-tasks/{id}/deliver': { post: memberTaskUpdate(object({ revision, content: memberTaskContent,
+      bundle_base64: { ...text, contentEncoding: 'base64', maxLength: 5592408 } }, ['revision', 'content'])) },
     '/v1/member-tasks/{id}/return': { post: memberTaskUpdate(object({ revision, delivery_version: revision, reason: memberTaskReason })) },
-    '/v1/member-tasks/{id}/accept': { post: memberTaskUpdate(object({ revision, delivery_version: revision })) },
+    '/v1/member-tasks/{id}/accept': { post: memberTaskUpdate(object({ revision, delivery_version: revision, bundle_sha256: memberTaskDigest }, ['revision', 'delivery_version'])) },
     '/v1/members': { get: listOf(member, [{ name: 'role', in: 'query', schema: role },
       { name: 'status', in: 'query', schema: { type: 'string', enum: ['active', 'disabled'] } }]),
       post: { ...write(object(memberInput, ['user_id']), member, 'create'), summary: '租户户主加入已有 OneX 用户' } },
@@ -1246,7 +1286,7 @@ export const openapi = {
     '/v1/platform/tool-targets': { get: detailOf(object({ agents: { type: 'object', additionalProperties:
       object({ kinds: { type: 'array', items: text }, platforms: { type: 'array', items: text } }, ['kinds']) } })) },
     '/v1/platform/tool-releases': { get: listOf(toolRelease),
-      post: { ...write(object({ ...toolFields, os: { ...text, enum: ['macos', 'windows'] }, arch: desktopArch,
+      post: { ...write(object({ ...toolFields, os: { ...text, enum: ['macos', 'windows', 'linux'], description: 'Linux 仅支持 x64 的 MCP' }, arch: desktopArch,
         delivery: toolDelivery, entrypoint: text, endpoint: { ...text, format: 'uri' }, secret: { ...text, writeOnly: true } },
         ['name', 'version', 'kind', 'agents']), toolRelease, 'create'),
         description: '新建固定版本。MCP 与 Hook 需要系统、架构和启动文件。HTTP 搜索需要 HTTPS endpoint 和上游凭据。' } },

@@ -19,7 +19,7 @@ export { encryptEdgeSecret } from './edge-secret';
 
 const maxPolicyScopeRefs = 64;
 type Subscription = DesktopCapabilities & { tenant: string; agentCache: boolean; supportsCapabilityContract: boolean; supportsCapabilityPolicy: boolean; supportsPolicyRuntime?: boolean;
-  desktopToolTargets?: DesktopToolTargets; live: () => boolean; send: (value: Record<string, unknown>) => void };
+  linuxMcpX64?: boolean; desktopToolTargets?: DesktopToolTargets; live: () => boolean; send: (value: Record<string, unknown>) => void };
 type RouteRow = { model_id: string; route_model: string | null; upstream_model: string; provider_id: string; protocol: string;
   base_url: string; auth: string | null; proxy: string | null; name: string;
   context_window: number; max_output_tokens: number | null; maker_id: string | null;
@@ -198,7 +198,8 @@ export function configPublisher(store: Store, dataDir: string, now: () => number
         return candidates.filter(item=>!participant.public_key || routeSecrets.has(item.route.provider_id)).sort(upstreamOrder).map(item=>item.route);
       });
       const tools = projectDeviceTools(allowedToolReleases(store, dataDir, policy, participant.os, participant.arch),
-        new Set(agents.map(agent => agent.agent)), sub.desktopToolTargets ?? {});
+        new Set(agents.map(agent => agent.agent)), sub.desktopToolTargets ?? {})
+        .filter(tool => tool.os !== 'linux' || sub.linuxMcpX64);
       const searchTools = allowedSearchTools(store, policy).map(({id,name,agents}) => ({id,name,agents}));
       const mode = balancePolicyEnabled(policy) ? readBalanceMode(db) : null;
       const eligible = mode === 'restricted' ? new Set(balanceFallbackModels(policy)) : null;

@@ -26,7 +26,8 @@ const releaseId = /^tool_[0-9A-HJKMNP-TV-Z]{26}$/;
 type ToolAgent = keyof typeof toolTargetCatalog;
 type ToolKind = 'skill' | 'mcp' | 'hook' | 'http_search';
 type ToothDelivery = 'system' | 'direct' | 'selected';
-type ToolOS = 'macos' | 'windows';
+const executableSystems = ['macos', 'windows', 'linux'] as const;
+type ToolOS = typeof executableSystems[number];
 type ToolArch = 'arm64' | 'x64';
 type ToolStatus = 'draft' | 'published' | 'disabled';
 export const toolTargets: Record<ToolAgent, { kinds: readonly string[]; platforms?: readonly string[] }> = toolTargetCatalog;
@@ -88,7 +89,7 @@ export function validateToolSet(db: Pick<Transaction, 'all'>, ids: string[], fie
 
   const agents = rows.map(row => JSON.parse(row.agents_json) as ToolAgent[]);
   for (const agent of toolAgents) {
-    for (const os of ['macos', 'windows']) {
+    for (const os of executableSystems) {
       for (const arch of ['arm64', 'x64']) {
         const installed = new Set<string>();
         let bytes = 0;
@@ -195,9 +196,11 @@ function parseRelease(body: Record<string, unknown>) {
     for (const key of ['os', 'arch', 'entrypoint', 'args']) if (body[key] !== undefined) invalid(key);
     return { metadata: { ...common, os: null, arch: null, entrypoint: null, delivery } };
   }
-  const os = enumField(body.os, 'os', ['macos', 'windows']);
+  const os = enumField(body.os, 'os', executableSystems);
   const arch = enumField(body.arch, 'arch', ['arm64', 'x64']);
-  const targetPlatform = `${os === 'macos' ? 'darwin' : 'win32'}/${arch}`;
+  if (os === 'linux' && (kind !== 'mcp' || arch !== 'x64')) invalid('kind', 'os', 'arch');
+  const platform = { macos: 'darwin', windows: 'win32', linux: 'linux' }[os];
+  const targetPlatform = `${platform}/${arch}`;
   if (agents.some(agent => toolTargets[agent].platforms?.includes(targetPlatform) === false)) invalid('agents', 'os', 'arch');
   const entrypoint = portablePath(body.entrypoint, 'entrypoint');
   if (os === 'windows' && !entrypoint.toLowerCase().endsWith('.exe')) invalid('entrypoint');

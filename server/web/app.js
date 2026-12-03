@@ -292,7 +292,7 @@ function chooseTenant(ws, signal) {
     const selected = { ...current, ...me, token }
     sessionStore.save(selected)
     session = selected
-    checkingAuditPermission = false
+    checkingSessionActions = false
     location.replace(tenantHome(selected.role))
   }, error => {
     if (signal.aborted) return

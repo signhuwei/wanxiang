@@ -18,6 +18,39 @@ function store(capacity = 2) {
   return new Store(path, capacity);
 }
 
+test('catalog migration retains hosted search secrets, deliveries and existing version identities', () => {
+  const path = mkdtempSync(join(tmpdir(), 'onex-tooth-migration-'));
+  roots.push(path);
+  const previous = new Database(join(path, 'system.sqlite'));
+  try {
+    const dir = join(import.meta.dir, '../migrations/system');
+    for (const name of readdirSync(dir).sort().filter(name => /^\d+_/.test(name) && Number(name.slice(0, 3)) <= 27)) {
+      previous.exec(readFileSync(join(dir, name), 'utf8'));
+    }
+    previous.exec(`PRAGMA user_version=27;
+      INSERT INTO tool_releases (id,name,version,kind,agents_json,args_json,status,revision,created_at)
+        VALUES ('search','lookup','1','http_search','["codex"]','[]','published',3,'2026-01-01');
+      INSERT INTO tool_search_targets VALUES ('search','https://example.test/find',x'010203');`);
+    previous.exec('PRAGMA foreign_keys=ON');
+    for (const name of readdirSync(dir).sort().filter(name => /^\d+_/.test(name) && Number(name.slice(0, 3)) >= 28 && Number(name.slice(0, 3)) <= 43)) {
+      previous.transaction(() => previous.exec(readFileSync(join(dir, name), 'utf8')))();
+    }
+    previous.exec(`PRAGMA user_version=43;
+      INSERT INTO tool_releases (id,name,version,kind,agents_json,args_json,status,delivery,revision,created_at)
+        VALUES ('skill1','review','1','skill','["codex"]','[]','draft','direct',1,'2026-01-01');`);
+  } finally { previous.close(); }
+  const updated = new Store(path, 2);
+  try {
+    expect(updated.system.get('SELECT endpoint,hex(secret_ciphertext) AS ciphertext FROM tool_search_targets WHERE release_id=?',['search']))
+      .toEqual({ endpoint: 'https://example.test/find', ciphertext: '010203' });
+    expect(updated.system.get('SELECT name,status,revision FROM tool_releases WHERE id=?',['search']))
+      .toEqual({ name: 'lookup', status: 'published', revision: 3 });
+    expect(updated.system.get('SELECT delivery,version FROM tool_releases WHERE id=?',['skill1']))
+      .toEqual({delivery:'direct',version:'1'});
+    expect(updated.system.all('PRAGMA foreign_key_check')).toEqual([]);
+  } finally { updated.close(); }
+});
+
 test('migrations persist version, WAL mode and independent tenant databases', async () => {
   const db = store(1);
   try {
@@ -26,7 +59,7 @@ test('migrations persist version, WAL mode and independent tenant databases', as
     expect(db.system.all('SELECT user_id FROM platform_admins')).toEqual([{ user_id: a.userId }]);
     const first = db.tenant(a.tenantId);
     expect(first.get('PRAGMA journal_mode')).toEqual({ journal_mode: 'wal' });
-    expect(first.get('PRAGMA user_version')).toEqual({ user_version: 28 });
+    expect(first.get('PRAGMA user_version')).toEqual({ user_version: 30 });
     // 006_lease_overage：整表重建后索引还在，CHECK 放开到包含 overage_pending 但仍拒绝别的字符串
     expect(first.get("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ledger_by_kind_and_at'"))
       .toEqual({ name: 'ledger_by_kind_and_at' });
@@ -37,7 +70,7 @@ test('migrations persist version, WAL mode and independent tenant databases', as
     expect(db.tenant(b.tenantId).get('SELECT user_id FROM members')).toEqual({ user_id: b.userId });
     expect(() => first.get('SELECT 1')).toThrow();
     expect(db.tenant(a.tenantId).get('SELECT user_id FROM members')).toEqual({ user_id: a.userId });
-    expect(db.system.get('PRAGMA user_version')).toEqual({ user_version: 43 });
+    expect(db.system.get('PRAGMA user_version')).toEqual({ user_version: 44 });
     const starter = db.system.get<{ entries_json: string }>(
       "SELECT entries_json FROM policy_templates WHERE id = 'team' AND version = 1")!;
     const choices = Object.fromEntries((JSON.parse(starter.entries_json) as { clause_ref: { id: string }; value: unknown }[])

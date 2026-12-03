@@ -149,7 +149,8 @@ fn validate_release(tool: &ToolRelease) -> Result<()> {
         ("skill", None, None, None) if tool.args.is_empty() => {}
         ("hook", Some("macos"), Some("arm64" | "x64"), Some(path))
             if portable_path(path) && tool.args.is_empty() => {}
-        ("mcp", Some("macos" | "windows"), Some("arm64" | "x64"), Some(path)) if portable_path(path) => {
+        ("mcp", Some("macos" | "windows"), Some("arm64" | "x64"), Some(path))
+        | ("mcp", Some("linux"), Some("x64"), Some(path)) if portable_path(path) => {
             ensure!(
                 tool.args.len() <= 32
                     && tool
@@ -619,6 +620,24 @@ mod tests {
         assert!(decode(&tool, &bytes).err().unwrap().to_string().contains("size mismatch"));
         let (tool, bytes) = fixture("skill", "sample", &[("nested/SKILL.md", "inert test marker")]);
         assert!(decode(&tool, &bytes).err().unwrap().to_string().contains("entrypoint missing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_mcp_targets_x64_and_installs_the_pinned_entrypoint() {
+        let (mut tool, bytes) = fixture("mcp", "review", &[("bin/check", "#!/bin/sh\nprintf OK\n")]);
+        tool.os = Some("linux".into());
+        tool.entrypoint = Some("bin/check".into());
+        tool.args.clear();
+        assert!(supports_target(&tool, "linux", "x64"));
+        assert!(!supports_target(&tool, "linux", "arm64"));
+        let linux = decode(&tool, &bytes).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mcp = install(&[linux], dir.path(), dir.path()).unwrap();
+        assert_eq!(std::fs::read(&mcp[0].command).unwrap(), b"#!/bin/sh\nprintf OK\n");
+        assert_eq!(std::process::Command::new(&mcp[0].command).output().unwrap().stdout, b"OK");
+        tool.arch = Some("arm64".into());
+        assert!(validate_release(&tool).is_err());
     }
 
     #[test]

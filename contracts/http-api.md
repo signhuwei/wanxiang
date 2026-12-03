@@ -104,11 +104,31 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 | POST | `/member-tasks` | `{assignee_id,title,description?}`，持久化后返回 201 与任务详情。标题必填，最多 160；说明可空，最多 4096。 |
 | GET | `/member-tasks/:id` | 返回双方、标题、说明、状态、任务修订、交付版本、各版文本及摘要、退回理由和最终收据。其他成员或其他租户查询同一 ID 得到 404。 |
 | POST | `/member-tasks/:id/claim` | 接收人提交 `{revision}` 接单，状态从 `assigned` 变为 `working`。 |
-| POST | `/member-tasks/:id/deliver` | 接收人提交 `{revision,content}`，状态从 `working` 变为 `submitted`。每次交付固定一版正文和其 UTF-8 字节的 SHA-256。正文必填，最多 16384。 |
+| POST | `/member-tasks/:id/deliver` | 接收人提交 `{revision,content}`，状态从 `working` 变为 `submitted`。每次交付固定一版正文和其 UTF-8 字节的 SHA-256。正文必填，最多 16384。可选 `bundle_base64` 随同该版写入一份 Git bundle。 |
+| GET | `/member-tasks/:id/deliveries/:version/bundle` | 任务参与者下载固定版本附件，返回原始字节与 SHA-256 ETag。附件不存在或任务不可见时返回 404。 |
 | POST | `/member-tasks/:id/return` | 发起人提交 `{revision,delivery_version,reason}` 退回当前待验版，状态变为 `working`，原文及退回理由保留。理由必填，最多 1024。 |
 | POST | `/member-tasks/:id/accept` | 发起人提交 `{revision,delivery_version}` 签收当前待验版。同一租户数据库事务写入唯一签收收据和 `accepted` 状态。收据记录版本、内容摘要、签收人及时间。 |
 
-任务修订随操作递增；交付版号从首次交付的 1 起递增。更新操作均返回 200 和详情，参与者没有对应身份权限时返回 403，状态、任务修订或交付版号冲突时返回 409。列表和详情按当前调用者返回 `actions`。一方成员停用后，当事人失去租户访问权，另一方可读历史；任务写入及旧写请求重放均须双方仍然有效。文本上限按 UTF-16 码元计，必填项须有非空白内容。字符须为有效 Unicode 且不能含 NUL。请求体超过 128 KiB 返回 422。连接中断后可用同一 `Idempotency-Key` 和相同请求重试。重放后可再读取详情确认当前状态。
+任务修订随操作递增；交付版号从首次交付的 1 起递增。更新操作均返回 200 和详情，参与者没有对应身份权限时返回 403，状态、任务修订或交付版号冲突时返回 409。列表和详情按当前调用者返回 `actions`。一方成员停用后，当事人失去租户访问权，另一方可读历史；任务写入及旧写请求重放均须双方仍然有效。文本上限按 UTF-16 码元计，必填项须有非空白内容。字符须为有效 Unicode 且不能含 NUL。交付请求体上限 6 MiB，其余操作上限 128 KiB，超过上限返回 422。连接中断后可用同一 `Idempotency-Key` 和相同请求重试。重放后可再读取详情确认当前状态。
+
+附件原始字节最多 4 MiB，以规范 Base64 编码。支持头部不超过 64 KiB 的 Git bundle v2、v3 自包含或增量包，增量包的接收方需自备先决提交。服务端校验文件头、引用行和 pack 尾部摘要，记录整文件 SHA-256，原始字节按租户、任务和交付版号不可变保存。客户端可用 `git bundle verify` 在目标仓库核对先决条件。带附件的交付详情包含 `bundle:{size,sha256,actions:["download"]}`，原文本交付保持原有响应。签收此版时，发起人须先取件，再在签收请求传入对下载字节计算的 `bundle_sha256`。缺少本版取件记录或摘要错误返回 409；成功收据同时返回正文和附件摘要。
+
+### 有预算的 Codex 委派
+
+执行人接单后可在“我的工作”内授权本次 Codex 任务，在自己已登录的 Edge 工作目录执行页面给出的命令。授权 ID 供寻址，绑定和实际模型请求沿用本机受管设备凭据。首次绑定固定设备和启动会话，首笔预留另固定核心回流中的原生会话。普通启动和人工交付继续沿用原入口。
+
+| 方法与路径 | 调用者及语义 |
+| --- | --- |
+| GET `/member-tasks/:id/delegations` | 任务双方分页读取记录。返回任务 `revision`。列表动作 `delegate` 表示可授权，单项 `launch` 表示可显示启动命令，`stop` 表示可停止。 |
+| POST `/member-tasks/:id/delegations` | 已接单的执行成员提交 `{revision,agent:"codex",budget_milli}`。须有有效 Codex 授权，正整数预算按毫橡皮记录。同一任务同时最多一个有效授权。 |
+| POST `/member-tasks/:id/delegations/:grant/stop` | 任一任务参与方提交 `{revision}` 停止后续付费请求。两种成员写操作支持幂等键，并推进任务修订。 |
+| POST `/edge/task-delegations/:id/bind` | 设备 Bearer 提交 `{session_id,agent:"codex"}`。成功返回任务 ID、标题、说明与绑定身份，同设备、同启动会话允许重试。 |
+| POST `/edge/task-delegations/:id/reserve` | 设备逐请求提交 `{session_id,native_session_id,request_id,reservation_nonce,model_id,lease_id,reserved_milli}`。事务内重新核对任务、双方成员、Agent、模型、设备、租约、会话和可用预算。成功响应含 `request_id`。同设备重复请求号返回 409。 |
+| POST `/edge/task-delegations/:id/cancel-unstarted` | 预留回执不明且尚未发出上游请求时，绑定设备提交 `{session_id,request_id,reservation_nonce}` 撤回。Server 释放对应预留，记住该请求号，拒绝延迟到达的预留。已见用量的请求返回 409。|
+
+已绑定的设备通过 `POST /edge/task-delegations/:id/result` 提交 `{session_id,content}` 返回最终答复。成功后终止新请求，返回正文的 SHA-256，同一答复可幂等重试。先停止或撤权则拒绝新结果。任务双方从 `GET /member-tasks/:id/delegations/:grant/result` 显式读取正文，每次读取写审计。执行成员可将答复填入交付草稿，核对后沿用任务的版本交付和签收。
+
+每个授权分别显示预算、已用、待核销和超出预算的实耗。租约仍是租户收费依据。Server 只有收到设备、请求、原生会话、型号和租约均匹配的完整用量时，才在同一笔用量事务中用实际费用替换任务预留。断线、未知用量或进程退出保留待核销金额。停止、成员停用、绑定设备停用或任务交付都终止新请求；已放行的请求仍按实耗记账。每次再次授权需要执行成员明确给出新的预算。
 
 ## 监察
 

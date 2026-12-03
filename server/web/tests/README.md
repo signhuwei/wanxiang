@@ -6,10 +6,21 @@
 
 ```sh
 bun --no-env-file server/web/tests/member-work-check.js
-bun --no-env-file test server/test/member-tasks.test.ts
+bun --no-env-file server/web/tests/member-work-check.js --bundle --delegation
+bun --no-env-file test server/test/member-tasks.test.ts server/test/task-delegations.test.ts
 ```
 
-Chrome 使用两个普通成员的租户密码登录本机临时 Server，从“我的工作”完成派工、接单、首稿、退回、修订及签收，并在丢失签收响应后重试。HTTP 回归额外覆盖事务中断、持久数据重启、并发重试及成员权限。[接口契约](../../../contracts/http-api.md#成员派工与签收)
+附件模式额外生成并通过网页上传两版真实 Git bundle，使用空仓库验证每次下载的提交和文件。Chrome 使用两个普通成员的租户密码登录本机临时 Server，从“我的工作”完成派工、接单、首稿、退回、修订及签收，并在丢失签收响应后重试。HTTP 回归额外覆盖事务中断、持久数据重启、并发重试及成员权限。[接口契约](../../../contracts/http-api.md#成员派工与签收)
+
+`--delegation` 让执行人在任务页授权预算，查看测试设备返回的最终答复，将其填入交付草稿，然后完成签收。要同时验证 CLI、daemon、原生 Codex 和用量回流，在仓库根目录运行以下命令。将 `ONEX_POC_CODEX` 设为本机原厂 Codex 可执行文件的绝对路径。构建使用自定义 `CARGO_TARGET_DIR` 时，对应修改两个 Edge 二进制路径。
+
+```sh
+cargo build --locked --manifest-path edge/Cargo.toml -p onex-cli -p onexd
+ONEX_POC_DAEMON="$PWD/edge/target/debug/onexd" ONEX_CLI="$PWD/edge/target/debug/onex" \
+  bun --no-env-file tests/e2e/member-delegation.ts
+```
+
+原生验收使用临时租户、真实设备凭据和回环模型夹具。核对原生请求携带的任务材料、逐次预算预留、设备用量回流、停止后的结算以及任务最终答复。模型供应商的账单对账属于单独的上线验收。
 
 ### 多渠道路由首批（contracts/routing-p0.md）
 
@@ -26,6 +37,8 @@ bun --no-env-file server/web/tests/policy-workspace-check.js
 ```
 
 脚本启动临时 Server 与 SQLite，在真实 Chrome 中验证条目定义、模板、签发版本、充值凭证、月结返还钻取、Tools 发行、租户及分组配置和角色隔离。下文的 `workspace-check.js` 和旧的 `quota-check.js` 使用 v1 合约表单夹具。其中的合约场景由 v2 脚本覆盖。
+
+Linux x64 的发行和撤权还可在普通用户账户下通过原生 Codex 调用复验。[Linux x64 MCP 验收步骤](../../../tests/e2e/linux-mcp/README.md)
 
 ### 通用页面
 

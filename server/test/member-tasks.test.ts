@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { MemoryPresence } from '../src/presence';
 import { seedTenant } from '../src/seed';
 import { createServer } from '../src/server';
+import { reviewBundles } from './member-bundle-fixture';
 import { seedWorkMember } from './member-work-fixture';
 
 test('member work preserves the exact reviewed revision across failed writes, restart and concurrent retries', async () => {
@@ -61,9 +62,28 @@ test('member work preserves the exact reviewed revision across failed writes, re
     const returned = await call(path + '/return', 200, issuer.token,
       { revision: first.revision, delivery_version: 1, reason: '补上过程和单位' });
     const content = '12 + 18 = 30 毫橡皮';
-    const second = await call(path + '/deliver', 200, worker.token, { revision: returned.revision, content });
+    const [, bundle] = reviewBundles(dataDir);
+    const deliveryRequest = { revision: returned.revision, content, bundle_base64: bundle.bytes.toString('base64') };
+    const corrupt = Buffer.from(bundle.bytes);
+    corrupt[corrupt.length - 1] ^= 1;
+    await call(path + '/deliver', 422, worker.token, { ...deliveryRequest, bundle_base64: corrupt.toString('base64') });
+    const second = await call(path + '/deliver', 200, worker.token, deliveryRequest, 'bundle-v2');
+    expect(await call(path + '/deliver', 200, worker.token, deliveryRequest, 'bundle-v2')).toEqual(second);
+    expect(second.deliveries[1].bundle).toMatchObject({ sha256: bundle.sha256, size: bundle.bytes.length });
     expect(second.deliveries).toHaveLength(2);
-    const sign = { revision: second.revision, delivery_version: 2 };
+    const sign = { revision: second.revision, delivery_version: 2, bundle_sha256: bundle.sha256 };
+    const bundlePath = path + '/deliveries/2/bundle';
+    await call(bundlePath, 404, observer.token);
+    await call(bundlePath, 404, foreign.token);
+    await call(path + '/deliveries/1/bundle', 404, issuer.token);
+    const url = new URL('/v1/' + bundlePath, app.server.url);
+    const headers = { Authorization: 'Bearer ' + issuer.token };
+    expect((await fetch(url, { method: 'HEAD', headers })).status).toBe(200);
+    await call(path + '/accept', 409, issuer.token, sign);
+    const downloaded = await fetch(url, { headers });
+    expect(downloaded.status).toBe(200);
+    expect(Buffer.from(await downloaded.arrayBuffer()).equals(bundle.bytes)).toBe(true);
+    await call(path + '/accept', 409, issuer.token, { ...sign, bundle_sha256: '0'.repeat(64) });
     await call(path + '/accept', 409, issuer.token, { ...sign, delivery_version: 1 });
     await call(path + '/accept', 403, worker.token, sign);
     const tenantDb = () => app!.store.tenant(tenantId);
@@ -76,7 +96,7 @@ test('member work preserves the exact reviewed revision across failed writes, re
       expect(tenantDb().get('SELECT count(*) n FROM member_task_receipts')).toEqual({ n: 0 });
     }
     const signed = await call(path + '/accept', 200, issuer.token, sign, 'sign-v2');
-    expect(signed).toMatchObject({ status: 'accepted', receipt: { version: 2, accepted_by: issuer.id,
+    expect(signed).toMatchObject({ status: 'accepted', receipt: { version: 2, accepted_by: issuer.id, bundle_sha256: bundle.sha256,
       sha256: createHash('sha256').update(content).digest('hex') } });
     // Simulate losing the response after commit. The same request must still replay after reopening the databases.
     await app.close();
@@ -93,6 +113,7 @@ test('member work preserves the exact reviewed revision across failed writes, re
     expect((await call(base + '/recipients?q=worker', 200, issuer.token)).items).toEqual([]);
     expect((await call(path, 200, issuer.token)).actions).toEqual(['read']);
     await call(path, 403, worker.token);
+    await call(bundlePath, 403, worker.token);
     await call(path + '/accept', 403, issuer.token, sign, 'sign-v2');
     await call(base, 404, issuer.token, initial, 'dispatch');
     for (const table of ['leases','usage','agent_sessions'])

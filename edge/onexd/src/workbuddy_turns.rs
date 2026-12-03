@@ -334,6 +334,7 @@ impl Turns {
             }
         })?;
         Some(LaunchBinding {
+            delegation: None,
             session_id: crate::native_capture::session_id(&launch.device, "workbuddy", sid),
             agent: "workbuddy".into(),
             release_id: Some(launch.release.clone()),

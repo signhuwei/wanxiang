@@ -10,6 +10,7 @@ mod codex_capture;
 pub mod codex_desktop;
 mod codex_launch;
 pub mod credentials;
+pub mod delegation;
 mod desktop_bundle;
 mod desktop_launch;
 pub mod desktop_sessions;

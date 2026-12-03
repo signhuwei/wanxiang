@@ -41,7 +41,7 @@ async function fixture() {
     const scoped = (await selected.json() as { token: string }).token;
     return { tenantId, userId, token, scoped };
   }
-  async function device(scoped: string, os: 'darwin' | 'win32', arch: 'arm64' | 'x64') {
+  async function device(scoped: string, os: 'darwin' | 'win32' | 'linux', arch: 'arm64' | 'x64') {
     const response = await request('/devices', scoped, { name: `${os}/${arch}`, os, arch });
     expect(response.status).toBe(201);
     return response.json() as Promise<{ device_id: string; device_token: string }>;
@@ -66,7 +66,7 @@ async function fixture() {
         .map(([id, adjustment]) => ({ clause_ref: { id, version: 1 }, template_ref: null, adjustment })),
     }, 'POST', ulid());
   }
-  async function config(deviceToken: string, v2: boolean) {
+  async function config(deviceToken: string, v2: boolean, hello: { os: string; arch: string; linux_mcp_x64_v1?: boolean } = { os: 'darwin', arch: 'arm64' }) {
     const ws = new WebSocket(`ws://${service.server.hostname}:${service.server.port}/v1/edge/ws`, {
       headers: { Authorization: `Bearer ${deviceToken}`, 'OneX-Edge-Version': '0.1.0', 'OneX-Protocol': '0' },
     });
@@ -74,7 +74,7 @@ async function fixture() {
       return await new Promise<Record<string, unknown>>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('No device configuration received')), 1500);
         ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', id: 'tools-policy-hello', edge_version: '0.1.0',
-          os: 'darwin', arch: 'arm64', config_revision: 0, outbox_last_seq: 0, agent_cache: true, capability_policy_v2: v2 }));
+          ...hello, config_revision: 0, outbox_last_seq: 0, agent_cache: true, capability_policy_v2: v2 }));
         ws.onmessage = (event) => {
           const message = JSON.parse(String(event.data)) as Record<string, unknown>;
           if (message.type === 'config') {
@@ -249,6 +249,44 @@ test('MCP download matches platform and arch, and fails for a disabled member', 
   await f.store.tenant(tenantId).write(sql => sql.run('UPDATE members SET status = ? WHERE user_id IN (SELECT user_id FROM devices WHERE id = ?)',
     ['disabled', windows.device_id]));
   expect((await f.request(path, windows.device_token)).status).toBe(401);
+});
+
+test('Linux x64 MCP is distributed only to matching devices and a compatible daemon', async () => {
+  const f = await fixture();
+  const { token, scoped, tenantId } = await f.tenant('linux-tools@example.test', true);
+  const mcp = { name: 'review', kind: 'mcp', agents: ['codex'], os: 'linux', arch: 'x64', version: '1', entrypoint: 'bin/check', delivery: 'selected' };
+  for (const invalid of [{arch: 'arm64'}, {kind: 'hook', agents: ['claude-code']}, {agents: ['deepseek-desktop']}]) {
+    expect((await f.request(base, token, { ...mcp, ...invalid })).status).toBe(422);
+  }
+  const raw = bundle({ 'bin/check': '#!/bin/sh\necho ok\n' });
+  async function release(version: string) {
+    const draft = await f.request(base, token, { ...mcp, version });
+    expect(draft.status).toBe(201);
+    return f.publish(token, await draft.json() as Tool, raw);
+  }
+  const published = await release('1');
+  const duplicate = await release('2');
+  expect((await f.contract(tenantId, token, [published.id, duplicate.id], ['codex'])).status).toBe(422);
+  const linux = await f.device(scoped, 'linux', 'x64');
+  const arm = await f.device(scoped, 'linux', 'arm64');
+  const mac = await f.device(scoped, 'darwin', 'arm64');
+  const uri = '/edge/tool-artifacts/' + published.id;
+  expect((await f.request(uri, linux.device_token)).status).toBe(404);
+  expect((await f.contract(tenantId, token, [published.id], ['codex'])).status).toBe(201);
+  const labels = { os: 'linux', arch: 'x64' };
+  expect((await f.config(linux.device_token, true, labels)).tools).toEqual([]);
+  const hello = { ...labels, linux_mcp_x64_v1: true };
+  expect((await f.config(linux.device_token, true, hello)).tools).toEqual([expect.objectContaining({
+    id: published.id, sha256: published.sha256, os: 'linux', arch: 'x64', delivery: 'selected', agents: ['codex'],
+  })]);
+  expect((await f.request(uri, arm.device_token)).status).toBe(404);
+  expect((await f.request(uri, mac.device_token)).status).toBe(404);
+  const downloaded = await f.request(uri, linux.device_token);
+  expect(downloaded.status).toBe(200);
+  expect(createHash('sha256').update(await downloaded.bytes()).digest('hex')).toBe(published.sha256);
+  expect((await f.contract(tenantId, token, [], ['codex'])).status).toBe(201);
+  expect((await f.request(uri, linux.device_token)).status).toBe(404);
+  expect((await f.config(linux.device_token, true, hello)).tools).toEqual([]);
 });
 
 test('published Claude PostToolUse hook is scoped to its authorized agent and architecture', async () => {

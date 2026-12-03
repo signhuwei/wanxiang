@@ -1,0 +1,333 @@
+//! Per-request online authority for a paid task. Credentials never enter the child process.
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{ErrorKind, Read},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use crate::pricing::{Tokens, cost_milli};
+use onex_core::ws::Rate;
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug)]
+pub struct Binding {
+    url: String,
+    session: String,
+    client: reqwest::Client,
+    result_dir: PathBuf,
+    output: PathBuf,
+}
+
+impl Binding {
+    pub(crate) fn new(
+        origin: &str,
+        id: &str,
+        session: &str,
+        device: &str,
+        home: &Path,
+        launch: &str,
+    ) -> Result<Self, &'static str> {
+        let suffix = id.strip_prefix("dlg_").ok_or("委派 ID 不正确")?;
+        if suffix.len() != 26 || !suffix.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)) {
+            return Err("委派 ID 不正确");
+        }
+        let origin = crate::ipc::normalize_origin(origin).ok_or("委派需要有效的 Server 地址")?;
+        let url = reqwest::Url::parse(&origin).map_err(|_| "Server 地址不正确")?;
+        let loopback = url.host_str() == Some("localhost")
+            || url
+                .host_str()
+                .and_then(|h| h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_loopback());
+        if url.scheme() != "https" && !loopback {
+            return Err("远端委派需要 HTTPS");
+        }
+        if device.is_empty() {
+            return Err("缺少受权设备身份");
+        }
+        let builder = reqwest::Client::builder();
+        let builder = if loopback { builder.no_proxy() } else { builder };
+        let client = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|_| "无法创建委派客户端")?;
+        let result_dir = home.join("task-results").join(session);
+        crate::launch::private_dir(&result_dir).map_err(|_| "无法创建任务结果目录")?;
+        let output = result_dir.join(launch);
+        Ok(Self {
+            url: format!("{origin}/v1/edge/task-delegations/{id}"),
+            session: session.into(),
+            client,
+            result_dir,
+            output,
+        })
+    }
+
+    pub(crate) async fn prompt(&self, id: &str, device: &str, token: &str) -> Result<String, &'static str> {
+        let data = self.post("bind", token, &json!({"session_id":self.session,"agent":"codex"})).await?;
+        if data["id"] != id
+            || data["device_id"] != device
+            || data["session_id"] != self.session
+            || data["agent"] != "codex"
+        {
+            return Err("委派授权与启动身份不符");
+        }
+        let title = data["title"].as_str().ok_or("委派缺少标题")?;
+        let description = data["description"].as_str().ok_or("委派缺少说明")?;
+        Ok(format!("任务：{title}\n\n{description}"))
+    }
+
+    pub(crate) fn prepare_output(&self) -> Result<String, &'static str> {
+        crate::launch::write_private(&self.output, b"").map_err(|_| "无法创建原生终答文件")?;
+        self.output.to_str().map(str::to_owned).ok_or("原生终答路径需要 UTF-8")
+    }
+
+    pub(crate) fn complete_output(&self) -> Result<(), &'static str> {
+        let pending = self.result_dir.join("pending");
+        let answer = read_answer(&self.output).map_err(|_| "原生终答缺失或超出长度限制")?;
+        match fs::hard_link(&self.output, &pending) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && read_answer(&pending).ok() == Some(answer) => {}
+            Err(_) => return Err("已有其他待回传终答，原始结果已保留"),
+        }
+        let _ = fs::remove_file(&self.output);
+        Ok(())
+    }
+
+    // A lost ACK can be retried even after /result has closed its grant.
+    pub(crate) async fn send_pending(&self, token: &str) -> Result<bool, &'static str> {
+        let path = self.result_dir.join("pending");
+        let content = match read_answer(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err("无法读取待回传终答"),
+        };
+        let hash = crate::capture::hex(&Sha256::digest(content.as_bytes()));
+        let reply = self.post("result", token, &json!({"session_id":self.session, "content":content})).await?;
+        if reply["sha256"] != hash {
+            return Err("终答回执校验失败，文件已保留");
+        }
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err("终答已接收，无法清理本地回传文件"),
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    async fn post(&self, action: &str, token: &str, body: &Value) -> Result<Value, &'static str> {
+        self.request(action, token, body).await.map_err(|failure| failure.message)
+    }
+
+    async fn request(&self, action: &str, token: &str, body: &Value) -> Result<Value, Failure> {
+        let response = self
+            .client
+            .post(format!("{}/{action}", self.url))
+            .bearer_auth(token)
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| Failure::unknown("无法连接委派授权服务"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let message = match status.as_u16() {
+                401 => "委派设备身份已失效",
+                403 => "委派已停止、预算不足或当前设备未获授权",
+                404 => "Server 未找到当前委派",
+                409 => "委派已经被另一请求处理",
+                422 => "Server 拒绝了委派请求字段",
+                _ => "委派服务未能确认请求",
+            };
+            return Err(Failure { message, denied: status.is_client_error() });
+        }
+        response.json().await.map_err(|_| Failure::unknown("委派授权回执不正确"))
+    }
+
+    pub(crate) async fn reserve(
+        &self,
+        state: &crate::state::State,
+        native: &str,
+        request: &str,
+        model: &str,
+        lease: &str,
+        amount: i64,
+    ) -> Result<Unstarted, &'static str> {
+        let token = zeroize::Zeroizing::new(state.token.borrow().clone().ok_or("需要设备身份")?);
+        let nonce = crate::launch::uuid_v4();
+        let mut unstarted =
+            Unstarted(Some(Cancellation { binding: self.clone(), token, request: request.into(), nonce }));
+        let cancellation = unstarted.0.as_ref().unwrap();
+        let reply = self.request("reserve", &cancellation.token, &json!({"session_id":self.session,"native_session_id":native,
+            "request_id":request,"reservation_nonce":cancellation.nonce,"model_id":model,"lease_id":lease,"reserved_milli":amount})).await;
+        match reply {
+            Ok(data) if data["request_id"] == request => Ok(unstarted),
+            Ok(_) => Err("委派预留回执不正确"),
+            Err(failure) => {
+                if failure.denied {
+                    unstarted.start();
+                }
+                Err(failure.message)
+            }
+        }
+    }
+}
+
+struct Failure {
+    message: &'static str,
+    denied: bool,
+}
+impl Failure {
+    fn unknown(message: &'static str) -> Self {
+        Self { message, denied: false }
+    }
+}
+
+struct Cancellation {
+    binding: Binding,
+    token: zeroize::Zeroizing<String>,
+    request: String,
+    nonce: String,
+}
+
+// Dropping the gate before the first send cancels or tombstones precisely this unsent reservation.
+pub(crate) struct Unstarted(Option<Cancellation>);
+impl Unstarted {
+    pub(crate) fn start(&mut self) {
+        self.0.take();
+    }
+}
+impl Drop for Unstarted {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            tokio::spawn(async move {
+                let canceled = c
+                    .binding
+                    .post(
+                        "cancel-unstarted",
+                        &c.token,
+                        &json!({"session_id":c.binding.session,
+                    "request_id":c.request,"reservation_nonce":c.nonce}),
+                    )
+                    .await;
+                if canceled.is_err() {
+                    tracing::warn!(request_id = %c.request, "could not confirm cancellation of an unsent task reservation");
+                }
+            });
+        }
+    }
+}
+
+fn read_answer(path: &Path) -> std::io::Result<String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path)?;
+    let invalid = || std::io::Error::from(ErrorKind::InvalidData);
+    if !file.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    let mut text = String::new();
+    file.take(65_537).read_to_string(&mut text)?;
+    if text.trim().is_empty() || text.contains('\0') || text.encode_utf16().count() > 16_384 {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
+// A signed context ceiling bounds input, including cached input, regardless of tokenization or modalities.
+pub(crate) fn reservation(rate: &Rate, context: u64, output: u64) -> i64 {
+    let input_rate = rate.input_milli_per_mtok.max(rate.cache_read_milli_per_mtok).max(rate.cache_write_milli_per_mtok);
+    let upper = Rate { input_milli_per_mtok: input_rate, ..rate.clone() };
+    cost_milli(&upper, &Tokens { input: context, output, ..Tokens::default() }).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserve_uses_highest_signed_input_price_and_output_bound() {
+        let rate = Rate {
+            model_id: "model".into(),
+            input_milli_per_mtok: 1_000_000,
+            output_milli_per_mtok: 2_000_000,
+            cache_read_milli_per_mtok: 3_000_000,
+            cache_write_milli_per_mtok: 4_000_000,
+            effective_from: None,
+        };
+        assert_eq!(reservation(&rate, 100, 10), 420);
+        assert_eq!(reservation(&rate, 0, 0), 1);
+        assert_eq!(reservation(&rate, u64::MAX, u64::MAX), i64::MAX);
+    }
+
+    #[tokio::test]
+    async fn cancel_only_ambiguous_or_unstarted_reservations() {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        let id = "dlg_00000000000000000000000001";
+        let reserve_path = format!("/v1/edge/task-delegations/{id}/reserve");
+        let cancel_path = format!("/v1/edge/task-delegations/{id}/cancel-unstarted");
+        let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let (cancels, mut canceled) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new()
+            .route(
+                &reserve_path,
+                post(move |Json(body): Json<Value>| {
+                    let requests = requests.clone();
+                    async move {
+                        requests.send(body.clone()).unwrap();
+                        let request = body["request_id"].as_str().unwrap();
+                        match request {
+                            "denied" => (StatusCode::FORBIDDEN, Json(json!({}))),
+                            "lost-ack" => (StatusCode::OK, Json(json!({}))),
+                            _ => (StatusCode::OK, Json(json!({"request_id": request}))),
+                        }
+                    }
+                }),
+            )
+            .route(
+                &cancel_path,
+                post(move |Json(body): Json<Value>| {
+                    let cancels = cancels.clone();
+                    async move {
+                        cancels.send(body).unwrap();
+                        Json(json!({}))
+                    }
+                }),
+            );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let binding = Binding::new(&origin, id, "session", "device", dir.path(), "launch").unwrap();
+        let state = crate::state::State::default();
+        state.replace_token(Some("test-device".into()));
+        for request in ["denied", "lost-ack", "abandoned", "forwarded"] {
+            let response = binding.reserve(&state, "native", request, "model", "lease", 10).await;
+            let body = received.recv().await.unwrap();
+            assert_eq!(body["request_id"], request);
+            let nonce = body["reservation_nonce"].as_str().unwrap();
+            assert!(uuid::Uuid::parse_str(nonce).is_ok());
+            match request {
+                "forwarded" => response.unwrap().start(),
+                "abandoned" => drop(response.unwrap()),
+                _ => assert!(response.is_err()),
+            }
+            if request == "lost-ack" || request == "abandoned" {
+                let value = tokio::time::timeout(Duration::from_secs(2), canceled.recv()).await.unwrap().unwrap();
+                assert_eq!(value, json!({"session_id":"session", "request_id":request, "reservation_nonce":nonce}));
+            }
+        }
+        assert!(canceled.try_recv().is_err());
+        server.abort();
+    }
+}

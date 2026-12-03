@@ -342,6 +342,7 @@ async fn handshake(
             codex_desktop_v1: cfg!(all(target_os = "macos", target_arch = "aarch64")),
             claude_desktop_v1: cfg!(all(target_os = "macos", target_arch = "aarch64")),
             tooth_v1: true,
+            linux_mcp_x64_v1: cfg!(all(target_os = "linux", target_arch = "x86_64")),
             desktop_tool_targets: crate::tools::desktop_targets(windows_desktop),
             id: hello_id.clone(),
             edge_version: opts.edge_version.clone(),

@@ -30,6 +30,12 @@ CREATE TABLE tool_releases_next (
   CHECK (kind != 'http_search' OR delivery IS NULL)
 ) STRICT;
 INSERT INTO tool_releases_next SELECT id, name, version, kind, agents_json, os, arch, entrypoint, args_json, sha256, size, status, NULL, revision, created_at FROM tool_releases;
+-- Preserve registered search endpoints while replacing their referenced parent table.
+CREATE TEMP TABLE saved_tool_search_targets AS SELECT * FROM tool_search_targets;
+DELETE FROM tool_search_targets;
 DROP TABLE tool_releases;
 ALTER TABLE tool_releases_next RENAME TO tool_releases;
 CREATE UNIQUE INDEX tool_releases_version ON tool_releases(kind, name COLLATE NOCASE, version, coalesce(os, ''), coalesce(arch, ''));
+INSERT INTO tool_search_targets (release_id,endpoint,secret_ciphertext)
+  SELECT release_id,endpoint,secret_ciphertext FROM saved_tool_search_targets;
+DROP TABLE saved_tool_search_targets;

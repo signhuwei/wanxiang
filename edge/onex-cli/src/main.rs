@@ -40,6 +40,7 @@ const USAGE: &str = "usage:
   onex login --tenant <租户 ID 或简称> --username <用户名> [--server <地址>] [--name <设备名>]
   onex login <邮箱或手机号> [--invite <邀请码>] [--tenant <租户>] [--server <地址>] [--name <设备名>]
   onex run <claude-code|codex|kimi-code|deepseek-desktop|workbuddy|codex-desktop|claude-desktop> [--model <模型>] [--managed]
+  onex run codex --delegation <dlg_id> [--model <模型>]
   onex status
   onex token <device_token>
   onex logout
@@ -175,25 +176,28 @@ fn agent_binary(agent: &str) -> Result<&'static str> {
 }
 
 /// `onex run <agent>` 后面那部分参数：`--model <值>`、`--managed`，顺序和重复不限，未知参数报错。
-fn parse_run_flags(args: &[String]) -> Result<(Option<String>, bool)> {
+fn parse_run_flags(args: &[String]) -> Result<(Option<String>, bool, Option<String>)> {
     let mut model = None;
     let mut managed = false;
+    let mut delegation = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--model" => model = Some(it.next().cloned().with_context(|| format!("--model 需要一个值\n{USAGE}"))?),
             "--managed" => managed = true,
+            "--delegation" if delegation.is_none() => delegation = Some(it.next().cloned().context("--delegation 需要委派 ID")?),
             _ => bail!("{USAGE}"),
         }
     }
-    Ok((model, managed))
+    Ok((model, managed, delegation))
 }
 
 /// Server 缓存模式和能力合约直接走受管发行。旧 Server 的 Claude Code 可从 PATH 启动，`--managed` 从发行目录
 /// 自己选型、下载、校验、缓存后启动。环境完全按 onexd 给的来。
 async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     let binary = agent_binary(agent)?;
-    let (model, managed) = parse_run_flags(args)?;
+    let (model, managed, delegation) = parse_run_flags(args)?;
+    if delegation.is_some() && agent != "codex" { bail!("付费委派目前需要受管 Codex CLI"); }
     let managed = if managed || agent != "claude-code" {
         true
     } else {
@@ -225,19 +229,22 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
         (Some(program.to_string_lossy().into_owned()), version)
     };
     let cwd = std::env::current_dir()?;
-    let req = Request::Launch {
+    let delegated = delegation.is_some();
+    let req = if let Some(delegation_id) = delegation {
+        Request::LaunchDelegatedCodex { delegation_id, cwd: cwd.to_string_lossy().into(), env, model }
+    } else { Request::Launch {
         agent: agent.into(),
         program,
         cwd: cwd.to_string_lossy().into(),
         env,
         model,
         agent_version: version.clone(),
-    };
+    } };
     let l = call(&req).await?;
     if l["ok"] != Value::Bool(true) {
         return print_reply(l);
     }
-    if l["desktop"] == true {
+    if l["desktop"] == true || l["delegation_result"] == true {
         return print_reply(l);
     }
     let launch_id = l["launch_id"].as_str().context("no launch_id")?.to_string();
@@ -269,7 +276,11 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     let code = status.as_ref().ok().and_then(|s| s.code());
     let done = call(&Request::LaunchDone { launch_id, exit_code: code }).await;
     let status = status?;
-    if let Err(e) = done {
+    if delegated && status.success() {
+        let reply = done.context("无法确认任务终答是否已回传")?;
+        if reply["ok"] != true { return print_reply(reply); }
+        if reply["delegation_result"] != true { bail!("未收到终答回传确认"); }
+    } else if let Err(e) = done {
         eprintln!("OneX：通知 onexd 结束时出错：{e:#}");
     }
     std::process::exit(code.unwrap_or(if status.success() { 0 } else { 1 }));
@@ -440,11 +451,11 @@ mod tests {
 
     #[test]
     fn flags_parse_model_and_managed_in_either_order_and_default_to_unmanaged() {
-        assert_eq!(parse_run_flags(&args(&[])).unwrap(), (None, false));
-        assert_eq!(parse_run_flags(&args(&["--managed"])).unwrap(), (None, true));
-        assert_eq!(parse_run_flags(&args(&["--model", "sonnet"])).unwrap(), (Some("sonnet".into()), false));
-        assert_eq!(parse_run_flags(&args(&["--managed", "--model", "sonnet"])).unwrap(), (Some("sonnet".into()), true));
-        assert_eq!(parse_run_flags(&args(&["--model", "sonnet", "--managed"])).unwrap(), (Some("sonnet".into()), true));
+        assert_eq!(parse_run_flags(&args(&[])).unwrap(), (None, false, None));
+        assert_eq!(parse_run_flags(&args(&["--managed"])).unwrap(), (None, true, None));
+        assert_eq!(parse_run_flags(&args(&["--model", "sonnet"])).unwrap(), (Some("sonnet".into()), false, None));
+        assert_eq!(parse_run_flags(&args(&["--managed", "--model", "sonnet"])).unwrap(), (Some("sonnet".into()), true, None));
+        assert_eq!(parse_run_flags(&args(&["--model", "sonnet", "--managed"])).unwrap(), (Some("sonnet".into()), true, None));
     }
 
     #[test]

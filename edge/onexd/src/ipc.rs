@@ -322,8 +322,12 @@ async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) 
             (json!({"ok": true, "public_key": ipc.state.device_key.public_b64(), "server_url": ipc.server_url}), false)
         }
         Request::Launch { agent, program, cwd, env, model, agent_version } => (
-            launch(ipc, socket, &agent, program.as_deref(), &cwd, &env, model.as_deref(), agent_version.as_deref())
+            launch(ipc, socket, &agent, program.as_deref(), &cwd, &env, model.as_deref(), agent_version.as_deref(), None)
                 .await,
+            false,
+        ),
+        Request::LaunchDelegatedCodex { delegation_id, cwd, env, model } => (
+            launch(ipc, socket, "codex", None, &cwd, &env, model.as_deref(), None, Some(&delegation_id)).await,
             false,
         ),
         Request::Download { agent } => (start_download(ipc, &agent), false),
@@ -352,7 +356,7 @@ async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) 
                 running.remove(&launch_id).unwrap()
             };
             info!(%launch_id, ?exit_code, "agent exited");
-            ipc.state.launch_tokens.write().unwrap().remove(&launch.token);
+            let delegation = ipc.state.launch_tokens.write().unwrap().remove(&launch.token).and_then(|b| b.delegation);
             ipc.state.claude_history.write().unwrap().remove(&launch.token);
             ipc.state.codex_history.write().unwrap().remove(&launch.token);
             ipc.state.kimi_history.write().unwrap().remove(&launch.token);
@@ -366,10 +370,19 @@ async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) 
                 warn!(%launch_id, %error, "final native transcript capture stopped");
             }
             ipc.state.active_session.write().unwrap().take_if(|s| *s == launch.session_id);
-            match crate::launch::finish(&ctx.home, &launch_id) {
-                Ok(()) => (json!({"ok": true}), false),
-                Err(e) => (err("invalid", &format!("{e:#}")), false),
+            if let Err(error) = crate::launch::finish(&ctx.home, &launch_id) {
+                return (err("invalid", &format!("{error:#}")), false);
             }
+            if exit_code == Some(0) && let Some(binding) = delegation {
+                let token = ipc.state.token.borrow().clone().unwrap_or_default();
+                if let Err(msg) = binding.complete_output() { return (err("delegation_result", msg), false); }
+                return match binding.send_pending(&token).await {
+                    Ok(true) => (json!({"ok":true, "delegation_result":true}), false),
+                    Ok(false) => (err("delegation_result", "终答未找到"), false),
+                    Err(msg) => (err("delegation_result", &format!("{msg}。终答已保留，可用原委派命令重试回传。")), false),
+                };
+            }
+            (json!({"ok":true}), false)
         }
         Request::ShutdownWhenIdle { expected_pid } => {
             if expected_pid.is_some_and(|pid| pid != std::process::id()) {
@@ -821,6 +834,7 @@ async fn launch(
     env: &std::collections::BTreeMap<String, String>,
     model: Option<&str>,
     agent_version: Option<&str>,
+    delegation_id: Option<&str>,
 ) -> Value {
     let (Some(ctx), Some(router_addr)) = (&ipc.launch, &ipc.router_addr) else {
         return err("invalid", "这个 onexd 不支持启动 Agent");
@@ -865,7 +879,7 @@ async fn launch(
         return err("conflict", "该桌面 Agent 已在运行");
     }
     let (os, arch) = (onex_core::ipc::os_name(), onex_core::ipc::arch_name());
-    let (approved, tool_releases, search_releases) = {
+    let (approved, mut tool_releases, mut search_releases) = {
         let pool = ipc.state.pool_launch_config();
         let cfg = ipc.state.config.read().unwrap();
         let cfg = pool.as_ref().unwrap_or(&cfg);
@@ -890,6 +904,11 @@ async fn launch(
         let searches = crate::hosted_search::select(&cfg, agent).cloned().collect::<Vec<_>>();
         (approved, tools, searches)
     };
+    // A delegated launch has only its signed model budget; independently paid tools are not part of that grant.
+    if delegation_id.is_some() {
+        tool_releases.clear();
+        search_releases.clear();
+    }
     // program 不填：按 Server 下发的发行目录自己选型、下载、校验并原子缓存；program 填了就是旧 PATH 用法。
     let device_token = ipc.state.token.borrow().clone();
     let access = ipc
@@ -985,7 +1004,7 @@ async fn launch(
     let program = resolved_program.to_string_lossy().into_owned();
     let program = program.as_str();
     let tools_current = |cfg: &crate::state::ConfigSnapshot| {
-        crate::tools::select(&cfg.tools, agent, os, arch).into_iter().eq(tool_releases.iter())
+        delegation_id.is_some() || crate::tools::select(&cfg.tools, agent, os, arch).into_iter().eq(tool_releases.iter())
             && crate::hosted_search::select(cfg, agent).eq(search_releases.iter())
     };
     // 别名候选：精确名字的路由；通配路由用它固定的上游模型名（server 的 MVP seed 是 `*` → Qwen3.8-27B）
@@ -1139,7 +1158,32 @@ async fn launch(
                 warn!(agent, %error, "could not prepare managed tools");
                 return err("invalid", "无法加载受管工具");
             }
-            let history_lease = if agent == "codex" {
+            let delegation = if let Some(id) = delegation_id {
+                let origin = ipc.server_url.as_deref().unwrap_or("");
+                let device = ipc.state.conn.lock().unwrap().device_id.clone().unwrap_or_default();
+                l.session_id = crate::native_capture::session_id(&device, "member-delegation", id);
+                let token = device_token.as_deref().unwrap_or("");
+                let setup = async {
+                    let binding = crate::delegation::Binding::new(origin, id, &l.session_id, &device, &ctx.home, &l.launch_id)?;
+                    if binding.send_pending(token).await? { return Ok(None); }
+                    let prompt = binding.prompt(id, &device, token).await?;
+                    let output = binding.prepare_output()?;
+                    l.args.extend(["exec".into(), "--output-last-message".into(), output, "--".into(), prompt]);
+                    Ok(Some(binding))
+                }.await;
+                match setup {
+                    Ok(Some(binding)) => Some(binding),
+                    Ok(None) => {
+                        let _ = crate::launch::finish(&ctx.home, &l.launch_id);
+                        return json!({"ok":true, "delegation_result":true});
+                    }
+                    Err(error) => {
+                        let _ = crate::launch::finish(&ctx.home, &l.launch_id);
+                        return err("delegation_denied", error);
+                    }
+                }
+            } else { None };
+            let history_lease = if agent == "codex" && delegation.is_none() {
                 match crate::codex_launch::restore_history(&l, &ctx.home) {
                     Ok(lease) => Some(lease),
                     Err(error) => {
@@ -1191,7 +1235,8 @@ async fn launch(
             ipc.state.launch_tokens.write().unwrap().insert(
                 local_token.clone(),
                 crate::state::LaunchBinding {
-                    approved_model: pool.is_some().then(|| model.clone()),
+                    approved_model: (pool.is_some() || delegation.is_some()).then(|| model.clone()),
+                    delegation,
                     session_id: l.session_id.clone(),
                     agent: agent.into(),
                     release_id: approved.as_ref().map(|release| release.id.clone()),
@@ -1932,6 +1977,7 @@ mod hosted_search_tests {
         state.launch_tokens.write().unwrap().insert(
             "model-only".into(),
             crate::state::LaunchBinding {
+                delegation: None,
                 session_id: "native-one".into(),
                 agent: "claude-code".into(),
                 release_id: None,

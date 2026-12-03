@@ -155,7 +155,7 @@ pub(crate) async fn responses(rt: Arc<Router>, headers: HeaderMap, body: Bytes) 
     let attempt_limit = Duration::from_millis(plan.pool.attempt_timeout_ms);
     let mut attempts = Vec::new();
     let mut result = None;
-    let attempt_count = if mode == PoolExecution::Isolated || runtime.is_some_and(|rules| rules.failover) {
+    let attempt_count = if binding.delegation.is_none() && (mode == PoolExecution::Isolated || runtime.is_some_and(|rules| rules.failover)) {
         plan.pool.max_attempts as usize
     } else {
         1
@@ -187,6 +187,21 @@ pub(crate) async fn responses(rt: Arc<Router>, headers: HeaderMap, body: Bytes) 
         let Some(key) = view.key(&route.credential_ref).map(|value| Zeroizing::new(value.to_owned())) else {
             return blocked();
         };
+        let mut unstarted = if let Some(delegation) = &binding.delegation {
+            let Some(context) = route.max_context_tokens.filter(|n| *n > 0) else {
+                return error(StatusCode::FORBIDDEN, "delegation_denied", "委派缺少签约渠道上下文上限");
+            };
+            let amount = crate::delegation::reservation(&plan.rate.base, context, max_output);
+            let hold = match delegation.reserve(&rt.state, &binding.session_id, &request_id, &plan.binding.model_id,
+                &lease.lease_id, amount).await {
+                Ok(hold) => hold,
+                Err(msg) => return error(StatusCode::FORBIDDEN, "delegation_denied", msg),
+            };
+            if rt.state.generation() != generation || view.clock.now_ms() >= lease.expires_at_ms || Instant::now() >= deadline {
+                return blocked();
+            }
+            Some(hold)
+        } else { None };
         let attempt_id = crate::id::new("att");
         if store
             .start_route_attempt(
@@ -208,7 +223,10 @@ pub(crate) async fn responses(rt: Arc<Router>, headers: HeaderMap, body: Bytes) 
             UpstreamAuth::Bearer => outgoing.bearer_auth(key.as_str()),
             UpstreamAuth::XApiKey => outgoing.header("x-api-key", header_value(&key)),
         };
-        let Ok(response) = timeout_at(deadline, outgoing.send()).await else {
+        let Ok(response) = timeout_at(deadline, async {
+            if let Some(hold) = unstarted.as_mut() { hold.start(); }
+            outgoing.send().await
+        }).await else {
             return error(StatusCode::GATEWAY_TIMEOUT, "upstream_error", "等待上游响应超时，送达情况待核对。");
         };
         let outcome = match &response {

@@ -7,7 +7,7 @@ const releasePath = '/platform/tool-releases'
 const kindLabels = { skill: 'Skill', mcp: 'MCP（stdio）', hook: 'Hook（PostToolUse）', http_search: 'HTTP 搜索' }
 const statusLabels = { draft: '草稿', published: '已发布', disabled: '已停用' }
 const deliveryLabels = { system: '系统', direct: '直配', selected: '选择' }
-const systemLabels = { macos: 'macOS', windows: 'Windows' }
+const systemLabels = { macos: 'macOS', windows: 'Windows', linux: 'Linux' }
 const optionList = labels => Object.entries(labels).map(([value, label]) => ({ value, label }))
 const maxFiles = 256
 const maxFileBytes = 16 * 1024 * 1024
@@ -137,7 +137,11 @@ function createDraft(pane, api, signal, toolTargets, done) {
     for (const field of mcpFields) field.hidden = ['skill', 'http_search'].includes(kind.value)
     for (const field of hostedFields) field.hidden = kind.value !== 'http_search'
     deliveryField.hidden = kind.value === 'http_search'
-    const platform = `${os.value === 'macos' ? 'darwin' : 'win32'}/${arch.value}`
+    os.querySelector('option[value="linux"]').disabled = kind.value !== 'mcp'
+    if (kind.value !== 'mcp' && os.value === 'linux') os.value = 'macos'
+    arch.querySelector('option[value="arm64"]').disabled = os.value === 'linux'
+    if (os.value === 'linux') arch.value = 'x64'
+    const platform = { macos: 'darwin', windows: 'win32', linux: 'linux' }[os.value] + '/' + arch.value
     for (const box of agents.querySelectorAll('input[type="checkbox"]')) {
       const { kinds, platforms } = toolTargets[box.value]
       box.disabled = !kinds.includes(kind.value) || (kind.value !== 'skill' && !!platforms && !platforms.includes(platform))

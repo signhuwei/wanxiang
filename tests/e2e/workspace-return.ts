@@ -21,7 +21,7 @@ function run(args: string[], cwd: string) {
   assert.equal(command.exitCode, 0, command.stderr.toString().slice(-300));
   return command.stdout.toString().trim();
 }
-async function until<T>(sample: () => Promise<T>, ready: (s: T) => boolean, label: string) {
+export async function until<T>(sample: () => Promise<T>, ready: (s: T) => boolean, label: string) {
   let lastError;
   for (let i = 0; i < 150; i++) {
     try { const v = await sample(); if (ready(v)) return v; } catch (error) { lastError = error; }
@@ -29,7 +29,7 @@ async function until<T>(sample: () => Promise<T>, ready: (s: T) => boolean, labe
   }
   throw new Error(label + ' timed out', { cause: lastError });
 }
-function ipc(home: string, request: object): Promise<any> {
+export function ipc(home: string, request: object): Promise<any> {
   return new Promise((resolve, reject) => {
     const socket = connect(join(home, 'onexd.sock'));
     let reply = '';
@@ -48,7 +48,8 @@ function ipc(home: string, request: object): Promise<any> {
     });
   });
 }
-async function foundation(root: string, origin: string, cleanup: (() => unknown)[]) {
+export async function foundation(root: string, origin: string, cleanup: (() => unknown)[],
+  selectedHosts: readonly (typeof hosts[number])[] = hosts) {
   const home = join(root, 'edge');
   const dataDir = join(root, 'server');
   const daemon = realpathSync(process.env.ONEX_POC_DAEMON!);
@@ -81,7 +82,7 @@ async function foundation(root: string, origin: string, cleanup: (() => unknown)
   const scoped = await api('/auth/select-tenant', employee.token, { tenant_id: tenantId });
   const cli: { agent: typeof hosts[number]; id: string; version: string; sha256: string }[] = [];
   mkdirSync(join(dataDir, 'agent-artifacts'), { recursive: true });
-  for (const agent of hosts) {
+  for (const agent of selectedHosts) {
     const path = realpathSync(process.env[agent === 'codex' ? 'ONEX_POC_CODEX' : 'ONEX_POC_CLAUDE']!);
     const bytes = Bun.file(path);
     const hasher = new Bun.CryptoHasher('sha256');
@@ -105,7 +106,7 @@ async function foundation(root: string, origin: string, cleanup: (() => unknown)
   async function sign(ids: string[]) {
     const path = '/platform/policy/contracts/' + tenantId;
     const head = await api(path, token);
-    const terms = { 'access.agents': hosts, 'access.releases': cli.map(c => c.id), 'access.tools': ids,
+    const terms = { 'access.agents': selectedHosts, 'access.releases': cli.map(c => c.id), 'access.tools': ids,
       'access.models': ['mdl_p'], 'network.providers': ['prv_p'], 'lease.budget': 100000, 'seats.limit': 5 };
     return api(path + '/signatures', token, { expected_platform_revision: head.platform_revision,
       expected_policy_revision: head.policy_revision, base_revision: head.platform_revision || null, reason: 'Synthetic workspace',
@@ -117,11 +118,16 @@ async function foundation(root: string, origin: string, cleanup: (() => unknown)
   cleanup.push(async () => { proc.kill(); await proc.exited; });
   const info = await until(() => ipc(home, { cmd: 'device_info' }), x => !!x.public_key, 'device key');
   const dev = await api('/devices', scoped.token, { name: 'workspace', os: 'darwin', arch: 'arm64', public_key: info.public_key });
-  return { version, home, db, cli, sign, list: (path: string) => api(path, scoped.token),
+  const owner = await api('/auth/select-tenant', token, {tenant_id:tenantId});
+  return { version, home, db, cli, sign, owner: owner.token as string, worker: scoped.token as string,
+    workerId: employee.user.id as string, api, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
     login: () => ipc(home, {cmd: 'login',token: dev.device_token}) };
 }
 // Run with the freshly built onexd and real macOS arm64 Claude Code and Codex binaries.
 // The only model endpoint used is the loopback fake upstream.
+if (import.meta.main) await checkWorkspaces();
+
+async function checkWorkspaces() {
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'onex-workspace-')));
 const cleanup: (() => unknown)[] = [];
 try {
@@ -189,4 +195,5 @@ try {
   }
   rmSync(root,{recursive:true,force:true});
   if (errors.length) throw new AggregateError(errors,'workspace fixture cleanup');
+}
 }

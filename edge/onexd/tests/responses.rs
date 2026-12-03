@@ -568,6 +568,7 @@ async fn managed_codex_prefers_native_route_for_same_alias_and_disables_store() 
     env.state.launch_tokens.write().unwrap().insert(
         "managed-token".into(),
         onexd::state::LaunchBinding {
+            delegation: None,
             approved_model: None,
             session_id: "managed-session".into(),
             agent: "codex".into(),
@@ -694,6 +695,7 @@ async fn desktop_chat_uses_launch_binding_and_preserves_chat_tools() {
     env.state.launch_tokens.write().unwrap().insert(
         launch_token.into(),
         onexd::state::LaunchBinding {
+            delegation: None,
             approved_model: None,
             session_id: "desktop-session".into(),
             agent: "deepseek-desktop".into(),
@@ -770,6 +772,7 @@ async fn deepseek_flash_fits_native_output_ceiling_to_live_lease_and_bills_actua
     env.state.launch_tokens.write().unwrap().insert(
         launch_token.into(),
         onexd::state::LaunchBinding {
+            delegation: None,
             approved_model: Some("deepseek-flash".into()),
             session_id: "desktop-session".into(),
             agent: "deepseek-desktop".into(),
