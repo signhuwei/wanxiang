@@ -96,6 +96,9 @@ test('replayed and resumed sessions keep a stable assignment, optional hints cor
     await send(7,'private','session_start',{workspace:{root_hash:c,name:'path/should/not/appear',path:'/private/local'},agent:'codex'});
     const normalized=db.get<{payload_json:string}>('SELECT payload_json FROM session_events WHERE seq=7')!;
     expect(JSON.parse(normalized.payload_json).workspace).toEqual({root_hash:c});
+    await send(8,'private','session_resume',{workspace:{root_hash:c,name:'folder\u202efile'}});
+    const resumed = db.get<{payload_json:string}>('SELECT payload_json FROM session_events WHERE seq=8')!;
+    expect(JSON.parse(resumed.payload_json).workspace).toEqual({root_hash:c});
     expect(db.get('SELECT count(*) AS n FROM workspaces')).toEqual({n:2});
     expect(db.get('SELECT display_name FROM workspaces WHERE id=?',[ws!])).toEqual({display_name:'OneX'});
   } finally { store.close(); rmSync(dir,{recursive:true,force:true}); }

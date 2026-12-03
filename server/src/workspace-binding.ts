@@ -15,7 +15,7 @@ export function directoryHash(value: unknown) {
 }
 
 function directoryName(value: unknown) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 255 || /[/\\\x00-\x1f\x7f]/u.test(value)) return null;
+  if (typeof value !== 'string' || !value.trim() || value.length > 255 || /[/\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(value)) return null;
   return value === '.' || value === '..' ? null : value;
 }
 
