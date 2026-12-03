@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Self-contained OneX CLI installer. Run the packaged script from a file.
+set -euo pipefail
+umask 077
+
+fail() { printf 'OneX CLI: %s\n' "$*" >&2; exit 1; }
+
+main() {
+  local root="$HOME/.onex-cli" target
+  case $# in
+    0) ;;
+    1) [[ $1 == --help ]] || fail 'usage: bash install.sh [--install-dir DIRECTORY]'
+       printf 'usage: bash install.sh [--install-dir DIRECTORY]\n'; return ;;
+    2) [[ $1 == --install-dir && -n $2 ]] || fail 'invalid install directory'; root=$2 ;;
+    *) fail 'usage: bash install.sh [--install-dir DIRECTORY]' ;;
+  esac
+  [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'requires x86_64 Linux'
+  for tool in base64 sha256sum mktemp mv; do command -v "$tool" >/dev/null || fail "missing $tool"; done
+  mkdir -p -- "$root/versions"
+  root=$(cd -- "$root/versions" && pwd -P)
+  target="$root/$version"
+  if [[ ! -e $target && ! -L $target ]]; then
+    stage=$(mktemp -d "$root/.install.XXXXXXXX")
+    trap 'if [[ -n ${stage:-} ]]; then rm -f -- "$stage/onex" "$stage/onexd"; rmdir -- "$stage"; fi' EXIT
+    payload_onex | base64 -d > "$stage/onex"
+    payload_onexd | base64 -d > "$stage/onexd"
+    verify "$stage"
+    chmod 700 "$stage/onex" "$stage/onexd"
+    # Check runtime dependencies before installing (including glibc and OpenSSL).
+    [[ $("$stage/onex" --version) == "onex $version" ]] || fail 'onex cannot run or has the wrong version'
+    [[ $("$stage/onexd" --version) == "onexd $version" ]] || fail 'onexd cannot run or has the wrong version'
+    mv -nT -- "$stage" "$target"
+    if [[ ! -d $stage ]]; then stage=; fi
+  fi
+  verify "$target"
+  [[ -x $target/onex && -x $target/onexd ]] || fail 'installed binaries are not executable'
+  printf 'OneX CLI %s installed in %s\n' "$version" "$target"
+  printf 'For this shell: export PATH=%q:"$PATH"\n' "$target"
+  printf 'Start onexd and run onex status from another shell. Use the same ONEX_HOME in both.\n'
+}
+
+verify() {
+  local dir=$1 bin
+  [[ -d $dir && ! -L $dir ]] || fail "invalid version directory: $dir"
+  for bin in onex onexd; do
+    [[ -f $dir/$bin && ! -L $dir/$bin ]] || fail "invalid binary: $dir/$bin"
+  done
+  (cd -- "$dir" && printf '%s  onex\n%s  onexd\n' "$hash_onex" "$hash_onexd" | sha256sum --check --status) ||
+    fail 'checksum mismatch; existing files were not replaced'
+}

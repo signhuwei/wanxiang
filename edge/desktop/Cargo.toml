@@ -1,0 +1,40 @@
+[package]
+name = "onex-desktop"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "onex_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "onex-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+onex-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
+tauri = { version = "2", default-features = false, features = ["wry", "tray-icon"] }
+reqwest = { version = "0.12", features = ["json"] }
+rfd = { version = "0.16", default-features = false }
+base64 = "0.22"
+ring = "0.17"
+semver = "1"
+sha2 = "0.10"
+tempfile = "3"
+time = { version = "0.3", features = ["parsing"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+axum = "0.8"
+onexd = { path = "../onexd" }
+tokio-util = "0.7"

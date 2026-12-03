@@ -1,0 +1,98 @@
+[
+  {
+    "agent": "deepseek-desktop",
+    "version": "0.2.1-rc.3",
+    "os": "darwin",
+    "arch": "arm64",
+    "size": 264791658,
+    "sha256": "0c2217c2c9110d0b5104af8eb4df55f214239405d079d0a83e30080ce1cbd1e1",
+    "name": "DeepSeek Harness.app",
+    "executable": "Contents/MacOS/DeepSeek Harness",
+    "identifier": "com.deepseek.dsh",
+    "team": "NAN929V4UM",
+    "cdhash": "a10a6fe24b2073a4de469d57e4c45348740f083a",
+    "qualified": true
+  },
+  {
+    "agent": "deepseek-desktop",
+    "version": "0.2.1-rc.3",
+    "os": "win32",
+    "arch": "x64",
+    "size": 289415960,
+    "sha256": "1e3876baaa20c3f26371dba7b6873bb70c3ef9b91403f6d3f87d2b27d4fd1e3a",
+    "windows": {
+      "executable": "DeepSeek Harness.exe",
+      "executable_sha256": "fd7d298f4ba03ee9bab1719a892afeaef5c09bf50c574a592a64c85f64574c0c",
+      "asar_sha256": "04b32e3a872826ba15cfb2081c6a929a8d4ecaa65e09a2543e5a6b30e2eff1f0",
+      "payload_sha256": "0401a9394d5b69f1f3a820396d4ad43c7ca395780dfdfe04c32eb11410066093"
+    },
+    "qualified": true
+  },
+  {
+    "agent": "workbuddy",
+    "version": "5.3.8",
+    "os": "darwin",
+    "arch": "arm64",
+    "size": 437358016,
+    "sha256": "583ee29d9f037523200eb0d6b59f199119922b9a11101e8174ae1963a4ce4974",
+    "name": "WorkBuddy.app",
+    "executable": "Contents/MacOS/Electron",
+    "identifier": "com.workbuddy.workbuddy",
+    "team": "FN2V63AD2J",
+    "cdhash": "71014f97334210d014d63b464caff4dd07f3f7f2",
+    "qualified": true
+  },
+  {
+    "agent": "workbuddy",
+    "version": "5.3.8",
+    "os": "win32",
+    "arch": "x64",
+    "size": 407285928,
+    "sha256": "c111bc3f54a0e53fa04924313ae660125eebffafcd5ac7722da7c3c03402cb7a",
+    "windows": {
+      "executable": "WorkBuddy.exe",
+      "executable_sha256": "2087ed674b142bce377cf6f8692bc4068a141f9c76f50c941811599e9a8692bc",
+      "asar_sha256": "75b9e8559217ce4e0ad2526550a17365231a8ab4eeb86ddfa7c76ec6c4297a00",
+      "payload_sha256": "87742f2d8f590303428b5a7921047ad9682c3ff5a37ba3d048b504bf4570f710"
+    },
+    "qualified": true
+  },
+  {
+    "agent": "claude-desktop",
+    "os": "darwin",
+    "arch": "arm64",
+    "version": "6.28899.6",
+    "name": "Claude.app",
+    "executable": "Contents/MacOS/Claude",
+    "identifier": "com.anthropic.claudefordesktop",
+    "team": "Q6L2SF6YDW",
+    "cdhash": "b0aac4378eab4e47fd1447e101efcaa676c03ccc",
+    "size": 402202476,
+    "sha256": "a1226d5e7072a713f7eab74d06d1745fc47aa57eae3ba202a103032d1329530f",
+    "qualified": true,
+    "runtime": {
+      "version": "2.1.330",
+      "name": "claude.app",
+      "executable": "Contents/MacOS/claude",
+      "identifier": "com.anthropic.claude-code",
+      "team": "Q6L2SF6YDW",
+      "cdhash": "7d87bea03bb43492572e50e344ca7aef23765d6a",
+      "size": 124237798,
+      "sha256": "4262a1273231dc7d7ada7914750fa9b5c724548cff6b2ae4a8d49ce55ac2456f"
+    }
+  },
+  {
+    "agent": "codex-desktop",
+    "os": "darwin",
+    "arch": "arm64",
+    "version": "26.1117.41037",
+    "name": "ChatGPT.app",
+    "executable": "Contents/MacOS/ChatGPT",
+    "identifier": "com.openai.codex",
+    "team": "2DC432GLL2",
+    "cdhash": "b5215002d934d1b51fa2dba60375f702e4789f28",
+    "size": 582617625,
+    "sha256": "67d362df03de37ebd794a64608abf98a2b0b1be2783d33a950abdd83ed89b279",
+    "qualified": true
+  }
+]
