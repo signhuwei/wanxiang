@@ -307,6 +307,33 @@ async fn heartbeat_timeout_triggers_reconnect() {
 }
 
 #[tokio::test]
+async fn offline_workspace_headers_replay_verbatim_across_versions() {
+    let server = FakeServer::start().await;
+    let edge = start_edge(&server.url, Some("t"));
+    let hash = "ab".repeat(32);
+    let mut expected = Vec::new();
+    for payload in [
+        json!({"cwd_hash":hash}),
+        json!({"cwd_hash":hash,"workspace":null}),
+        json!({"cwd_hash":hash,"workspace":{"root_hash":hash,"name":"项目"}}),
+    ] {
+        let mut item = json!({"kind":"session_start","session_id":format!("s{}",expected.len()),
+            "at":"2026-11-19T08:00:00Z","payload":payload});
+        item["seq"] = edge.outbox.append(Kind::Events, item.clone()).unwrap().into();
+        expected.push(item);
+    }
+    for ack in [0, 1] {
+        let mut peer = server.accept().await;
+        peer.handshake(ack, 15000).await;
+        let frame = peer.recv_skip_ping().await;
+        assert_eq!(frame["type"], "events");
+        assert_eq!(frame["batch"], json!(&expected[ack as usize..]));
+    }
+    edge.cancel.cancel();
+    edge.task.await.unwrap();
+}
+
+#[tokio::test]
 async fn resends_unacked_after_reconnect_from_welcome_ack_seq() {
     let srv = FakeServer::start().await;
     let edge = start_edge(&srv.url, Some("t"));

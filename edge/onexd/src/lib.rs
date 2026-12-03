@@ -56,6 +56,7 @@ mod workbuddy_capture;
 #[doc(hidden)]
 pub mod workbuddy_hook;
 mod workbuddy_turns;
+mod workspace;
 pub mod ws;
 
 pub const BUILD_VERSION: &str = match option_env!("ONEX_EDGE_BUILD_VERSION") {

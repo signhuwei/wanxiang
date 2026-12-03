@@ -183,6 +183,10 @@ impl Capture {
         }
         cursor.identity = identity;
         let from = self.registered_offsets.lock().unwrap().get(id).copied();
+        if cursor.offset == meta.len() {
+            return Ok(());
+        }
+        let workspace = crate::workspace::Workspace::for_capture(&source.cwd, &self.store);
         let cwd_hash = capture::hex(&Sha256::digest(source.cwd.to_str().context("invalid workspace")?.as_bytes()));
         while cursor.offset < meta.len() {
             let before = cursor.offset;
@@ -210,7 +214,7 @@ impl Capture {
                 let time = time.or(fresh.then_some(observed)).map(pricing::format_ms);
                 if !cursor.started {
                     events.push(json!({"session_id":session,"source_offset":null,"at":time.as_deref(),"kind":"session_start",
-                        "payload":{"agent":"workbuddy","agent_version":self.version,"model":self.model,"cwd_hash":cwd_hash,"sidechain":false}}));
+                        "payload":{"agent":"workbuddy","agent_version":self.version,"model":self.model,"cwd_hash":cwd_hash,"workspace":workspace,"sidechain":false}}));
                     cursor.started = true;
                 }
                 if fresh && live_from.is_none() {
@@ -235,7 +239,7 @@ impl Capture {
                 &key,
                 &next,
                 Some(previous.as_ref().unwrap_or(&Value::Null)),
-                DesktopActivity { session: &session, launch: &self.launch, live_from, at_ms: observed },
+                DesktopActivity { session: &session, launch: &self.launch, live_from, workspace: workspace.as_ref(), at_ms: observed },
             )? {
                 break;
             }
@@ -396,7 +400,8 @@ mod tests {
         let root = tempfile::tempdir()?;
         let config = root.path().join("config");
         let project = config.join("projects/managed");
-        let cwd = root.path().join("work");
+        let external = tempfile::tempdir()?;
+        let cwd = external.path().join("work");
         fs::create_dir_all(&project)?;
         fs::create_dir(&cwd)?;
         let cwd = cwd.canonicalize()?;
@@ -437,6 +442,8 @@ mod tests {
             keys,
             ["session_start", "user_message", "session_end", "session_resume", "user_message", "session_end"]
         );
+        assert_eq!(rows[0].item["payload"]["workspace"]["name"], "work");
+        assert_eq!(rows[3].item["payload"]["workspace"], rows[0].item["payload"]["workspace"]);
         assert_eq!(rows[4].item["payload"]["content"], "after");
         assert!(rows.iter().all(|row| row.item["session_id"] == rows[0].item["session_id"]));
         Ok(())

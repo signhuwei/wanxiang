@@ -51,9 +51,29 @@ pub(crate) struct Request<'a> {
     pub(crate) tools: &'a [crate::tools::Bundle],
 }
 
+#[derive(Clone)]
+pub(crate) struct WorkspaceLocation {
+    pub(crate) cwd_hash: String,
+    pub(crate) workspace: Option<crate::workspace::Workspace>,
+}
+
+impl WorkspaceLocation {
+    pub(crate) fn from_canonical(path: &Path, device: &Path) -> Result<Self> {
+        Ok(Self {
+            cwd_hash: workspace_hash(&path_text(path)?),
+            workspace: crate::workspace::Workspace::resolve(path, device),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn legacy(hash: &str) -> Self {
+        Self { cwd_hash: hash.into(), workspace: None }
+    }
+}
+
 pub(crate) struct Prepared {
     pub(crate) launch: Launch,
-    pub(crate) workspace: String,
+    pub(crate) workspace: WorkspaceLocation,
     pub(crate) runtime: Option<tempfile::TempDir>,
     pub(crate) claude_profile: Option<crate::claude_desktop::Profile>,
 }
@@ -76,7 +96,11 @@ pub(crate) fn prepare(
         bail!("workspace unavailable");
     }
     let workspace = path_text(&cwd)?;
-    let hash = workspace_hash(&workspace);
+    let mut location = WorkspaceLocation::from_canonical(&cwd, request.home)?;
+    if !request.cwd.is_absolute() {
+        location.workspace = None;
+    }
+    let hash = location.cwd_hash.clone();
     let profile_root = request.home.join("agents").join(request.agent).join("profiles");
     #[cfg(not(windows))]
     let profile = profile_root.join(owner).join(&hash);
@@ -311,7 +335,7 @@ pub(crate) fn prepare(
                 config_dir: config,
                 run_dir: run,
             },
-            workspace: hash,
+            workspace: location,
             runtime,
             claude_profile,
         })

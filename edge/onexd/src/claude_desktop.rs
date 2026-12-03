@@ -357,7 +357,7 @@ fn user_prefix(file: File, native: &str) -> Option<PathBuf> {
     None
 }
 
-fn has_text(content: &Value) -> bool {
+pub(crate) fn has_text(content: &Value) -> bool {
     let nonempty = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
     nonempty(content)
         || content

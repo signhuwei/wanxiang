@@ -113,7 +113,7 @@ impl CodexHistory {
         let native = thread.to_string();
         codex_sources(&self.config_dir, &self.cwd, None, Some(&native))
             .into_iter()
-            .find(|(id, _, _)| id == &native)
+            .find(|source| source.id == native)
             .map(|_| session_id(&self.device, "codex", &native))
     }
 }
@@ -186,13 +186,13 @@ impl LaunchCapture {
             Agent::Codex => Default::default(),
         };
         let mut last: Option<(SystemTime, String)> = None;
-        for (native, path, modified) in sources {
+        for NativeSource { id: native, path, modified, workspace_root } in sources {
             let id = session_id(&self.device, agent.id(), &native);
             let result = match agent {
                 Agent::Codex => {
                     let mut session = self.session.clone();
                     session.session_id.clone_from(&id);
-                    let capture = codex_capture::Capture::new(session, path, self.outbox.clone())
+                    let capture = codex_capture::Capture::new(session, path, workspace_root, self.outbox.clone())
                         .with_restored_history(history.and_then(|lease| lease.restored_history(&native)));
                     match capture.has_native_activity() {
                         Ok(false) => continue,
@@ -224,6 +224,7 @@ impl LaunchCapture {
                             agent_version: self.session.agent_version.clone(),
                             model: self.session.model.clone(),
                             cwd: self.session.cwd.clone(),
+                            workspace_root,
                         },
                         self.outbox.clone(),
                     )
@@ -328,10 +329,11 @@ pub(crate) async fn capture_codex_desktop(
         let outbox = outbox.clone();
         let ending = stop.is_cancelled();
         let _ = tokio::task::spawn_blocking(move || {
-            for (native, path, _) in codex_sources(&current.config_dir, &current.cwd, Some(&current.config_dir), None) {
+            for source in codex_sources(&current.config_dir, &current.cwd, Some(&current.config_dir), None) {
                 let mut session = (*current).clone();
-                session.session_id = session_id(&device, "codex-desktop", &native);
-                let capture = codex_capture::Capture::new(session, path, outbox.clone()).desktop();
+                session.session_id = session_id(&device, "codex-desktop", &source.id);
+                let capture = codex_capture::Capture::new(session, source.path, source.workspace_root, outbox.clone())
+                    .desktop();
                 let result = if ending { capture.end(None) } else { capture.pass() };
                 if let Err(error) = result {
                     warn!(%error, "Codex Desktop transcript capture failed");
@@ -373,12 +375,19 @@ pub(crate) fn plain_directory(path: &Path) -> bool {
     metadata.is_dir()
 }
 
+pub(crate) struct NativeSource {
+    pub(crate) id: String,
+    pub(crate) path: PathBuf,
+    pub(crate) modified: SystemTime,
+    workspace_root: Option<PathBuf>,
+}
+
 fn codex_sources(
     home: &Path,
     cwd: &Path,
     private_work: Option<&Path>,
     expected: Option<&str>,
-) -> Vec<(String, PathBuf, SystemTime)> {
+) -> Vec<NativeSource> {
     let Ok(cwd) = fs::canonicalize(cwd) else { return Vec::new() };
     if !plain_directory(home) {
         return Vec::new();
@@ -397,24 +406,24 @@ fn codex_sources(
                 pending.push((path, depth + 1));
             } else if kind.is_file()
                 && expected.is_none_or(|id| rollout_matches(&path, id))
-                && let Some((id, at)) = codex_identity(&path, home, &cwd, private_work)
+                && let Some(source) = codex_identity(&path, home, &cwd, private_work)
             {
-                rollouts.push((id, path, at));
+                rollouts.push(source);
                 if expected.is_some() {
                     return rollouts;
                 }
             }
         }
     }
-    rollouts.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.1.cmp(&b.1)));
+    rollouts.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| a.path.cmp(&b.path)));
     // A thread has one canonical rollout. Retain the latest if the runtime copied it.
     let mut seen = std::collections::HashSet::new();
     rollouts.reverse();
-    rollouts.retain(|(id, _, _)| seen.insert(id.clone()));
+    rollouts.retain(|source| seen.insert(source.id.clone()));
     rollouts
 }
 
-pub(crate) fn codex_history_sources(home: &Path, cwd: &Path) -> Vec<(String, PathBuf, SystemTime)> {
+pub(crate) fn codex_history_sources(home: &Path, cwd: &Path) -> Vec<NativeSource> {
     let mut paths = codex_sources(home, cwd, None, None);
     let Ok(cwd) = cwd.canonicalize() else { return paths };
     let directory = home.join("archived_sessions");
@@ -423,15 +432,15 @@ pub(crate) fn codex_history_sources(home: &Path, cwd: &Path) -> Vec<(String, Pat
     {
         for entry in entries.flatten() {
             let path = entry.path();
-            if let Some((native, at)) = codex_identity(&path, home, &cwd, None) {
-                paths.push((native, path, at));
+            if let Some(source) = codex_identity(&path, home, &cwd, None) {
+                paths.push(source);
             }
         }
     }
     paths
 }
 
-fn codex_identity(path: &Path, home: &Path, cwd: &Path, private_work: Option<&Path>) -> Option<(String, SystemTime)> {
+fn codex_identity(path: &Path, home: &Path, cwd: &Path, private_work: Option<&Path>) -> Option<NativeSource> {
     let name = path.file_name()?.to_str()?;
     if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
         return None;
@@ -444,11 +453,11 @@ fn codex_identity(path: &Path, home: &Path, cwd: &Path, private_work: Option<&Pa
     if !header.ends_with(b"\n") {
         return None;
     }
-    let id = codex_header_identity(&header, cwd, private_work)?;
+    let (id, workspace_root) = codex_header_identity(&header, cwd, private_work)?;
     if !rollout_matches(path, &id) {
         return None;
     }
-    Some((id, info.modified().ok()?))
+    Some(NativeSource { id, workspace_root, path: path.to_owned(), modified: info.modified().ok()? })
 }
 
 fn rollout_matches(path: &Path, thread: &str) -> bool {
@@ -458,7 +467,11 @@ fn rollout_matches(path: &Path, thread: &str) -> bool {
         .is_some_and(|prefix| prefix.ends_with('-'))
 }
 
-pub(crate) fn codex_header_identity(header: &[u8], cwd: &Path, private_work: Option<&Path>) -> Option<String> {
+pub(crate) fn codex_header_identity(
+    header: &[u8],
+    cwd: &Path,
+    private_work: Option<&Path>,
+) -> Option<(String, Option<PathBuf>)> {
     let meta: Value = serde_json::from_slice(header).ok()?;
     if meta["type"] != "session_meta" {
         return None;
@@ -468,23 +481,24 @@ pub(crate) fn codex_header_identity(header: &[u8], cwd: &Path, private_work: Opt
         return None;
     }
     let id = Uuid::parse_str(payload["id"].as_str()?).ok()?.to_string();
-    let native_cwd = fs::canonicalize(payload["cwd"].as_str()?).ok()?;
+    let native_path = Path::new(payload["cwd"].as_str()?);
+    let native_cwd = fs::canonicalize(native_path).ok()?;
     if native_cwd != cwd
         && !private_work.is_some_and(|config| crate::codex_desktop::is_private_work_dir(config, &native_cwd))
     {
         return None;
     }
-    Some(id)
+    Some((id, native_path.is_absolute().then_some(native_cwd)))
 }
 
 pub(crate) fn codex_desktop_rollout(path: &Path, config: &Path, cwd: &Path, thread: &str) -> bool {
     path.canonicalize().ok().is_some_and(|path| {
         path.starts_with(config.join("sessions"))
-            && codex_identity(&path, config, cwd, Some(config)).is_some_and(|(native, _)| native == thread)
+            && codex_identity(&path, config, cwd, Some(config)).is_some_and(|source| source.id == thread)
     })
 }
 
-fn kimi_sources(home: &Path, cwd: &Path) -> Vec<(String, PathBuf, SystemTime)> {
+fn kimi_sources(home: &Path, cwd: &Path) -> Vec<NativeSource> {
     let Ok(cwd) = fs::canonicalize(cwd) else { return Vec::new() };
     if !plain_directory(home) {
         return Vec::new();
@@ -508,7 +522,8 @@ fn kimi_sources(home: &Path, cwd: &Path) -> Vec<(String, PathBuf, SystemTime)> {
                     let source = File::open(&marker).ok()?.take(64 * 1024 + 1);
                     let state: Value = serde_json::from_reader(source).ok()?;
                     let stored_id = state["id"].as_str()?;
-                    let stored_cwd = fs::canonicalize(state["cwd"].as_str()?).ok()?;
+                    let native_path = Path::new(state["cwd"].as_str()?);
+                    let stored_cwd = fs::canonicalize(native_path).ok()?;
                     if (stored_id != native && stored_id != id) || stored_cwd != cwd {
                         return None;
                     }
@@ -521,7 +536,12 @@ fn kimi_sources(home: &Path, cwd: &Path) -> Vec<(String, PathBuf, SystemTime)> {
                             modified = modified.max(at);
                         }
                     }
-                    Some((native, path, modified))
+                    Some(NativeSource {
+                        id: native,
+                        path,
+                        modified,
+                        workspace_root: native_path.is_absolute().then_some(stored_cwd),
+                    })
                 })
                 .collect::<Vec<_>>()
         })
@@ -559,9 +579,59 @@ mod tests {
         write(first, first, cwd.path());
         write(second, second, cwd.path());
         let mut ids: Vec<String> =
-            codex_sources(profile.path(), cwd.path(), None, None).into_iter().map(|(id, _, _)| id).collect();
+            codex_sources(profile.path(), cwd.path(), None, None).into_iter().map(|s| s.id).collect();
         ids.sort();
         assert_eq!(ids, [first, second]);
+
+        write(first, first, Path::new("."));
+        let daemon_cwd = std::env::current_dir().unwrap();
+        let sources = codex_sources(profile.path(), &daemon_cwd, None, Some(first));
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].workspace_root, None);
+    }
+
+    #[tokio::test]
+    async fn codex_desktop_private_thread_does_not_inherit_the_launch_project() {
+        let device = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let project = external.path().join("project");
+        let config = device.path().join("profile/codex");
+        let private = device.path().join("profile/home/Documents/Codex/temporary-task");
+        let sessions = config.join("sessions");
+        for dir in [&sessions, &private, &project] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let config = config.canonicalize().unwrap();
+        let ids = ["00000000-0000-4000-8000-000000000041", "00000000-0000-4000-8000-000000000042"];
+        for (id, path) in ids.iter().zip([&project, &private]) {
+            let header = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":path}});
+            fs::write(sessions.join(format!("rollout-date-{id}.jsonl")), format!("{header}\n")).unwrap();
+        }
+        let store = Arc::new(Outbox::open(&device.path().join("outbox.sqlite")).unwrap());
+        let session = capture::Session {
+            session_id: String::new(),
+            config_dir: config,
+            agent_version: None,
+            model: "m".into(),
+            cwd: project.clone(),
+        };
+        let stop = CancellationToken::new();
+        stop.cancel();
+        capture_codex_desktop(session, "device".into(), store.clone(), stop).await;
+        let rows = store.pending(0, 10).unwrap();
+        let legacy = crate::desktop_launch::workspace_hash(project.to_str().unwrap());
+        for (id, expected) in ids.iter().zip([true, false]) {
+            let session = session_id("device", "codex-desktop", id);
+            let start = rows.iter().map(|row| &row.item)
+                .find(|item| item["session_id"] == session && item["kind"] == "session_start").unwrap();
+            assert_eq!(start["payload"]["cwd_hash"], legacy);
+            let workspace = start["payload"].get("workspace").unwrap();
+            if expected {
+                assert_eq!(workspace["name"], "project");
+            } else {
+                assert!(workspace.is_null());
+            }
+        }
     }
 
     #[test]
@@ -581,6 +651,11 @@ mod tests {
         write(name, cwd.path());
         let sources = kimi_sources(dir.path(), cwd.path());
         assert_eq!(sources.len(), 1);
-        assert_eq!(sources[0].0, name);
+        assert_eq!(sources[0].id, name);
+        assert_eq!(sources[0].workspace_root, Some(cwd.path().canonicalize().unwrap()));
+        write(name, Path::new("."));
+        let sources = kimi_sources(dir.path(), &std::env::current_dir().unwrap());
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].workspace_root, None);
     }
 }

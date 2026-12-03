@@ -124,8 +124,8 @@ pub(crate) fn restore_history(launch: &launch::Launch, home: &Path) -> Result<Hi
         }
         let config = source_profile.join("codex");
         if private_directory(&config, home) {
-            for (native, path, modified) in native_capture::codex_history_sources(&config, &workspace) {
-                candidates.push((modified, id.to_owned(), native, path, config.clone()));
+            for source in native_capture::codex_history_sources(&config, &workspace) {
+                candidates.push((source.modified, id.to_owned(), source.id, source.path, config.clone()));
             }
             configs.push((id.to_owned(), config));
         }
@@ -169,7 +169,7 @@ fn snapshot(path: &Path, config: &Path, destination: &Path, native: &str, worksp
     source.by_ref().take(256 * 1024).read_until(b'\n', &mut header)?;
     ensure!(
         header.ends_with(b"\n")
-            && native_capture::codex_header_identity(&header, workspace, None).as_deref() == Some(native),
+            && native_capture::codex_header_identity(&header, workspace, None).is_some_and(|(id, _)| id == native),
         "Codex rollout identity changed"
     );
     let original_header_len = header.len() as u64;
@@ -419,13 +419,14 @@ mod tests {
             model: "one-model".into(),
             cwd: cwd.path().into(),
         };
-        Capture::new(session(&old.config_dir), original.clone(), outbox.clone()).end(Some(0)).unwrap();
+        Capture::new(session(&old.config_dir), original.clone(), Some(cwd.path().into()), outbox.clone())
+            .end(Some(0)).unwrap();
         append_message(&original, "unreported turn before the Edge stopped");
         launch::finish(home.path(), &old.launch_id).unwrap();
         let new = prepare(home.path(), cwd.path());
         let lease = restore_history(&new, home.path()).unwrap();
         let path = new.config_dir.join(relative(THREAD, false));
-        let capture = Capture::new(session(&new.config_dir), path.clone(), outbox.clone())
+        let capture = Capture::new(session(&new.config_dir), path.clone(), Some(cwd.path().into()), outbox.clone())
             .with_restored_history(lease.restored_history(THREAD));
         assert!(!capture.has_native_activity().unwrap());
         capture.end(Some(0)).unwrap();
@@ -448,10 +449,12 @@ mod tests {
                 "session_end"
             ]
         );
+        assert_eq!(rows[0].item["payload"]["workspace"]["name"], cwd.path().file_name().unwrap().to_str().unwrap());
+        assert_eq!(rows[0].item["payload"]["workspace"], rows[3].item["payload"]["workspace"]);
         assert_eq!(rows[4].item["payload"]["content"], "unreported turn before the Edge stopped");
         assert_eq!(rows[5].item["payload"]["content"], "after upgrading");
         let unknown_outbox = Arc::new(Outbox::open(&home.path().join("recreated.sqlite")).unwrap());
-        Capture::new(session(&new.config_dir), path.clone(), unknown_outbox.clone())
+        Capture::new(session(&new.config_dir), path.clone(), Some(cwd.path().into()), unknown_outbox.clone())
             .with_restored_history(lease.restored_history(THREAD))
             .end(Some(0))
             .unwrap();

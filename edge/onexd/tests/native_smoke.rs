@@ -55,7 +55,7 @@ fn chat_reply(request: &Value) -> Response<Body> {
         .flatten()
         .filter_map(|t| t["function"]["name"].as_str())
         .find(|name| name.ends_with("exec_command") || name.ends_with("shell_command"));
-    let command = "if env | grep -q '^ONEX_CODEX_TOKEN_'; then printf token-present; else printf token-filtered; fi";
+    let command = "cd child && if env | grep -q '^ONEX_CODEX_TOKEN_'; then printf token-present; else printf token-filtered; fi";
     let (delta, finish) = if !tool_reply && let Some(tool) = tool {
         let args = if tool.ends_with("exec_command") {
             json!({"cmd":command,"yield_time_ms":1000})
@@ -86,8 +86,9 @@ async fn local_installed_agent_receipt() {
     let path = std::env::var("ONEX_SMOKE_BINARY").unwrap();
     let is_codex = agent == "codex";
     let dir = tempfile::tempdir_in("/private/tmp").unwrap();
-    let cwd = dir.path().join("project");
-    std::fs::create_dir(&cwd).unwrap();
+    let external = tempfile::tempdir_in("/private/tmp").unwrap();
+    let cwd = external.path().join("project");
+    std::fs::create_dir_all(cwd.join("child")).unwrap();
     let observed = Arc::new(Mutex::new(Vec::new()));
     let seen = observed.clone();
     let fake = post(move |h: HeaderMap, axum::Json(v): axum::Json<Value>| {
@@ -267,7 +268,11 @@ async fn local_installed_agent_receipt() {
     assert!(gaps.is_empty(), "unexpected native records: {gaps:?}");
     assert_eq!(kinds.iter().filter(|kind| **kind == "session_start").count(), 1);
     assert!(kinds.contains(&"user_message") && kinds.contains(&"assistant_message"));
-    let sid = rows[0].item["session_id"].as_str().unwrap();
+    let start = &rows[0].item;
+    let root_hash = format!("{:x}", Sha256::digest(cwd.canonicalize().unwrap().as_os_str().as_encoded_bytes()));
+    assert_eq!(start["payload"]["workspace"], json!({"root_hash":root_hash,"name":"project"}));
+    assert_eq!(start["payload"]["cwd_hash"], format!("{:x}", Sha256::digest(cwd.as_os_str().as_encoded_bytes())));
+    let sid = start["session_id"].as_str().unwrap();
     assert_eq!(uuid::Uuid::parse_str(sid).unwrap().get_version_num(), 5);
     let calls = observed.lock().unwrap();
     eprintln!("{agent} native requests: {}", calls.len());

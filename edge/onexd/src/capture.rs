@@ -73,17 +73,19 @@ pub struct Capture {
     key: String,
     desktop_source: Option<(PathBuf, String)>,
     resumed_source: Option<PathBuf>,
+    workspace: Option<crate::workspace::Workspace>,
 }
 
 impl Capture {
     pub fn new(s: Session, outbox: Arc<Outbox>) -> Self {
         let key = format!("claude-code:{}", s.session_id);
-        Self { s, outbox, key, desktop_source: None, resumed_source: None }
+        let workspace = crate::workspace::Workspace::for_capture(&s.cwd, &outbox);
+        Self { s, outbox, key, desktop_source: None, resumed_source: None, workspace }
     }
 
     pub(crate) fn desktop(s: Session, path: PathBuf, native: String, outbox: Arc<Outbox>) -> Self {
         let key = format!("claude-desktop:{}", s.session_id);
-        Self { s, outbox, key, desktop_source: Some((path, native)), resumed_source: None }
+        Self { s, outbox, key, desktop_source: Some((path, native)), resumed_source: None, workspace: None }
     }
 
     fn file(&self) -> Option<PathBuf> {
@@ -116,7 +118,7 @@ impl Capture {
             let cwd_hash = hex(&Sha256::digest(self.s.cwd.to_string_lossy().as_bytes()));
             events.push(self.base(
                 "session_start",
-                json!({"agent": "claude-code", "agent_version": self.s.agent_version, "cwd_hash": cwd_hash,
+                json!({"agent": "claude-code", "agent_version": self.s.agent_version, "cwd_hash": cwd_hash, "workspace": self.workspace,
                     "model": self.s.model, "uuid": null, "parentUuid": null, "sidechain": false, "agent_id": null}),
                 None,
             ));
@@ -127,7 +129,7 @@ impl Capture {
         }
         if self.desktop_source.is_none() && !events.is_empty() {
             if self.resumed_source.is_some() && saved["started"] == true && saved["ended"] != false {
-                events.insert(0, self.base("session_resume", json!({}), None));
+                events.insert(0, self.base("session_resume", json!({"workspace":self.workspace}), None));
             }
             cur["ended"] = false.into();
         }
@@ -378,7 +380,7 @@ impl ClaudeHistory {
         let workspace = self.launch.cwd.canonicalize().ok()?;
         let projects = self.launch.config_dir.join("projects");
         let name = format!("{native_id}.jsonl");
-        let path = std::fs::read_dir(&projects).ok()?.flatten().find_map(|entry| {
+        let (path, trusted_root) = std::fs::read_dir(&projects).ok()?.flatten().find_map(|entry| {
             let project = entry.path();
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 return None;
@@ -398,8 +400,12 @@ impl ClaudeHistory {
                     && record["isSidechain"] != true
                     && record["sessionId"] == native_id
                 {
-                    let cwd = Path::new(record["cwd"].as_str()?).canonicalize().ok()?;
-                    return (cwd == workspace).then_some(path);
+                    let native_cwd = Path::new(record["cwd"].as_str()?);
+                    let cwd = native_cwd.canonicalize().ok()?;
+                    let user = native_cwd.is_absolute() && record["isCompactSummary"] != true
+                        && record["message"]["role"] == "user"
+                        && crate::claude_desktop::has_text(&record["message"]["content"]);
+                    return (cwd == workspace).then_some((path, user));
                 }
                 line.clear();
             }
@@ -408,6 +414,9 @@ impl ClaudeHistory {
         let mut session = self.launch.clone();
         session.session_id.clone_from(&native_id);
         let mut capture = Capture::new(session, self.outbox.clone());
+        if !trusted_root {
+            capture.workspace = None;
+        }
         capture.resumed_source = Some(path);
         self.resumed.lock().unwrap().entry(native).or_insert_with(|| Arc::new(capture));
         Some(native_id)
@@ -666,6 +675,9 @@ mod tests {
             events.iter().map(|event| event["kind"].as_str().unwrap()).collect::<Vec<_>>(),
             ["session_resume", "user_message", "session_end"]
         );
+        let original = outbox.pending(0, 1).unwrap().remove(0).item;
+        assert_eq!(original["payload"]["workspace"]["name"], workspace.path().file_name().unwrap().to_str().unwrap());
+        assert_eq!(events[0]["payload"]["workspace"], original["payload"]["workspace"]);
         assert_eq!(events[1]["session_id"], SID);
         assert_eq!(events[1]["payload"]["content"], "resumed user line");
     }
@@ -743,6 +755,7 @@ mod tests {
         let ev = e.events();
         assert_eq!(ev[0]["payload"]["agent_version"], "2.1.311");
         assert_eq!(ev[0]["payload"]["cwd_hash"].as_str().unwrap().len(), 64);
+        assert_eq!(ev[0]["payload"].get("workspace"), Some(&Value::Null));
         assert_eq!(ev[1]["payload"]["content"], "列出文件");
         assert_eq!(ev[1]["payload"]["uuid"], "u1");
         assert_eq!(ev[2]["payload"]["content"], "好的");

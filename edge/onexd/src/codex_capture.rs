@@ -24,13 +24,14 @@ pub struct Capture {
     key: String,
     path: PathBuf,
     agent: &'static str,
+    native_root: Option<PathBuf>,
     restored: Option<RestoredHistory>,
 }
 
 impl Capture {
-    pub fn new(s: Session, path: PathBuf, outbox: Arc<Outbox>) -> Self {
+    pub fn new(s: Session, path: PathBuf, native_root: Option<PathBuf>, outbox: Arc<Outbox>) -> Self {
         let key = format!("codex:{}", s.session_id);
-        Self { s, path, outbox, key, agent: "codex", restored: None }
+        Self { s, path, outbox, key, agent: "codex", native_root, restored: None }
     }
 
     pub(crate) fn desktop(mut self) -> Self {
@@ -87,17 +88,20 @@ impl Capture {
             cur["ino"] = history.identity.into();
             cur["offset"] = history.capture_offset(&saved).into();
         }
+        let workspace = || {
+            self.native_root.as_deref().and_then(|path| crate::workspace::Workspace::for_capture(path, &self.outbox))
+        };
         if cur["started"] != true {
             let cwd_hash = crate::capture::hex(&Sha256::digest(self.s.cwd.to_string_lossy().as_bytes()));
             events.push(self.base(
                 "session_start",
-                json!({"agent": self.agent, "agent_version": self.s.agent_version, "cwd_hash": cwd_hash,
+                json!({"agent": self.agent, "agent_version": self.s.agent_version, "cwd_hash": cwd_hash, "workspace": workspace(),
                     "model": self.s.model, "uuid": null, "parentUuid": null, "sidechain": false, "agent_id": null}),
                 None,
             ));
             cur["started"] = true.into();
         } else if resumed {
-            events.push(self.base("session_resume", json!({}), None));
+            events.push(self.base("session_resume", json!({"workspace":workspace()}), None));
         }
         let offset_before = cur["offset"].as_u64();
         self.read_file(&self.path, &mut cur, &mut events)?;
@@ -385,11 +389,11 @@ mod tests {
             model: "m".into(),
             cwd: home.path().into(),
         };
-        let capture = Capture::new(session.clone(), path.clone(), outbox.clone());
+        let capture = Capture::new(session.clone(), path.clone(), None, outbox.clone());
         capture.pass().unwrap();
         assert_eq!(outbox.pending(0, 100).unwrap().len(), 3);
         writeln!(file).unwrap();
-        let restarted = Capture::new(session, path, outbox.clone());
+        let restarted = Capture::new(session, path, None, outbox.clone());
         restarted.end(Some(0)).unwrap();
         restarted.end(Some(0)).unwrap();
         let rows = outbox.pending(0, 100).unwrap();

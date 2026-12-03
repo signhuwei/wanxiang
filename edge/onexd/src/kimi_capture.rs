@@ -110,6 +110,7 @@ pub struct Session {
     pub agent_version: Option<String>,
     pub model: String,
     pub cwd: PathBuf,
+    pub workspace_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -200,15 +201,16 @@ impl Capture {
         }
         if self.history.is_none() || !events.is_empty() {
             let cwd_hash = sha256_hex(self.s.cwd.to_string_lossy().as_bytes());
-            let details = json!({"agent": "kimi-code", "agent_version": self.s.agent_version, "cwd_hash": cwd_hash,
+            let details = || json!({"agent": "kimi-code", "agent_version": self.s.agent_version, "cwd_hash": cwd_hash,
+                "workspace": self.s.workspace_root.as_deref().and_then(|p| crate::workspace::Workspace::for_capture(p, &self.outbox)),
                 "model": self.s.model, "uuid": null, "parentUuid": null, "sidechain": false, "agent_id": null});
             let location = self.s.session_dir.to_string_lossy();
             let new_profile = self.history.is_some() && cur["restored_profile"].as_str() != Some(&location);
             if cur["started"] != true {
-                events.insert(0, self.base("session_start", details, None, None));
+                events.insert(0, self.base("session_start", details(), None, None));
                 cur["started"] = true.into();
             } else if new_profile || (cur["ended"] == true && !events.is_empty()) {
-                events.insert(0, self.base("session_resume", details, None, None));
+                events.insert(0, self.base("session_resume", details(), None, None));
             }
             if self.history.is_some() {
                 cur["restored_profile"] = location.as_ref().into();
@@ -728,6 +730,7 @@ mod tests {
             agent_version: Some("2.2.0".into()),
             model: "synthetic-model".into(),
             cwd: "/synthetic/work".into(),
+            workspace_root: None,
         };
         Env { cap: Capture::new(s, outbox.clone()), outbox, session_dir, _dir: dir }
     }

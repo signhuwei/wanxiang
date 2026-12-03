@@ -570,6 +570,7 @@ mod tests {
             agent_version: Some("2.3.0".into()),
             model: "old-model".into(),
             cwd: cwd.path().to_path_buf(),
+            workspace_root: Some(cwd.path().into()),
         };
         Capture::new(native.clone(), outbox.clone()).end(Some(0)).unwrap();
         assert_eq!(outbox.pending(0, 100).unwrap().len(), 3);
@@ -620,6 +621,8 @@ mod tests {
             kinds,
             ["session_start", "user_message", "session_end", "session_resume", "user_message", "session_end"]
         );
+        assert_eq!(events[0]["payload"]["workspace"]["name"], cwd.path().file_name().unwrap().to_str().unwrap());
+        assert_eq!(events[3]["payload"]["workspace"], events[0]["payload"]["workspace"]);
         assert_eq!(events[1]["payload"]["content"], "old user message");
         assert_eq!(events[4]["payload"]["content"], "new user message");
 

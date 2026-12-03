@@ -74,6 +74,7 @@ pub(crate) struct DesktopActivity<'a> {
     pub session: &'a str,
     pub launch: &'a str,
     pub live_from: Option<usize>,
+    pub workspace: Option<&'a crate::workspace::Workspace>,
     pub at_ms: i64,
 }
 
@@ -463,7 +464,7 @@ fn apply_desktop_activity(tx: &Transaction<'_>, items: &mut Vec<Value>, activity
     if let Some(at_index) = activity.live_from {
         let newly_started = items.first().is_some_and(|item| item["kind"] == "session_start");
         if owner.is_none() && !newly_started {
-            items.insert(at_index, desktop_event(activity.session, "session_resume", activity.at_ms, json!({})));
+            items.insert(at_index, desktop_event(activity.session, "session_resume", activity.at_ms, json!({"workspace":activity.workspace})));
         }
         tx.execute(
             "INSERT INTO desktop_lifecycle (session_id, launch_id, last_active_ms) VALUES (?1, ?2, ?3)

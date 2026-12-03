@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::desktop_launch::WorkspaceLocation;
 use crate::outbox::{DesktopActivity, Outbox, desktop_launch_key, now_ms};
 use crate::router::{AgentProtocol, Router};
 use crate::state::LaunchBinding;
@@ -46,7 +47,7 @@ pub(crate) struct Launch {
     pub(crate) version: String,
     pub(crate) release_id: String,
     pub(crate) model: String,
-    pub(crate) workspace_hash: String,
+    workspace: WorkspaceLocation,
     pub(crate) outbox: Arc<Outbox>,
     deepseek_models: HashMap<String, AgentProtocol>,
     turns: HashMap<Uuid, Uuid>,
@@ -80,7 +81,7 @@ impl DesktopSessions {
         version: String,
         release_id: String,
         model: String,
-        workspace_hash: String,
+        workspace: WorkspaceLocation,
         outbox: Arc<Outbox>,
     ) {
         let deepseek_models = if agent == "deepseek-desktop" {
@@ -94,7 +95,7 @@ impl DesktopSessions {
             version,
             release_id,
             model,
-            workspace_hash,
+            workspace,
             outbox,
             deepseek_models,
             turns: HashMap::new(),
@@ -237,7 +238,7 @@ impl DesktopSessions {
                     records: vec![],
                     documents: vec![],
                 },
-                Some(canonical_workspace_hash(&cwd)?),
+                Some(&cwd),
             )
             .ok()???;
         let mut registry = self.0.lock().unwrap();
@@ -283,22 +284,27 @@ impl DesktopSessions {
         self.receive_with_workspace(credential, batch, None)
     }
 
-    fn receive_with_workspace(&self, credential: &str, batch: Batch, verified_claude_workspace: Option<String>) -> Result<Option<Option<String>>> {
-        let reported_workspace_hash = if let Some(path) = &batch.workspace {
-            // Only the active DeepSeek adapter can attest to a native workspace. Resolve it
-            // without holding the registry lock, since the directory can be on a network drive.
-            let active_deepseek = self
-                .0
-                .lock()
-                .unwrap()
-                .launches
-                .get(credential)
-                .is_some_and(|launch| launch.agent == "deepseek-desktop");
-            if !active_deepseek {
-                return Ok(None);
-            }
-            let Some(hash) = canonical_workspace_hash(Path::new(path)) else { return Ok(None) };
-            Some(hash)
+    fn receive_with_workspace(
+        &self,
+        credential: &str,
+        batch: Batch,
+        verified_claude_workspace: Option<&Path>,
+    ) -> Result<Option<Option<String>>> {
+        let native_path = verified_claude_workspace.or_else(|| batch.workspace.as_deref().map(Path::new));
+        let reported = if let Some(path) = native_path {
+            // Resolve native folders without holding the registry lock (they may live on a network drive).
+            let outbox = {
+                let registry = self.0.lock().unwrap();
+                let Some(launch) = registry.launches.get(credential) else { return Ok(None) };
+                if batch.workspace.is_some() && launch.agent != "deepseek-desktop" {
+                    return Ok(None);
+                }
+                launch.outbox.clone()
+            };
+            let Some(canonical) = canonical_workspace(path) else { return Ok(None) };
+            let Some(device) = outbox.path().parent() else { return Ok(None) };
+            let Ok(location) = WorkspaceLocation::from_canonical(&canonical, device) else { return Ok(None) };
+            Some(location)
         } else {
             None
         };
@@ -309,11 +315,12 @@ impl DesktopSessions {
             || (batch.bind_model && !matches!(launch.agent.as_str(), "deepseek-desktop" | "claude-desktop"))
             || (!batch.documents.is_empty() && !deepseek)
             || (batch.model.is_some() && (!deepseek || !batch.bind_model))
-            || (reported_workspace_hash.is_some() && !deepseek)
+            || (batch.workspace.is_some() && !deepseek)
         {
             return Ok(None);
         }
-        let workspace_hash = verified_claude_workspace.as_deref().or(reported_workspace_hash.as_deref()).unwrap_or(&launch.workspace_hash);
+        let location = reported.as_ref().unwrap_or(&launch.workspace);
+        let workspace_hash = &location.cwd_hash;
         let chosen_model = batch.model.as_deref().unwrap_or(&launch.model);
         let deepseek_protocol = if deepseek && batch.bind_model {
             let Some(protocol) = launch.deepseek_models.get(chosen_model).copied() else { return Ok(None) };
@@ -346,7 +353,7 @@ impl DesktopSessions {
         let mut events = Vec::new();
         let event = |kind, payload, offset: Option<u64>| json!({"session_id":session, "kind":kind, "payload":payload, "source_offset":offset, "at":at});
         if let Some(saved) = &cursor {
-            if saved["workspace_hash"] != workspace_hash {
+            if saved["workspace_hash"] != workspace_hash.as_str() {
                 return Ok(None);
             }
         } else {
@@ -354,7 +361,7 @@ impl DesktopSessions {
                 "session_start",
                 json!({
                     "agent":launch.agent, "agent_version":launch.version, "model":chosen_model,
-                    "cwd_hash":workspace_hash, "uuid":null, "parentUuid":null, "sidechain":false, "agent_id":null
+                    "cwd_hash":workspace_hash, "workspace":location.workspace, "uuid":null, "parentUuid":null, "sidechain":false, "agent_id":null
                 }),
                 None,
             ));
@@ -406,6 +413,7 @@ impl DesktopSessions {
                     session: &session,
                     launch: &desktop_launch_key(credential),
                     live_from: batch.bind_model.then_some(new_stage),
+                    workspace: location.workspace.as_ref(),
                     at_ms: observed,
                 },
             )? {
@@ -696,7 +704,7 @@ impl Batch {
     }
 }
 
-fn canonical_workspace_hash(path: &Path) -> Option<String> {
+fn canonical_workspace(path: &Path) -> Option<std::path::PathBuf> {
     if !path.is_absolute() {
         return None;
     }
@@ -704,8 +712,7 @@ fn canonical_workspace_hash(path: &Path) -> Option<String> {
     if !canonical.is_dir() {
         return None;
     }
-    let path = crate::desktop_launch::path_text(&canonical).ok()?;
-    Some(crate::desktop_launch::workspace_hash(&path))
+    Some(canonical)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -790,7 +797,7 @@ mod tests {
             "test".into(),
             "approved-release".into(),
             "managed-model".into(),
-            workspace.into(),
+            WorkspaceLocation::legacy(workspace),
             outbox.clone(),
         );
     }
@@ -1129,23 +1136,24 @@ mod tests {
 
         let root = tempfile::tempdir()?;
         let initial = root.path().join("initial");
-        let project = root.path().join("另一个 project");
+        let external = tempfile::tempdir()?;
+        let project = external.path().join("另一个 project");
         std::fs::create_dir(&initial)?;
         std::fs::create_dir_all(project.join("child"))?;
         let initial_hash = workspace_hash(&path_text(&initial.canonicalize()?)?);
         let project_hash = workspace_hash(&path_text(&project.canonicalize()?)?);
         let alias = project.join("child").join("..");
-        assert_eq!(canonical_workspace_hash(&alias).as_deref(), Some(project_hash.as_str()));
+        assert_eq!(canonical_workspace(&alias), Some(project.canonicalize()?));
         #[cfg(unix)]
         {
             let symlink = root.path().join("project link");
             std::os::unix::fs::symlink(&project, &symlink)?;
-            assert_eq!(canonical_workspace_hash(&symlink).as_deref(), Some(project_hash.as_str()));
+            assert_eq!(canonical_workspace(&symlink), Some(project.canonicalize()?));
         }
         #[cfg(windows)]
         {
             let mixed = path_text(&project.canonicalize()?)?.replace('\\', "/");
-            assert_eq!(canonical_workspace_hash(Path::new(&mixed)).as_deref(), Some(project_hash.as_str()));
+            assert_eq!(canonical_workspace(Path::new(&mixed)), Some(project.canonicalize()?));
         }
 
         let outbox_file = root.path().join("events.sqlite");
@@ -1176,6 +1184,8 @@ mod tests {
         let rows = outbox.pending(0, 20)?;
         assert_eq!(rows[0].item["payload"]["cwd_hash"], initial_hash);
         assert_eq!(rows[2].item["payload"]["cwd_hash"], project_hash);
+        assert_eq!(rows[0].item["payload"].get("workspace"), Some(&serde_json::Value::Null));
+        assert_eq!(rows[2].item["payload"]["workspace"], json!({"root_hash":project_hash,"name":"另一个 project"}));
         assert_eq!(rows[4].item["source_offset"], 2);
 
         sessions.stop("before");
@@ -1183,6 +1193,9 @@ mod tests {
         start(&sessions, "after", &initial_hash, &outbox);
         let resumed = sessions.receive("after", from_workspace("new", &alias, 2, true))?.flatten().unwrap();
         assert_eq!(chat_binding(&sessions, &resumed).unwrap().session_id, new_id);
+        let resume = outbox.pending(0, 20)?.pop().unwrap().item;
+        assert_eq!(resume["kind"], "session_resume");
+        assert_eq!(resume["payload"]["workspace"], rows[2].item["payload"]["workspace"]);
         let legacy = sessions.receive("after", from_workspace("old", &initial, 1, true))?.flatten().unwrap();
         assert_eq!(chat_binding(&sessions, &legacy).unwrap().session_id, old_id);
 
@@ -1193,7 +1206,7 @@ mod tests {
             "test".into(),
             "approved-release".into(),
             "managed-model".into(),
-            initial_hash,
+            WorkspaceLocation::legacy(&initial_hash),
             outbox.clone(),
         );
         assert!(sessions.receive("other account", from_workspace("new", &project, 3, false))?.is_none());
@@ -1267,7 +1280,7 @@ mod tests {
                 "test".into(),
                 "approved-release".into(),
                 "approved-model".into(),
-                "workspace".into(),
+                WorkspaceLocation::legacy("workspace"),
                 outbox.clone(),
             )
         };
@@ -1409,7 +1422,7 @@ mod tests {
                 release.version.clone(),
                 release.id.clone(),
                 model.into(),
-                canonical_workspace_hash(&cwd).unwrap(),
+                WorkspaceLocation::from_canonical(&cwd.canonicalize().unwrap(), root.path()).unwrap(),
                 outbox.clone(),
             );
             state.desktop_sessions.receive(control, batch(native, seq, Kind::User)).unwrap().unwrap().unwrap()

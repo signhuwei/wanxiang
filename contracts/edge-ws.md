@@ -66,8 +66,8 @@ v0.15 的 `config` 可携带平台合约和租户配置修订，字段和兼容�
 
 | kind | payload |
 | --- | --- |
-| `session_start` | `agent`、`agent_version`、`cwd_hash`、`model` |
-| `session_resume` | `{}`。已结束的原生会话出现新的实际活动，从原会话续接 |
+| `session_start` | `agent`、`agent_version`、`cwd_hash`、`model`、可选 `workspace` |
+| `session_resume` | 可选 `workspace`，兼容 `{}`。已结束的原生会话出现新的实际活动，从原会话续接 |
 | `user_message` | `content`（本轮新增的用户输入，不含重发的历史上下文） |
 | `assistant_message` | `content`、`model`、`stop_reason` |
 | `system_message` | `content`。Agent 原生记录明确标为用户可见的系统提示，不计用户轮次 |
@@ -76,6 +76,13 @@ v0.15 的 `config` 可携带平台合约和租户配置修订，字段和兼容�
 | `session_end` | `reason` |
 | `gap` | `reason`、`offset`：采集缺口 |
 | `compact` | `summary`：上下文压缩产生的摘要，不是用户输入，也不是模型回答 |
+
+启动和恢复事件的可选字段 `workspace` 有以下含义。
+
+- 对象 `{"root_hash":"<64 位小写 SHA-256>","name":"项目"}` 表示经过核验的启动目录或原生会话工作根目录。Edge 解析目录别名与符号链接，在 Unix 对规范路径的原始字节取摘要，macOS 使用打开目录在卷上的实际拼写，Windows 对去掉扩展路径前缀的规范路径 UTF-8 文本取摘要。`name` 只取可显示的目录末段，可以省略。这个字段只上传摘要和可选名称。
+- 显式 `null` 表示来源不足或目录由 OneX 托管，例如桌面默认工作目录、私有配置内的临时任务。Server 尊重这个值，即使同一事件带有 `cwd_hash`，也不从该哈希推导归属。
+- 字段缺失兼容旧 Edge 和已排队的事件。`cwd_hash` 继续沿用各采集器原有的输入与哈希算法。重传沿用原序号、时间、会话 ID 和已入队的 payload。
+- Server 在认证的租户、成员和设备范围内固定会话的第一次可靠归属。恢复可用已核验的原始工作目录补充归属。工具执行目录、子 Agent、后续消息和缺少来源的历史记录都不能覆盖它。缺少可靠依据的会话显示为“未关联”。
 
 所有会话事件的 payload 另带原始行的 `uuid`、`parentUuid`，以及 `sidechain`（布尔）和 `agent_id`（子 Agent 的标识，主会话为 null）。图片只回元数据 `{type:"image", media_type, bytes}`，不回原图（S1）。
 

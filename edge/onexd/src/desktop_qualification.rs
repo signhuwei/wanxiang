@@ -218,7 +218,7 @@ async fn deepseek_rejects_unverified_image_routes_and_unmatched_documents() -> a
         release.version,
         release.id,
         "onex-qa".into(),
-        "workspace".into(),
+        crate::desktop_launch::WorkspaceLocation::legacy("workspace"),
         outbox,
     );
     let client = reqwest::Client::builder().no_proxy().build()?;
@@ -280,7 +280,7 @@ async fn deepseek_accepts_images_on_verified_native_anthropic_routes() -> anyhow
         release.version,
         release.id,
         "onex-qa".into(),
-        "workspace".into(),
+        crate::desktop_launch::WorkspaceLocation::legacy("workspace"),
         outbox,
     );
     state.desktop_sessions.set_deepseek_models("anthropic-image-test", &choices);
@@ -1204,7 +1204,7 @@ async fn windows_workbuddy_bills_only_active_native_prompts() -> anyhow::Result<
         release.version,
         release.id.clone(),
         "onex-qa".into(),
-        "workspace".into(),
+        crate::desktop_launch::WorkspaceLocation::legacy("workspace"),
         outbox,
     );
     state.desktop_sessions.attach_workbuddy_capture(control, capture);
@@ -1313,7 +1313,7 @@ async fn workbuddy_interleaved_requests_bill_only_the_registered_native_task() -
         release.version.clone(),
         release.id.clone(),
         "wire-model".into(),
-        "workspace".into(),
+        crate::desktop_launch::WorkspaceLocation::legacy("workspace"),
         outbox.clone(),
     );
     state.desktop_sessions.attach_workbuddy_capture("control", capture.clone());
@@ -1460,7 +1460,7 @@ async fn codex_desktop_responses_bill_the_declared_native_turn_and_recheck_the_g
         release.version.clone(),
         release.id.clone(),
         "onex-qa".into(),
-        "workspace".into(),
+        crate::desktop_launch::WorkspaceLocation::legacy("workspace"),
         outbox,
     );
     let thread = "019b7c8c-5786-7f4a-a8ba-80525131b6a2";
