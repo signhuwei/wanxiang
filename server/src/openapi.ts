@@ -105,7 +105,7 @@ const desktopRelease = managed({ id: text, version: text, os: desktopOs, arch: d
   sha256: nullableText, published_at: nullableText });
 const publicDesktopRelease = object({ id: text, version: text, os: desktopOs, arch: desktopArch,
   size: { type: 'integer', minimum: 0 }, sha256: text, published_at: text, download_url: text });
-const cliTarget = { type: 'string', enum: ['linux-x64', 'windows-x64'] };
+const cliTarget = { type: 'string', enum: ['linux-x64'] };
 const publicCliRelease = object({ id: text, target: cliTarget, version: text, commit: commitId, size: releaseSize,
   sha256: releaseDigest, filename: text, download_url: text });
 const toolId = { ...text, pattern: '^tool_[0-9A-HJKMNP-TV-Z]{26}$' };
@@ -575,12 +575,14 @@ const testQuotaFields = { user_id: routingId, name: text, period: text, revision
 const testTariff = { input_milli_per_mtok: sequence, output_milli_per_mtok: sequence, source_reference: text };
 const testMode = { ...text, enum: ['default', 'chat_template_no_thinking'] };
 const probeProtocol = { ...text, enum: ['openai_chat', 'openai_responses', 'anthropic', 'gemini'] };
+const probeAuth = { ...text, enum: ['bearer', 'x_api_key'] };
+const probeProfile = { ...text, enum: ['agent'] };
 const testInputKind = { ...text, enum: ['text', 'image'] };
 const testReconciliationProof = { reason: text, evidence_reference: text };
 const modelTest = object({ id: routingId, discovery_id: routingId, catalog_item_id: routingId, raw_model: text, provider_id: routingId,
   provider_revision: revision, account_id: routingId, endpoint_id: routingId, endpoint_revision: revision,
   actor_id: routingId, period: text, created_at: timestamp, test_mode: testMode, input_kind: testInputKind, probe_protocol: nullable(probeProtocol),
-  completed_at: nullableTimestamp, status: { enum: ['running','succeeded','failed','pending_reconciliation'] },
+  probe_auth: nullable(probeAuth), probe_profile: nullable(probeProfile), probe_adaptive_thinking: boolean, completed_at: nullableTimestamp, status: { enum: ['running','succeeded','failed','pending_reconciliation'] },
   reason_code: nullableText, reserved_milli: sequence, charged_milli: nullable(sequence), usage: nullable(object({
     input_tokens: sequence, output_tokens: sequence, cache_read_tokens: sequence, cache_write_tokens: sequence
   })), tariff: object({ ...testTariff, cache_read_milli_per_mtok: sequence, cache_write_milli_per_mtok: sequence,
@@ -633,10 +635,10 @@ const routingPaths = {
     { name: 'period', in: 'query', schema: { ...text, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' } }, ...routingPagination], actions, { period: text }) },
   [channelJobPath + '/model-tests']: {
     get: routingList(modelTest, [channelJobId, ...routingPagination, { name: 'catalog_item_id', in: 'query', schema: routingId }], actions,
-      { requires_tariff: boolean, blocked_reason: nullableText, output_token_limit: revision, test_modes: listItems(testMode), probe_protocols: listItems(probeProtocol),
+      { requires_tariff: boolean, blocked_reason: nullableText, output_token_limit: revision, test_modes: listItems(testMode), probe_protocols: listItems(probeProtocol), agent_probe_protocols: listItems(probeProtocol),
         input_kinds: listItems(testInputKind), image_output_token_limit: revision, image_usage_token_limit: revision }),
     post: { security: bearer, parameters: [channelJobId, ...contractIdempotency],
-      requestBody: requestBody(object({ catalog_item_id: routingId, test_tariff: object(testTariff), test_mode: testMode, input_kind: testInputKind, probe_protocol: probeProtocol }, ['catalog_item_id'])),
+      requestBody: requestBody(object({ catalog_item_id: routingId, test_tariff: object(testTariff), test_mode: testMode, input_kind: testInputKind, probe_protocol: probeProtocol, probe_auth: probeAuth, probe_profile: probeProfile, probe_adaptive_thinking: boolean }, ['catalog_item_id'])),
       responses: { 202: response('已记录平台管理员的限额推理实测', modelTest), ...status } }
   },
   [channelJobPath + '/model-tests/{test_id}/reconcile']: { post: policyWrite(
@@ -1253,15 +1255,15 @@ export const openapi = {
         properties: { ...desktopRelease.properties, update: desktopUpdate } }), 409: error('草稿修订或状态已变更'),
         413: error('超出单包大小上限'), 422: error('格式或参数无效') } } },
     '/v1/platform/desktop-releases/{id}/publish': { post: { summary: '发布同版本 Edge 批次', security: bearer, parameters: [idPath, ...headers],
-      requestBody: requestBody(object({ revision, peer_revision: revision })), responses: { 200: response('已发布', desktopRelease), 404: error('对象不存在'), ...status },
-      description: '提交 Windows 草稿及 macOS 草稿的修订。两个 Desktop 与两个 CLI 脚本齐全时一次切换当前版本。' } },
+      requestBody: requestBody(object({ revision })), responses: { 200: response('已发布', desktopRelease), 404: error('对象不存在'), ...status },
+      description: 'macOS 草稿须包含同版本同提交的 Linux CLI。Windows Desktop 按独立版本发布。' } },
     '/v1/platform/desktop-releases/{id}/unpublish': { post: { summary: '下架当前版本', security: bearer, parameters: [idPath, ...headers],
       requestBody: requestBody(object({ revision })), responses: { 200: response('已下架', desktopRelease), 404: error('对象不存在'), ...status } } },
     '/v1/platform/desktop-releases/{id}/cli-artifact': { put: { summary: '上传同版本 CLI 脚本', security: bearer,
       parameters: [idPath, { name: 'revision', in: 'query', required: true, schema: revision },
         { name: 'target', in: 'query', required: true, schema: cliTarget }],
       requestBody: { required: true, content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
-      responses: { ...status, 200: response('更新后的 Windows 草稿', desktopRelease) } } },
+      responses: { ...status, 200: response('更新后的 macOS 草稿', desktopRelease) } } },
     '/v1/cli-releases': { get: { summary: '当前 CLI 安装脚本', responses: { 200: response('列表',
       object({ items: { type: 'array', items: publicCliRelease } })) } } },
     '/v1/cli-releases/{id}/{target}/download': { get: { summary: '下载 CLI 安装脚本',

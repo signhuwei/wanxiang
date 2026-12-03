@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
-import { limitedJson, postModelProbeOverHttp, type ProviderModelProbeFetch } from './channel-catalog-upstream';
+import { limitedJson, limitedResponseText, postModelProbeOverHttp, type ProviderModelProbeFetch } from './channel-catalog-upstream';
 import { iso } from './credentials';
 import { int, platformActor, type ManagementOptions } from './management';
 import { decryptProviderSecret } from './provider-secret';
@@ -12,9 +12,13 @@ import type { Store, Transaction } from './store';
 const quotaPath = '/v1/platform/model-test-quotas';
 const testPath = '/v1/platform/probe-jobs/:job_id/model-tests';
 const timeoutMs = 15_000;
-const interruptedMs = timeoutMs + 5000;
+const adaptiveTimeoutMs = 30_000;
+const interruptionGraceMs = 5000;
 const maxInput = 256;
 const maxOutput = 16;
+const agentMaxInput = 1024;
+const agentMaxOutput = 256;
+const adaptiveMaxOutput = 1536;
 const maxImageOutput = 256;
 const maxImageUsage = 65_536;
 const maxReserve = 1_000;
@@ -26,19 +30,30 @@ const imageAnswer = 'X7D4Q9';
 const fixturePng = 'iVBORw0KGgoAAAANSUhEUgAAAMAAAAA4AQAAAACDZsreAAABIklEQVR42u2TPU7DMBiGH7sePADyARDkCBlhoI0EB+EIjEzFQpXaY3AMNsLPAThCYGJMNlcyNkMS5IR2QOpYS16+R+/3+v1si8jmJdmDHYHF+lwcClAo7jsSY4zxub7lgFmYeEJbia2ivZR38MyxSavsZhmYEnDOn5UJMAKMcNCox6vUoxbRH8+W7vLD5+E08dASMryzUlbjHB4KqEY5lIICmj8Bpcb1lfl4JBY+Ab1IQXDUgOr2QCGAEpAyBd5TAStA+IFiioS35sJCyBLgHmgndNKVe68aFN1YB62EwRJ1fL3zxVeRgAqreTFg9Dqzg+RPQAZaWJG2KsFACUpy1OUafTVT//dd/Q55YkekTzhWfF9vaVVsM89zNh93/513CX4ABKZmOtk6UlAAAAAASUVORK5CYII=';
 const imageUrl = 'data:image/png;base64,' + fixturePng;
 const noThinking = 'chat_template_no_thinking';
-type Reader = Pick<Transaction, 'get'>;
+type Reader = Pick<Transaction, 'get' | 'all'>;
 type Status = 'running' | 'succeeded' | 'failed' | 'pending_reconciliation';
 type TestMode = 'default' | typeof noThinking;
 type InputKind = 'text' | 'image';
 export const probeProtocols = ['openai_chat', 'openai_responses', 'anthropic', 'gemini'] as const;
 type ProbeProtocol = typeof probeProtocols[number];
+export type ProbeAuth = 'bearer' | 'x_api_key';
+type ProbeProfile = 'text' | 'agent';
+const agentProbeProtocols = probeProtocols.filter(protocol => protocol !== 'gemini');
+const toolName = 'onex_probe_ping';
+const toolPrompt = 'Call onex_probe_ping exactly once.';
+const toolSchema = { type: 'object', properties: {}, additionalProperties: false };
+const adaptivePrompt = 'From the integers 1 through 199, select those divisible by exactly two of 4, 7, and 9. Remove the smallest '
+  + 'and largest selected integers, then sum the rest. Call onex_probe_ping exactly once with that sum as the integer answer. Do not print it separately.';
+const adaptiveAnswer = 1478;
+const adaptiveToolSchema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false };
 type Quota = { user_id: string; name: string; revision: number; limit_milli: number; reserved_milli: number; spent_milli: number };
 type Scope = { discovery_id: string; catalog_item_id: string; raw_model: string; provider_id: string; provider_revision: number;
   account_id: string; endpoint_id: string; endpoint_revision: number };
-type Target = Scope & { protocol: ProbeProtocol; auth: 'bearer' | 'x_api_key';
+type Target = Scope & { protocol: ProbeProtocol; auth: ProbeAuth;
   base_url: string; credential_scope: string; proxy: string | null; secret_ciphertext: Uint8Array };
 type Tariff = RoutingSalesRates & { source_reference: string; source: 'manual' | 'legacy_rate'; effective_from?: string; model_id?: string };
-type Job = Scope & { id: string; actor_id: string; period: string; request_key: string; fingerprint: string; status: Status; test_mode: TestMode; input_kind: InputKind;
+type Job = Scope & { id: string; actor_id: string; period: string; request_key: string; fingerprint: string; status: Status; test_mode: TestMode; input_kind: InputKind; probe_adaptive_thinking: 0 | 1;
+  probe_auth: ProbeAuth | null;
   created_at: string; completed_at: string | null; reason_code: string | null; reserved_milli: number; charged_milli: number | null;
   usage_json: string | null; tariff_json: string; reconciliation_json: string | null };
 type Outcome = { status: Exclude<Status, 'running'>; reason_code: string | null; charged_milli: number | null; usage: RoutingTokenUsage | null };
@@ -56,7 +71,8 @@ function audit(db: Transaction, actor: string, action: string, target: string, d
 }
 
 function canReconcile(row: Job, at: number) {
-  return row.status === 'pending_reconciliation' || row.status === 'running' && Date.parse(row.created_at) + interruptedMs < at;
+  const limit = row.probe_adaptive_thinking ? adaptiveTimeoutMs : timeoutMs;
+  return row.status === 'pending_reconciliation' || row.status === 'running' && Date.parse(row.created_at) + limit + interruptionGraceMs < at;
 }
 
 function jobView(row: Job, at: number) {
@@ -64,7 +80,7 @@ function jobView(row: Job, at: number) {
   const interrupted = row.status === 'running' && canReconcile(row, at);
   return { ...view, status: interrupted ? 'pending_reconciliation' : row.status,
     reason_code: interrupted ? 'completion_unknown' : row.reason_code, usage: usage_json ? JSON.parse(usage_json) : null,
-    tariff: JSON.parse(tariff_json), reconciliation: reconciliation_json ? JSON.parse(reconciliation_json) : null,
+    probe_adaptive_thinking: Boolean(row.probe_adaptive_thinking), tariff: JSON.parse(tariff_json), reconciliation: reconciliation_json ? JSON.parse(reconciliation_json) : null,
     actions: canReconcile(row, at) ? ['read', 'reconcile'] : ['read'] };
 }
 
@@ -72,6 +88,58 @@ export function latestModelTest(db: Reader, catalogue: string, endpointRevision:
   const job = db.get<Job>(`SELECT * FROM platform_model_tests WHERE catalog_item_id=? AND endpoint_revision=?
     ORDER BY created_at DESC,rowid DESC LIMIT 1`, [catalogue, endpointRevision]);
   return job ? jobView(job, at) : null;
+}
+
+const routeDenials = ['model_or_protocol_unavailable', 'credential_rejected', 'permission_denied'];
+
+/** Results are scoped to the tested model, credential, endpoint revision, protocol and authentication header. */
+export function latestProtocolProbes(db: Reader, providerId: string, rawModel: string, requiredAuth?: ProbeAuth) {
+  const probes = db.all<{ protocol: ProbeProtocol; auth: ProbeAuth; configured_auth: ProbeAuth; profile: 'agent' | null;
+    adaptive: 0 | 1; status: Status; reason_code: string | null }>(`WITH scoped AS (
+    SELECT t.probe_protocol protocol,t.probe_profile profile,t.probe_adaptive_thinking adaptive,t.status,t.reason_code,
+      t.probe_auth,coalesce(p.auth,CASE p.protocol WHEN 'anthropic' THEN 'x_api_key' ELSE 'bearer' END) configured_auth,t.created_at,t.rowid
+    FROM platform_model_tests t JOIN providers p ON p.id=t.provider_id AND p.revision=t.provider_revision AND p.status='active'
+    JOIN provider_channel_defaults d ON d.provider_id=p.id AND d.account_id=t.account_id AND d.endpoint_id=t.endpoint_id
+    JOIN provider_accounts a ON a.provider_id=p.id AND a.account_id=d.account_id AND a.status='active'
+    JOIN provider_endpoints e ON e.endpoint_id=d.endpoint_id AND e.current_revision=t.endpoint_revision AND e.status='active'
+    JOIN provider_account_endpoints l ON l.provider_id=p.id AND l.account_id=a.account_id AND l.endpoint_id=e.endpoint_id AND l.state='enabled'
+    WHERE t.provider_id=? AND t.raw_model=? AND t.probe_protocol IS NOT NULL
+      AND (t.status='succeeded' OR (t.status='failed' AND (t.probe_profile='agent' OR t.reason_code IN (?,?,?))))
+  ), ranked AS (
+    SELECT *,coalesce(probe_auth,configured_auth) auth,row_number() OVER (
+      PARTITION BY protocol,coalesce(probe_auth,configured_auth),profile,adaptive,coalesce(reason_code IN (?,?,?),0)
+      ORDER BY created_at DESC,rowid DESC) rank
+    FROM scoped
+  ) SELECT protocol,auth,configured_auth,profile,adaptive,status,reason_code FROM ranked
+    WHERE rank=1 AND (? IS NULL OR auth=?) ORDER BY created_at DESC,rowid DESC`,
+  [providerId, rawModel, ...routeDenials, ...routeDenials, requiredAuth ?? null, requiredAuth ?? null]);
+  type Evidence = { protocol: ProbeProtocol; auth: ProbeAuth; configuredAuth: ProbeAuth; status?: 'succeeded' | 'failed';
+    agentVerified: boolean; reasoningVerified: boolean; blocked: boolean };
+  const byAuth = new Map<string, Evidence>();
+  for (const { protocol, auth, configured_auth, profile, adaptive, status, reason_code } of probes) {
+    const key = `${protocol}/${auth}`;
+    const row = byAuth.get(key) ?? { protocol, auth, configuredAuth: configured_auth, agentVerified: false, reasoningVerified: false, blocked: false };
+    byAuth.set(key, row);
+    if (row.blocked) continue;
+    if (status === 'failed' && routeDenials.includes(reason_code ?? '')) {
+      row.status ??= 'failed';
+      row.blocked = true;
+    } else if (status === 'succeeded') {
+      row.status = 'succeeded';
+      row.agentVerified ||= profile === 'agent';
+      row.reasoningVerified ||= adaptive === 1;
+    }
+  }
+  const usable = [...byAuth.values()].filter(row => row.status !== undefined);
+  const score = (row: Evidence) => Number(row.status === 'succeeded') * 8
+    + Number(row.reasoningVerified) * 4 + Number(row.agentVerified) * 2 + Number(row.auth === row.configuredAuth);
+  const preferred = new Map<ProbeProtocol, Evidence>();
+  for (const row of usable) {
+    const previous = preferred.get(row.protocol);
+    if (!previous || score(row) > score(previous)) preferred.set(row.protocol, row);
+  }
+  return [...preferred.values()].sort((a, b) => a.protocol.localeCompare(b.protocol)).map(({ protocol, auth, status, agentVerified, reasoningVerified }) =>
+    ({ protocol, auth, status, agentVerified, reasoningVerified }));
 }
 
 function currentTarget(db: Reader, discovery: string, catalogue: string): Target {
@@ -119,19 +187,24 @@ function existingTariff(db: Reader, target: Target, at: number): Tariff | null {
   return active ? { ...active, source: 'legacy_rate', source_reference: active.model_id } : null;
 }
 
-function reserveFor(tariff: Tariff, inputKind: InputKind) {
+function outputLimit(profile: ProbeProfile, adaptive: boolean) {
+  return adaptive ? adaptiveMaxOutput : profile === 'agent' ? agentMaxOutput : maxOutput;
+}
+
+function reserveFor(tariff: Tariff, inputKind: InputKind, profile: ProbeProfile, adaptive: boolean) {
   const inputRate = Math.max(tariff.input_milli_per_mtok, tariff.cache_read_milli_per_mtok, tariff.cache_write_milli_per_mtok);
   const image = inputKind === 'image';
   // A shared metering budget has to cover any mix of input, output and cache usage.
   const amount = Math.max(1, salesCostMilli({
-    input_tokens: image ? maxImageUsage : maxInput, output_tokens: image ? 0 : maxOutput,
+    input_tokens: image ? maxImageUsage : profile === 'agent' ? agentMaxInput : maxInput,
+    output_tokens: image ? 0 : outputLimit(profile, adaptive),
     cache_read_tokens: 0, cache_write_tokens: 0,
   }, { ...tariff, input_milli_per_mtok: image ? Math.max(inputRate, tariff.output_milli_per_mtok) : inputRate }));
   if (amount > (image ? maxImageReserve : maxReserve)) throw conflict('model_test_cost_limit_exceeded');
   return amount;
 }
 
-function requestFor(target: Target, secret: string, mode: TestMode, inputKind: InputKind) {
+function requestFor(target: Target, secret: string, mode: TestMode, inputKind: InputKind, profile: ProbeProfile, adaptive: boolean) {
   const url = new URL(target.base_url);
   const base = url.pathname.replace(/\/+$/, '').replace(/\/v1(?:beta)?$/, '');
   const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json' });
@@ -144,24 +217,35 @@ function requestFor(target: Target, secret: string, mode: TestMode, inputKind: I
       generationConfig: { maxOutputTokens: maxOutput } }) };
   }
   const testImage = inputKind === 'image';
-  const outputLimit = testImage ? maxImageOutput : maxOutput;
-  const chatContent = testImage ? [{ type: 'text', text: imagePrompt }, { type: 'image_url', image_url: { url: imageUrl } }] : prompt;
-  const common = { model: target.raw_model, stream: false };
+  const agent = profile === 'agent';
+  if (agent) headers.set('Accept', 'text/event-stream');
+  const maxTokens = testImage ? maxImageOutput : outputLimit(profile, adaptive);
+  const promptText = adaptive ? adaptivePrompt : agent ? toolPrompt : prompt;
+  const tool = { name: toolName, description: 'OneX test tool', parameters: toolSchema };
+  const chatContent = testImage ? [{ type: 'text', text: imagePrompt }, { type: 'image_url', image_url: { url: imageUrl } }] : promptText;
+  const common = { model: target.raw_model, stream: agent };
   if (target.protocol === 'anthropic') {
     url.pathname = base + '/v1/messages';
     headers.set('anthropic-version', '2023-06-01');
     const content = testImage ? [{ type: 'text', text: imagePrompt },
-      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: fixturePng } }] : prompt;
-    return { url, headers, body: JSON.stringify({ ...common, messages: [{ role: 'user', content }], max_tokens: outputLimit }) };
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: fixturePng } }] : promptText;
+    return { url, headers, body: JSON.stringify({ ...common, messages: [{ role: 'user', content }], max_tokens: maxTokens,
+      ...(agent && { tools: [{ name: toolName, description: tool.description, input_schema: adaptive ? adaptiveToolSchema : { type: 'object' } }],
+        tool_choice: { type: 'auto' } }),
+      ...(adaptive && { thinking: { type: 'adaptive', display: 'omitted' }, output_config: { effort: 'medium' } }) }) };
   }
   if (target.protocol === 'openai_responses') {
     url.pathname = base + '/v1/responses';
     const input = testImage ? [{ role: 'user', content: [{ type: 'input_text', text: imagePrompt },
-      { type: 'input_image', image_url: imageUrl, detail: 'low' }] }] : prompt;
-    return { url, headers, body: JSON.stringify({ ...common, input, store: false, max_output_tokens: outputLimit }) };
+      { type: 'input_image', image_url: imageUrl, detail: 'low' }] }] : promptText;
+    return { url, headers, body: JSON.stringify({ ...common, input, store: false, max_output_tokens: maxTokens,
+      ...(agent && { tools: [{ type: 'function', ...tool, strict: true }],
+        tool_choice: { type: 'function', name: toolName }, parallel_tool_calls: false }) }) };
   }
   url.pathname = base + '/v1/chat/completions';
-  const body = { ...common, messages: [{ role: 'user', content: chatContent }], max_tokens: outputLimit, n: 1,
+  const body = { ...common, messages: [{ role: 'user', content: chatContent }], max_tokens: maxTokens, n: 1,
+    ...(agent && { stream_options: { include_usage: true }, tools: [{ type: 'function', function: tool }],
+      tool_choice: { type: 'function', function: { name: toolName } }, parallel_tool_calls: false }),
     ...(mode === noThinking && { chat_template_kwargs: { enable_thinking: false } }) };
   return { url, headers, body: JSON.stringify(body) };
 }
@@ -213,11 +297,100 @@ function returnedText(body: Record<string, unknown>, protocol: Target['protocol'
     .map(row => textPart(row.content, 'output_text')).join('') : '';
 }
 
+function agentStream(text: string, protocol: ProbeProtocol, expectedModel: string, adaptive: boolean) {
+  const calls = new Map<number, { name: string; args: string; initialInput?: object }>();
+  let usage: Record<string, unknown> = {};
+  let model: string | undefined;
+  let done = false;
+  let toolFinish = false;
+  let terminalUsage = false;
+  const thinkingBlocks = new Map<number, boolean>();
+  let thinking = false;
+  const record = (index: unknown, name: unknown, args: unknown, initialInput?: object) => {
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return;
+    const previous = calls.get(index) ?? { name: '', args: '', initialInput };
+    if (typeof name === 'string') previous.name += name;
+    if (typeof args === 'string') previous.args += args;
+    calls.set(index, previous);
+  };
+  const saveModel = (name: unknown) => {
+    if (typeof name === 'string' && (model === undefined || model === expectedModel)) model = name;
+  };
+  for (const block of text.split(/\r?\n\r?\n/)) {
+    const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+    if (!data || done) continue;
+    if (data === '[DONE]' && protocol === 'openai_chat') { done = true; continue; }
+    let event: Record<string, unknown>;
+    try { event = object(JSON.parse(data)); } catch { throw new Error('schema_mismatch'); }
+    if (event.error != null || ['error', 'response.failed', 'response.incomplete'].includes(String(event.type))) break;
+    if (protocol === 'openai_responses' && event.type === 'response.completed') {
+      const response = object(event.response);
+      if (response.status !== 'completed') break;
+      saveModel(response.model);
+      usage = object(response.usage);
+      terminalUsage = true;
+      const output = Array.isArray(response.output) ? response.output.map(object) : [];
+      output.filter(item => item.type === 'function_call').forEach((item, index) => record(index, item.name, item.arguments));
+      toolFinish = true;
+      done = true;
+    } else if (protocol === 'anthropic') {
+      if (event.type === 'message_start') {
+        const message = object(event.message);
+        saveModel(message.model);
+        usage = object(message.usage);
+      } else if (event.type === 'content_block_start') {
+        const tool = object(event.content_block);
+        if (tool.type === 'tool_use') record(event.index, tool.name, undefined, object(tool.input));
+        if (tool.type === 'thinking' && typeof event.index === 'number') thinkingBlocks.set(event.index, false);
+      } else if (event.type === 'content_block_delta' && typeof event.index === 'number') {
+        const delta = object(event.delta);
+        // New Claude models can omit all thinking text while still returning the native signature.
+        if (thinkingBlocks.has(event.index) && delta.type === 'signature_delta'
+          && typeof delta.signature === 'string' && delta.signature.trim()) thinkingBlocks.set(event.index, true);
+        if (calls.has(event.index)) record(event.index, undefined, delta.partial_json);
+      } else if (event.type === 'content_block_stop' && typeof event.index === 'number') {
+        thinking ||= thinkingBlocks.get(event.index) === true;
+        thinkingBlocks.delete(event.index);
+      } else if (event.type === 'message_delta') {
+        for (const [key, value] of Object.entries(object(event.usage))) {
+          if (value !== 0 || usage[key] === undefined) usage[key] = value;
+        }
+        toolFinish = object(event.delta).stop_reason === 'tool_use';
+        terminalUsage = Number.isSafeInteger(object(event.usage).output_tokens);
+      } else if (event.type === 'message_stop') done = true;
+    } else if (protocol === 'openai_chat') {
+      saveModel(event.model);
+      const choice = Array.isArray(event.choices) ? object(event.choices[0]) : {};
+      const callParts = object(choice.delta).tool_calls;
+      if (Array.isArray(callParts)) for (const part of callParts.map(object)) {
+        const tool = object(part.function);
+        record(part.index, tool.name, tool.arguments);
+      }
+      toolFinish ||= choice.finish_reason === 'tool_calls';
+      if (toolFinish && event.usage != null) {
+        usage = object(event.usage);
+        terminalUsage = true;
+      }
+    }
+  }
+  const call = calls.values().next().value;
+  let verified = false;
+  if (calls.size === 1 && call?.name === toolName && toolFinish) {
+    try {
+      const args = call.args ? JSON.parse(call.args) : call.initialInput;
+      verified = args !== null && typeof args === 'object' && !Array.isArray(args)
+        && (adaptive ? Object.keys(args).length === 1 && args.answer === adaptiveAnswer
+          : protocol === 'anthropic' || Object.keys(args).length === 0);
+    } catch { /* Incomplete or invalid tool arguments. */ }
+  }
+  return { data: { model, usage: done && terminalUsage ? usage : null }, verified, thinking };
+}
+
 function pending(reason_code: string, usage: RoutingTokenUsage | null = null): Outcome {
   return { status: 'pending_reconciliation', reason_code, charged_milli: null, usage };
 }
 
-async function execute(target: Target, tariff: Tariff, mode: TestMode, inputKind: InputKind, masterKey: Uint8Array, reserved: number,
+async function execute(target: Target, tariff: Tariff, mode: TestMode, inputKind: InputKind, profile: ProbeProfile, adaptive: boolean, masterKey: Uint8Array, reserved: number,
   send: ProviderModelProbeFetch): Promise<Outcome> {
   const failed = (reason_code: string): Outcome => ({ status: 'failed', reason_code, charged_milli: 0, usage: null });
   let secret: Buffer;
@@ -226,8 +399,8 @@ async function execute(target: Target, tariff: Tariff, mode: TestMode, inputKind
   try {
     const apiKey = secret.toString().trim();
     if (!/^[\x21-\x7e]+$/.test(apiKey)) return failed('missing_credential');
-    const { url, headers, body } = requestFor(target, apiKey, mode, inputKind);
-    const signal = AbortSignal.timeout(timeoutMs);
+    const { url, headers, body } = requestFor(target, apiKey, mode, inputKind, profile, adaptive);
+    const signal = AbortSignal.timeout(adaptive ? adaptiveTimeoutMs : timeoutMs);
     const response = await send(url, headers, signal, body);
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
@@ -236,16 +409,26 @@ async function execute(target: Target, tariff: Tariff, mode: TestMode, inputKind
       const reason = known[response.status];
       return reason ? failed(reason) : pending('upstream_outcome_unknown');
     }
-    const data = await limitedJson(response, 64 * 1024);
+    const agent = profile === 'agent';
+    if (agent && !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      await response.body?.cancel().catch(() => {});
+      return pending('usage_unavailable');
+    }
+    const stream = agent ? agentStream(await limitedResponseText(response, 64 * 1024), target.protocol, target.raw_model, adaptive) : null;
+    const data = stream ? stream.data : await limitedJson(response, 64 * 1024);
     const usage = measured(data, target.protocol);
     if (!usage) return pending('usage_unavailable');
     const input = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
-    const exceedsLimit = inputKind === 'image' ? input + usage.output_tokens > maxImageUsage : input > maxInput || usage.output_tokens > maxOutput;
+    const exceedsLimit = inputKind === 'image' ? input + usage.output_tokens > maxImageUsage : input > (agent ? agentMaxInput : maxInput) || usage.output_tokens > outputLimit(profile, adaptive);
     if (!Number.isSafeInteger(input) || exceedsLimit) return pending('usage_outside_limit', usage);
     const cost = salesCostMilli(usage, tariff);
     if (cost > reserved) return pending('cost_outside_reservation', usage);
     if (typeof data.model === 'string' && data.model !== target.raw_model) {
       return { status: 'failed', reason_code: 'upstream_model_mismatch', charged_milli: cost, usage };
+    }
+    if (stream) {
+      const reason = !stream.verified ? 'tool_call_unverified' : adaptive && !stream.thinking ? 'adaptive_thinking_unverified' : null;
+      return { status: reason ? 'failed' : 'succeeded', reason_code: reason, charged_milli: cost, usage };
     }
     const text = returnedText(data, target.protocol).trim();
     const reason = !text ? 'no_text_returned' : inputKind === 'image' && text.toUpperCase() !== imageAnswer ? 'image_answer_unverified' : null;
@@ -355,7 +538,7 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
         blocked_reason = String(error.detail?.reason ?? error.code);
       }
     }
-    return c.json({ ...page.page(records, count, actions), probe_protocols: probeProtocols, requires_tariff, blocked_reason, output_token_limit: maxOutput, test_modes,
+    return c.json({ ...page.page(records, count, actions), probe_protocols: probeProtocols, agent_probe_protocols: agentProbeProtocols, requires_tariff, blocked_reason, output_token_limit: maxOutput, test_modes,
       input_kinds: test_modes.length ? ['text', 'image'] : [], image_output_token_limit: maxImageOutput,
       image_usage_token_limit: maxImageUsage });
   });
@@ -364,9 +547,18 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
     const at = opts.now();
     const actor = platformActor(store, c, at);
     const discovery = routeId(c.req.param('job_id'), 'job_id');
-    const body = strictObject(await json(c), 'body', ['catalog_item_id', 'test_tariff', 'test_mode', 'input_kind', 'probe_protocol']);
+    const body = strictObject(await json(c), 'body', ['catalog_item_id', 'test_tariff', 'test_mode', 'input_kind', 'probe_protocol', 'probe_auth', 'probe_profile', 'probe_adaptive_thinking']);
     const protocol = body.probe_protocol as ProbeProtocol | undefined;
     if (protocol !== undefined && !probeProtocols.includes(protocol)) invalid('probe_protocol');
+    const auth = body.probe_auth;
+    if (auth !== undefined && (!protocol || protocol === 'gemini' || (auth !== 'bearer' && auth !== 'x_api_key'))) invalid('probe_auth');
+    if (body.probe_profile !== undefined && (body.probe_profile !== 'agent' || !protocol || protocol === 'gemini')) invalid('probe_profile');
+    const profile = body.probe_profile === 'agent' ? 'agent' : 'text';
+    const adaptive = body.probe_adaptive_thinking === true;
+    if (body.probe_adaptive_thinking !== undefined
+      && (typeof body.probe_adaptive_thinking !== 'boolean' || profile !== 'agent' || protocol !== 'anthropic')) {
+      invalid('probe_adaptive_thinking');
+    }
     const catalogue = routeId(body.catalog_item_id, 'catalog_item_id');
     const custom = parseTariff(body.test_tariff);
     const mode = body.test_mode === undefined ? 'default' : body.test_mode;
@@ -377,7 +569,7 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
     if (!key) invalid('Idempotency-Key');
     if (protocol && (inputKind !== 'text' || mode !== 'default')) invalid('probe_protocol');
     // Match the fingerprint stored before the optional mode was introduced.
-    const fingerprint = digest(protocol ? [discovery, catalogue, custom, 'protocol', protocol] : inputKind === 'image' ? [discovery, catalogue, custom, mode, inputKind] :
+    const fingerprint = digest(protocol ? [discovery, catalogue, custom, 'protocol', protocol, ...(auth === undefined ? [] : [auth]), ...(profile === 'agent' ? [profile] : []), ...(adaptive ? ['adaptive_thinking'] : [])] : inputKind === 'image' ? [discovery, catalogue, custom, mode, inputKind] :
       mode === 'default' ? [discovery, catalogue, custom] : [discovery, catalogue, custom, mode]);
     const period = periodAt(at);
     const master = opts.masterKey;
@@ -390,29 +582,36 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
         return { previous } as const;
       }
       const target = currentTarget(db, discovery, catalogue);
+      if (auth !== undefined && auth !== target.auth && (protocol === target.protocol || new URL(target.base_url).protocol !== 'https:')) invalid('probe_auth');
       if (mode === noThinking && target.protocol !== 'openai_chat') throw conflict('model_test_mode_unsupported');
       const tariff = custom ?? existingTariff(db, target, at);
       if (!tariff) throw conflict('model_test_price_required');
-      const amount = reserveFor(tariff, inputKind);
+      const amount = reserveFor(tariff, inputKind, profile, adaptive);
       const quota = db.get<Quota>(`SELECT ${quotaColumns} ${quotaJoin} WHERE a.user_id=?`, [period, actor])!;
       if (quota.revision === 0) throw conflict('model_test_quota_required');
       if (quota.limit_milli - quota.reserved_milli - quota.spent_milli < amount) throw conflict('model_test_quota_exhausted');
-      if (db.get(`SELECT 1 FROM platform_model_tests WHERE actor_id=? AND status='running' AND created_at>=? LIMIT 1`,
-        [actor, iso(at - timeoutMs)])) throw conflict('model_test_in_progress');
+      if (db.get(`SELECT 1 FROM platform_model_tests WHERE actor_id=? AND status='running'
+        AND created_at >= CASE probe_adaptive_thinking WHEN 1 THEN ? ELSE ? END LIMIT 1`,
+        [actor, iso(at - adaptiveTimeoutMs), iso(at - timeoutMs)])) throw conflict('model_test_in_progress');
       const id = `mtest_${ulid()}`;
       db.run('UPDATE platform_model_test_quotas SET reserved_milli=reserved_milli+? WHERE user_id=? AND period=?', [amount, actor, period]);
       db.run(`INSERT INTO platform_model_tests(id,discovery_id,catalog_item_id,raw_model,provider_id,provider_revision,account_id,endpoint_id,endpoint_revision,
         actor_id,period,request_key,fingerprint,created_at,status,reserved_milli,tariff_json,test_mode,input_kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'running',?,?,?,?)`,
       [id, discovery, catalogue, target.raw_model, target.provider_id, target.provider_revision, target.account_id, target.endpoint_id,
         target.endpoint_revision, actor, period, key, fingerprint, iso(at), amount, JSON.stringify(tariff), mode, inputKind]);
-      audit(db, actor, 'model_test.reserve', id, { period, reserved_milli: amount, test_mode: mode, input_kind: inputKind }, at);
-      if (protocol) db.run('UPDATE platform_model_tests SET probe_protocol=? WHERE id=?', [protocol, id]);
-      if (protocol) target.protocol = protocol;
+      audit(db, actor, 'model_test.reserve', id, { period, reserved_milli: amount, test_mode: mode, input_kind: inputKind,
+        ...(adaptive && { probe_adaptive_thinking: true, prompt: adaptivePrompt }) }, at);
+      if (protocol) {
+        if (auth === 'bearer' || auth === 'x_api_key') target.auth = auth;
+        db.run('UPDATE platform_model_tests SET probe_protocol=?,probe_auth=?,probe_profile=?,probe_adaptive_thinking=? WHERE id=?',
+          [protocol, protocol === 'gemini' ? null : target.auth, profile === 'agent' ? profile : null, Number(adaptive), id]);
+        target.protocol = protocol;
+      }
       return { id, target, tariff, amount } as const;
     });
     if ('previous' in prepared) return c.json(jobView(prepared.previous!, at), 202);
     const { id, target, tariff, amount } = prepared;
-    const outcome = await execute(target, tariff, mode, inputKind, master, amount, opts.providerModelProbeFetch ?? postModelProbeOverHttp);
+    const outcome = await execute(target, tariff, mode, inputKind, profile, adaptive, master, amount, opts.providerModelProbeFetch ?? postModelProbeOverHttp);
     const finished = opts.now();
     const recorded = await store.system.write(db => {
       const latest = db.get<Job>('SELECT * FROM platform_model_tests WHERE id=?', [id])!;
@@ -425,6 +624,8 @@ export function modelProbeRoutes(app: Hono, store: Store, opts: ManagementOption
         reason_code: outcome.reason_code, test_mode: mode, input_kind: inputKind }, finished);
       return db.get<Job>('SELECT * FROM platform_model_tests WHERE id=?', [id])!;
     });
+    if (protocol && (outcome.status === 'succeeded' || outcome.status === 'failed'
+      && (profile === 'agent' || routeDenials.includes(outcome.reason_code ?? '')))) opts.onConfigChange?.();
     return c.json(jobView(recorded, finished), 202);
   });
 

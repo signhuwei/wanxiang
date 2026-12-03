@@ -1,8 +1,9 @@
 import { ulid } from 'ulid';
-import { artifactDownloadPath } from './agent-catalog';
+import { artifactDownloadPath, type AgentPolicy, type DesktopCapabilities } from './agent-catalog';
 import { balance, leaseBudget, quotaBinding } from './billing';
 import { iso } from './credentials';
 import { deviceRuntime } from './edge-config';
+import type { ProbeAuth } from './model-probe';
 import { assessMember, currentIdentity, headRevision, poolMembers } from './model-pool';
 import { balanceFallbackModels, balancePolicyEnabled, balancePolicyMode, readBalanceMode } from './policy-balance';
 import { readPolicyDevice, readPolicyHot } from './policy-data';
@@ -25,8 +26,15 @@ export type RouteGrant = {
   user_ids?: string[];
 };
 export type CredentialRef = { credential_id: string; credential_version: number };
+export type RoutePoolNativeCapabilities = DesktopCapabilities & { perProtocolAuth?: boolean };
 export type RoutingProjectionInputs = {
-  grants(tenantId: string): RouteGrant[];
+  grants(tenantId: string, deviceId?: string): RouteGrant[];
+  setDevicePoolCapabilities?(tenantId: string, deviceId: string, desktop: RoutePoolNativeCapabilities | null, live: () => boolean): Promise<boolean>;
+  deviceReleases?(tenantId: string, deviceId: string, policy: AgentPolicy, os: string, arch: string): Set<string>;
+  supportsVerifiedProtocols?(tenantId: string, deviceId: string): boolean;
+  supportsProtocolAuth?(tenantId: string, deviceId: string): boolean;
+  verifiedProtocol?(providerId: string, upstreamModel: string, protocol: string, requiredAuth?: ProbeAuth):
+    { auth: ProbeAuth; features: readonly string[] } | null;
   credentialRef(deploymentId: string, deploymentRevision: number): CredentialRef | null;
   credentialMaterial(credentialId: string, credentialVersion: number): RouteSecretMaterial | null;
   /** Whether this device is included in the configured route pool scope. */
@@ -39,7 +47,7 @@ export type RoutingProjectionInputs = {
   /** Loopback fixture only. Billable routing requires a validated usage watermark. */
   executionTest?: boolean;
   productionExecution?: boolean;
-  productionCandidate?(deploymentId: string, deploymentRevision: number, sourceRateKey: string | null): boolean;
+  productionCandidate?(deploymentId: string, deploymentRevision: number, sourceRateKey: string | null, protocol: string): boolean;
 };
 
 export function meteredRouteExecution(inputs: RoutingProjectionInputs | undefined) {
@@ -99,7 +107,10 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
   if (!device) throw new ProjectionFailure('device_unavailable');
   const policy = readPolicyDevice(db as Transaction, device.user_id);
   if (!policy) throw new ProjectionFailure('policy_missing');
-  const grants = inputs.grants(tenantId).filter(grant => covers(grant, device.user_id));
+  const grants = inputs.grants(tenantId, deviceId).filter(grant => covers(grant, device.user_id));
+  const releases = inputs.deviceReleases?.(tenantId, deviceId, policy, device.os, device.arch);
+  const supportsVerifiedProtocols = inputs.supportsVerifiedProtocols?.(tenantId, deviceId);
+  const supportsProtocolAuth = inputs.supportsProtocolAuth?.(tenantId, deviceId);
   const stale = grants.find(grant => grant.platform_revision !== policy.platform_revision);
   if (stale) throw new ProjectionFailure('signature_changed', { binding_id: stale.binding_id });
   const providers: Set<string> | null = policy.provider_ids_json == null ? null : new Set(JSON.parse(policy.provider_ids_json));
@@ -120,7 +131,7 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
   ].some(key => Object.hasOwn(runtime, key)));
   const fallback = mode === 'restricted' ? new Set(balanceFallbackModels(policy)) : null;
   const active = policy.lease_budget_milli <= 0 || mode === 'stopped' || unavailableRuntime ? [] : grants.filter(grant =>
-    authorized(store, policy, grant) && (!fallback || fallback.has(grant.model_id)));
+    authorized(store, policy, grant) && (!releases || releases.has(grant.agent_release_id)) && (!fallback || fallback.has(grant.model_id)));
 
   const salesRates = new Map(readSalesRateSnapshots(db as Transaction, policy.platform_revision).map(rate => [rate.model_id, rate]));
   const pools = new Map<string, Record<string, unknown>>();
@@ -156,15 +167,27 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
     for (const member of poolMembers(system, grant.model_id, poolRevision)) {
       const assessment = assessMember(system, grant.model_id, identity, member, now);
       if (assessment.codes.length) continue;
-      if (inputs.productionCandidate && !inputs.productionCandidate(member.deployment_id, member.deployment_revision, rate.source_rate_key)) continue;
       const row = system.get<{ provider_id: string; upstream_model: string; context_tokens: number | null;
-        max_output_tokens: number | null; protocol: string; base_url: string; auth_adapter: string }>(
+        max_output_tokens: number | null; protocol: string; base_url: string; auth_adapter: ProbeAuth }>(
         `SELECT d.provider_id, r.upstream_model, r.context_tokens, r.max_output_tokens, er.protocol, er.base_url, er.auth_adapter
          FROM model_deployments d JOIN model_deployment_revisions r ON r.deployment_id = d.deployment_id AND r.deployment_revision = ?
          JOIN provider_endpoint_revisions er ON er.endpoint_id = r.endpoint_id AND er.endpoint_revision = r.endpoint_revision
          WHERE d.deployment_id = ?`, [member.deployment_revision, member.deployment_id]);
-      // Only native ingress in this batch; converters register later.
-      if (!row || row.protocol !== grant.ingress_protocol) continue;
+      if (!row) continue;
+      const protocol = grant.ingress_protocol;
+      const alternate = row.protocol !== protocol;
+      let features = assessment.capabilities;
+      let auth = row.auth_adapter;
+      if (alternate) {
+        if (!supportsVerifiedProtocols) continue;
+        const verified = inputs.verifiedProtocol?.(row.provider_id, row.upstream_model, protocol, supportsProtocolAuth ? undefined : auth);
+        if (!verified) continue;
+        auth = verified.auth;
+        // Alternate protocols may use only the intersection of reviewed and protocol-tested features.
+        features = features.filter(feature => verified.features.includes(feature));
+        if (!features.length) continue;
+      }
+      if (inputs.productionCandidate && !inputs.productionCandidate(member.deployment_id, member.deployment_revision, rate.source_rate_key, protocol)) continue;
       // A provider outside the member's narrowed policy is never projected, and its credential is never requested.
       if (providers && !providers.has(row.provider_id)) { narrowed++; continue; }
       const ref = inputs.credentialRef(member.deployment_id, member.deployment_revision);
@@ -176,11 +199,11 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
         min(valid_until) AS valid_until FROM model_evidence WHERE evidence_id IN (SELECT value FROM json_each(?))`, [JSON.stringify(member.evidence_ids)])!;
       deploymentIds.push(member.deployment_id);
       grantRoutes.push({ model: grant.aliases[0] ?? grant.model_id, model_id: grant.model_id, deployment_id: member.deployment_id,
-        deployment_revision: member.deployment_revision, pool_revision: poolRevision, provider_id: row.provider_id, protocol: row.protocol,
-        base_url: row.base_url, upstream_model: row.upstream_model, auth: row.auth_adapter, priority: member.priority,
-        features: assessment.capabilities, max_context_tokens: row.context_tokens, max_output_tokens: row.max_output_tokens,
+        deployment_revision: member.deployment_revision, pool_revision: poolRevision, provider_id: row.provider_id, protocol,
+        base_url: row.base_url, upstream_model: row.upstream_model, auth, priority: member.priority,
+        features, max_context_tokens: row.context_tokens, max_output_tokens: row.max_output_tokens,
         ...(identity?.maker_id && { maker_id: identity.maker_id }),
-        ...(assessment.inputCapabilities && { input_capabilities: assessment.inputCapabilities }),
+        ...(!alternate && assessment.inputCapabilities && { input_capabilities: assessment.inputCapabilities }),
         valid_until: evidence.valid_until, availability: { state: 'eligible', observed_at: evidence.observed_at, valid_until: evidence.valid_until },
         credential_ref: { credential_id: ref.credential_id, credential_version: ref.credential_version } });
     }
@@ -199,7 +222,7 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
     if (rate.valid_until) validUntil = minTime(validUntil, rate.valid_until);
     agents.set(release.id, { ...release, url: artifactDownloadPath(release.id) });
     for (const route of grantRoutes) {
-      const routeKey = `${route.model_id}/${route.deployment_id}`;
+      const routeKey = JSON.stringify([route.model_id, route.deployment_id, route.protocol]);
       if (!routes.has(routeKey)) routes.set(routeKey, route);
       if (route.valid_until) validUntil = minTime(validUntil, route.valid_until);
     }
@@ -267,12 +290,16 @@ export function projectionStillAuthorized(store: Store, db: Reader, inputs: Rout
   if (!device || config.policy.user_id !== device.user_id) return false;
   const policy = readPolicyDevice(db as Transaction, device.user_id);
   if (!policy) return false;
-  const grants = inputs.grants(tenantId).filter(grant => covers(grant, device.user_id) && grant.platform_revision === policy.platform_revision
+  const releases = inputs.deviceReleases?.(tenantId, deviceId, policy, device.os, device.arch);
+  const supportsVerifiedProtocols = inputs.supportsVerifiedProtocols?.(tenantId, deviceId);
+  const supportsProtocolAuth = inputs.supportsProtocolAuth?.(tenantId, deviceId);
+  const grants = inputs.grants(tenantId, deviceId).filter(grant => covers(grant, device.user_id) && grant.platform_revision === policy.platform_revision
     && authorized(store, policy, grant));
   const providers: Set<string> | null = policy.provider_ids_json == null ? null : new Set(JSON.parse(policy.provider_ids_json));
-  for (const binding of config.route_pool.bindings as { binding_id: string; binding_revision: number; agent_release_id: string; model_id: string }[]) {
+  for (const binding of config.route_pool.bindings as { binding_id: string; binding_revision: number; agent_release_id: string; model_id: string; ingress_protocol: string }[]) {
+    if (releases && !releases.has(binding.agent_release_id)) return false;
     const grant = grants.find(row => row.binding_id === binding.binding_id && row.binding_revision === binding.binding_revision
-      && row.agent_release_id === binding.agent_release_id && row.model_id === binding.model_id);
+      && row.agent_release_id === binding.agent_release_id && row.model_id === binding.model_id && row.ingress_protocol === binding.ingress_protocol);
     if (!grant) return false;
     const pool = (config.route_pool.pools as { model_id: string; pool_revision: number }[]).find(row => row.model_id === binding.model_id);
     if (grant.pool.mode === 'pinned' && grant.pool.pool_revision !== pool?.pool_revision) return false;
@@ -283,7 +310,17 @@ export function projectionStillAuthorized(store: Store, db: Reader, inputs: Rout
     if (providers && !providers.has(route.provider_id)) return false;
     const member = poolMembers(system, route.model_id, route.pool_revision)
       .find(row => row.deployment_id === route.deployment_id && row.deployment_revision === route.deployment_revision);
-    if (!member || assessMember(system, route.model_id, currentIdentity(system, route.model_id), member, now).codes.length) return false;
+    if (!member) return false;
+    const assessment = assessMember(system, route.model_id, currentIdentity(system, route.model_id), member, now);
+    if (assessment.codes.length || !assessment.deployment) return false;
+    const { protocol, auth_adapter } = assessment.deployment;
+    if (protocol !== route.protocol) {
+      if (!supportsVerifiedProtocols || (!supportsProtocolAuth && auth_adapter !== route.auth)) return false;
+      const verified = inputs.verifiedProtocol?.(route.provider_id, route.upstream_model, route.protocol, route.auth);
+      if (!verified || !route.features.every((feature: string) => verified.features.includes(feature))) return false;
+    } else if (auth_adapter !== route.auth) {
+      return false;
+    }
     const ref = inputs.credentialRef(route.deployment_id, route.deployment_revision);
     if (!ref || ref.credential_id !== route.credential_ref?.credential_id || ref.credential_version !== route.credential_ref?.credential_version
       || !credentialAvailable(inputs, ref)) return false;

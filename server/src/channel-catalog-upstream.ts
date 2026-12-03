@@ -11,6 +11,7 @@ export type ProviderChannelFetch = (target: URL, headers: Headers, signal: Abort
 export type ProviderModelProbeFetch = (target: URL, headers: Headers, signal: AbortSignal, request: string) => Promise<Response>;
 const timeoutMs = 25_000;
 const maxResponseBytes = 8 * 1024 * 1024;
+const maxCurlMetadataBytes = 1024;
 const maxPages = 100;
 const maxModels = 100_000;
 
@@ -36,7 +37,7 @@ async function requestOverHttp(url: URL, headers: Headers, signal: AbortSignal, 
   if (!family) config.push('resolve = ' + JSON.stringify(host + ':' + (url.port || (url.protocol === 'https:' ? '443' : '80')) + ':' + pinned));
   if (request !== undefined) config.push('data-binary = ' + JSON.stringify(request));
   const child = Bun.spawn(['curl', '--disable', '--noproxy', '*', '--proto', '=http,https', '--globoff', '--silent', '--connect-timeout', '5',
-    '--max-time', '12', '--max-filesize', String(bytesLimit), '--write-out', '\n%{http_code}', '--config', '-'], {
+    '--max-time', '12', '--max-filesize', String(bytesLimit), '--write-out', '\n%{content_type}\n%{http_code}', '--config', '-'], {
     stdin: new Blob([config.join('\n') + '\n']), stdout: 'pipe', stderr: 'ignore', signal,
   });
   let size = 0;
@@ -47,7 +48,7 @@ async function requestOverHttp(url: URL, headers: Headers, signal: AbortSignal, 
       const part = await reader.read();
       if (part.done) break;
       size += part.value.length;
-      if (size > bytesLimit + 4) throw new Error('response_limit');
+      if (size > bytesLimit + maxCurlMetadataBytes) throw new Error('response_limit');
       chunks.push(part.value);
     }
     const code = await child.exited;
@@ -58,10 +59,17 @@ async function requestOverHttp(url: URL, headers: Headers, signal: AbortSignal, 
     if (child.exitCode === null) { child.kill(); await child.exited; }
   }
   const bytes = Buffer.concat(chunks);
-  const marker = /\n([1-5]\d\d)$/.exec(bytes.subarray(-4).toString());
-  if (!marker) throw new Error('probe_unreachable');
+  const statusMarker = bytes.length - 4;
+  const marker = /\n([1-5]\d\d)$/.exec(bytes.subarray(statusMarker).toString());
+  const bodyEnd = bytes.lastIndexOf(0x0a, statusMarker - 1);
+  if (!marker || bodyEnd < 0 || bytes.length - bodyEnd > maxCurlMetadataBytes) throw new Error('probe_unreachable');
+  if (bodyEnd > bytesLimit) throw new Error('response_limit');
+  const contentType = bytes.subarray(bodyEnd + 1, statusMarker).toString();
   const status = Number(marker[1]);
-  return new Response([204, 205, 304].includes(status) ? null : bytes.subarray(0, -4), { status });
+  return new Response([204, 205, 304].includes(status) ? null : bytes.subarray(0, bodyEnd), {
+    status,
+    headers: /^[ -~]+$/.test(contentType) ? { 'Content-Type': contentType } : undefined,
+  });
 }
 
 export const readOverHttp: ProviderChannelFetch = (url, headers, signal) => requestOverHttp(url, headers, signal, maxResponseBytes);
@@ -74,7 +82,7 @@ function asLabel(value: unknown, cap: number, secret: string): string | null {
   return value;
 }
 
-export async function limitedJson(response: Response, maxBytes = maxResponseBytes) {
+export async function limitedResponseText(response: Response, maxBytes: number) {
   if (!response.body) throw new Error('schema_mismatch');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -88,7 +96,12 @@ export async function limitedJson(response: Response, maxBytes = maxResponseByte
       chunks.push(part.value);
     }
   } finally { await reader.cancel().catch(() => {}); }
-  try { return JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>; }
+  return Buffer.concat(chunks).toString();
+}
+
+export async function limitedJson(response: Response, maxBytes = maxResponseBytes) {
+  const text = await limitedResponseText(response, maxBytes);
+  try { return JSON.parse(text) as Record<string, unknown>; }
   catch { throw new Error('schema_mismatch'); }
 }
 

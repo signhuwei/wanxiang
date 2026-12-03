@@ -78,13 +78,9 @@ try {
 
   const commit = 'a'.repeat(40)
   const fixture = await artifactFixture(dir)
-  const pe = Buffer.alloc(128)
-  pe.write('MZ'); pe.writeUInt32LE(64, 0x3c); pe.write('PE\0\0', 64)
   const flavors = [
     ['darwin', 'macOS Desktop', fixture, 201],
-    ['linux-x64', 'Linux CLI', { name: 'fixture.sh', mimeType: 'application/octet-stream', buffer: Buffer.from(`#!/usr/bin/env bash\n# OneX-CLI-v1 linux-x64 1.4.0 ${commit}\n`) }, 201],
-    ['windows-x64', 'Windows CLI', { name: 'fixture.ps1', mimeType: 'application/octet-stream', buffer: Buffer.from(`#Requires -Version 5.1\n# OneX-CLI-v1 windows-x64 1.4.0 ${commit}\n`) }, 200],
-    ['windows', 'Windows Desktop', { name: 'fixture.exe', mimeType: 'application/octet-stream', buffer: pe }, 200],
+    ['linux-x64', 'Linux CLI', { name: 'fixture.sh', mimeType: 'application/octet-stream', buffer: Buffer.from(`#!/usr/bin/env bash\n# OneX-CLI-v1 linux-x64 1.4.0 ${commit}\n`) }, 200],
   ]
   for (const [kind, label, file, expected] of flavors) {
     await button('新建发布').click()

@@ -175,37 +175,25 @@ async function stageEdge(api: Request, os: 'darwin' | 'windows', version: string
   return api(path);
 }
 
-async function publishEdge(origin: string, version: string, commit: string, mac: string, macUpdate: string,
-  windows: string, windowsUpdate: string, linuxCli: string, windowsCli: string) {
+async function publishEdge(origin: string, version: string, commit: string, mac: string, macUpdate: string, linuxCli: string) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Use the full Edge source commit');
-  const cli = [['linux-x64', linuxCli], ['windows-x64', windowsCli]] as const;
-  for (const path of [mac, windows, ...(macUpdate === '-' ? [] : [macUpdate]), ...(windowsUpdate === '-' ? [] : [windowsUpdate]), linuxCli, windowsCli]) {
-    const file = Bun.file(path);
-    if (!await file.exists() || file.size === 0 || file.size > 256 * 1024 * 1024) throw new Error(`Missing or invalid-size Edge artifact: ${path}`);
+  const target = 'linux-x64';
+  const header = await Bun.file(linuxCli).slice(0, 65536).text();
+  if (!header.split(/\r?\n/).includes(`# OneX-CLI-v1 ${target} ${version} ${commit}`)) {
+    throw new Error('Linux CLI does not match this Edge release');
   }
-  for (const [target, path] of cli) {
-    const header = await Bun.file(path).slice(0, 65536).text();
-    if (!header.split(/\r?\n/).includes(`# OneX-CLI-v1 ${target} ${version} ${commit}`)) {
-      throw new Error(`${target} CLI script does not match this Edge release`);
-    }
-  }
+  const expected = await digest(linuxCli);
   const api = await connect(origin);
-  const macDraft = await stageEdge(api, 'darwin', version, commit, mac, macUpdate);
-  let winDraft = await stageEdge(api, 'windows', version, commit, windows, windowsUpdate);
-  const path = `/platform/desktop-releases/${winDraft.id}`;
-  for (const [target, file] of cli) {
-    const expected = await digest(file);
-    let artifact = winDraft.cli?.find((row: { target: string }) => row.target === target);
-    if (winDraft.status === 'draft' && (artifact?.sha256 !== expected.sha256 || artifact?.size !== expected.size)) {
-      winDraft = await api(`${path}/cli-artifact?revision=${winDraft.revision}&target=${target}`, 'PUT', Bun.file(file));
-      artifact = winDraft.cli?.find((row: { target: string }) => row.target === target);
-    }
-    if (artifact?.sha256 !== expected.sha256 || artifact?.size !== expected.size) throw new Error(`CLI mismatch: ${target}`);
+  let draft = await stageEdge(api, 'darwin', version, commit, mac, macUpdate);
+  const path = `/platform/desktop-releases/${draft.id}`;
+  let artifact = draft.cli?.find((row: { target: string }) => row.target === target);
+  if (draft.status === 'draft' && (artifact?.sha256 !== expected.sha256 || artifact?.size !== expected.size)) {
+    draft = await api(`${path}/cli-artifact?revision=${draft.revision}&target=${target}`, 'PUT', Bun.file(linuxCli));
+    artifact = draft.cli?.find((row: { target: string }) => row.target === target);
   }
-  if (winDraft.status === 'published' && macDraft.status === 'published') return winDraft;
-  if (winDraft.status !== 'draft' || macDraft.status !== 'draft') throw new Error('Edge release has already been superseded');
-  return api(path + '/publish', 'POST', { revision: winDraft.revision, peer_revision: macDraft.revision },
-    `edge-publish-${winDraft.id}-${winDraft.revision}-${macDraft.revision}`);
+  if (artifact?.sha256 !== expected.sha256 || artifact?.size !== expected.size) throw new Error('Linux CLI artifact mismatch');
+  if (draft.status === 'published') return draft;
+  return api(path + '/publish', 'POST', { revision: draft.revision }, `edge-publish-${draft.id}-${draft.revision}`);
 }
 
 try {
@@ -214,10 +202,10 @@ try {
   let result;
   if (command === 'pack-server' && (args.length === 1 || args.length === 2)) result = await packServer(args[0], args[1]);
   else if (command === 'publish-server' && args.length === 3) result = await publishServer(args[0], args[1], args[2]);
-  else if (command === 'publish-edge' && args.length === 9) result = await publishEdge(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8]);
+  else if (command === 'publish-edge' && args.length === 6) result = await publishEdge(args[0], args[1], args[2], args[3], args[4], args[5]);
   else if (command === 'edge-update-public-key' && args.length === 0) result = createPublicKey(edgeUpdateSigningKey()).export({ format: 'jwk' }).x;
   else if (command === 'rollout' && args.length === 2) result = await waitForRollout(await connect(args[0]), args[1]);
-  else throw new Error('Usage: release.ts pack-server DIR [COMMIT] | publish-server URL MANIFEST ARCHIVE | publish-edge URL VERSION COMMIT MAC_PKG MAC_UPDATE_PKG WIN_EXE WIN_UPDATE LINUX_SH WIN_PS1 | edge-update-public-key | rollout URL ID');
+  else throw new Error('Usage: release.ts pack-server DIR [COMMIT] | publish-server URL MANIFEST ARCHIVE | publish-edge URL VERSION COMMIT MAC_PKG MAC_UPDATE_PKG_OR_DASH LINUX_SH | edge-update-public-key | rollout URL ID');
   console.log(JSON.stringify(result));
 } catch (error) {
   console.error(JSON.stringify({ status: 'failed', error: error instanceof Error ? error.message : 'release_failed' }));

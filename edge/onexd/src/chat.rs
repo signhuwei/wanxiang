@@ -12,11 +12,12 @@ use tracing::warn;
 use crate::id;
 use crate::sse::Event;
 
-/// base_url 以 `/v1` 结尾时直接接 `/chat/completions`，否则补上 `/v1`，避免出现两个 `/v1`。
+/// 与渠道探测使用同一个版本路径，允许 base_url 带协议共用的版本后缀。
 // CONTRACT-PENDING: 契约没写 openai_chat 的 base_url 带不带 /v1，两种都接受。
 pub fn chat_url(base: &str) -> String {
-    let b = base.trim_end_matches('/');
-    if b.ends_with("/v1") { format!("{b}/chat/completions") } else { format!("{b}/v1/chat/completions") }
+    let base = base.trim_end_matches('/');
+    let root = base.strip_suffix("/v1").or_else(|| base.strip_suffix("/v1beta")).unwrap_or(base);
+    format!("{root}/v1/chat/completions")
 }
 
 // ---- 请求 ----
@@ -675,6 +676,7 @@ mod tests {
     fn url_join() {
         assert_eq!(chat_url("http://h:1/v1"), "http://h:1/v1/chat/completions");
         assert_eq!(chat_url("http://h:1/v1/"), "http://h:1/v1/chat/completions");
+        assert_eq!(chat_url("http://h:1/gateway/v1beta/"), "http://h:1/gateway/v1/chat/completions");
         assert_eq!(chat_url("https://api.x.com"), "https://api.x.com/v1/chat/completions");
     }
 
