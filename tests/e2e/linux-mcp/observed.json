@@ -1,14 +1,15 @@
 {
   "observed_on": "2026-12-03",
   "environment": "isolated Server over SSH loopback, native Ubuntu x86_64 worker",
-  "release": "tool_01M8Y490N0K3K3AXJW0M2XSR13",
+  "product_commit": "d4906bbd900698e6f5d2b21f34a468cd4102359a",
+  "release": "tool_01M8Y5NNZ5EWFRNC2QXAHNHFXY",
   "sha256": "4e26d4b6d3f88240aacd23a879e14b0fe55875a868400c4894691c5eb4318134",
-  "daemon": "13929e57adbd68b549ee83cdc0f8ccb33f86cbae2e50114eb936fc56c2581bad",
+  "daemon": "df4a0631af2ca976583a4d8e15136564feb3dab85e3b53360423f5720eaafbb6",
   "uid": 65534,
   "codex": "0.164.0",
-  "original_thread": "01a23c44-90cc-73e3-91a6-e9de6fe5f2fc",
-  "native_result": "Linux/x86_64 de0e1173-3852-4468-a161-198fc3a5bc01",
-  "fresh_thread": "01a23c44-9f4d-7460-bd16-b7dad2f4f0d7",
+  "original_thread": "01a23c5a-e575-7622-b6ca-722114577056",
+  "native_result": "Linux/x86_64 3ff604ba-39e7-428c-b4f4-b4134c3ac8ba",
+  "fresh_thread": "01a23c5a-f3e8-77c1-a812-3fba8c0d7035",
   "revoked_download": 404,
   "revoked_advertised": false
 }

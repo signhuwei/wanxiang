@@ -809,3 +809,121 @@ async fn run_signed_pool_responses(primary_offline: bool, stream_read: Option<St
     );
     server.stop().await;
 }
+
+/// Runs the real Codex release via the normal launch IPC with signed pool rates and two local channels.
+/// From the repository root, after installing Server dependencies and building `onex-cli`:
+///
+/// ```sh
+/// ONEX_ONE_CHAIN_SERVER_CHECKOUT="$PWD" \
+/// ONEX_POC_CODEX=/absolute/path/to/vendor/codex \
+/// ONEX_CLI=/absolute/path/to/current/onex \
+/// cargo test --manifest-path edge/Cargo.toml -p onexd --test route_apply_server \
+///   signed_pool_delegated_codex -- --ignored --nocapture
+/// ```
+/// The native release must match the host. This was exercised with macOS arm64 Codex 0.164.0.
+#[tokio::test]
+#[ignore = "requires ONEX_ONE_CHAIN_SERVER_CHECKOUT, ONEX_POC_CODEX and ONEX_CLI"]
+async fn signed_pool_delegated_codex_reserves_before_egress_and_reconciles_usage() {
+    use onexd::ipc::{self, Ipc, LaunchCtx};
+    let checkout = PathBuf::from(std::env::var_os("ONEX_ONE_CHAIN_SERVER_CHECKOUT").unwrap());
+    let cli = std::fs::canonicalize(std::env::var_os("ONEX_CLI").unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).arg(&project).status().await.unwrap().success());
+    let mut cmd = Command::new("bun");
+    cmd.args(["--no-env-file", "tests/e2e/routing/delegated-pool-server.ts"]).arg(dir.path());
+    let server = Server::spawn(&checkout, cmd).await;
+    let field = |name: &str| server.info[name].as_str().unwrap();
+    let scope = Scope::new(field("ws_url"), field("tenant_id"), field("user_id"), field("device_id")).unwrap();
+    let edge = Edge::start_with_execution(
+        field("ws_url"),
+        field("device_token"),
+        field("device_private_key_hex"),
+        &home.path().join("outbox.sqlite"),
+        true,
+        Some(true),
+    );
+    wait_until("signed lease", || edge.store.accepted_pool_lease(&scope).unwrap().is_some()).await;
+    let (tx, _unused) = tokio::sync::mpsc::unbounded_channel();
+    let http = loopback_client();
+    let router = Router::new(edge.state.clone(), "unused-global".into(), http.clone(), tx)
+        .with_route_pool_execution(edge.store.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = listener.local_addr().unwrap();
+    let serve = tokio::spawn(async move { axum::serve(listener, router.app()).await.unwrap() });
+    let sock = home.path().join("onexd.sock");
+    let stop = CancellationToken::new();
+    let ipc_task = tokio::spawn(ipc::serve(
+        ipc::bind(&sock).await.unwrap(),
+        sock,
+        Arc::new(Ipc {
+            state: edge.state.clone(),
+            outbox: edge.outbox.clone(),
+            router_addr: Some(local.to_string()),
+            server_url: Some(field("http_url").into()),
+            launch: Some(LaunchCtx::new(home.path().to_owned(), http)),
+            credentials: None,
+            identity_transition: Default::default(),
+            shutdown: stop.clone(),
+        }),
+    ));
+    let observations = dir.path().join("inference.jsonl");
+    let db = rusqlite::Connection::open_with_flags(
+        dir.path().join(format!("tenant-{}.sqlite", field("tenant_id"))),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    for (name, allowed) in [("denied", false), ("granted", true)] {
+        let id = field(name);
+        let outcome = timeout(
+            Duration::from_secs(45),
+            Command::new(&cli)
+                .args(["run", "codex", "--delegation", id])
+                .env_clear()
+                .env("ONEX_HOME", home.path())
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .current_dir(&project)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("native turn timeout")
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&outcome.stderr);
+        let stdout = String::from_utf8_lossy(&outcome.stdout);
+        assert_eq!(outcome.status.success(), allowed, "{stderr}\n{stdout}");
+        if !allowed {
+            assert!(stderr.contains("delegation_denied") || stderr.contains("预算不足"), "{stderr}");
+            assert!(!observations.exists(), "a denied request reached the provider");
+            continue;
+        }
+        let at_provider = std::fs::read_to_string(&observations).unwrap();
+        assert_eq!(at_provider.lines().count(), 1);
+        let before: Value = serde_json::from_str(at_provider.trim()).unwrap();
+        assert_eq!(before["delegation_id"], id);
+        assert!(before["reserved_milli"].as_i64().unwrap() > 64 && before["actual_milli"].is_null());
+        let request = before["request_id"].as_str().unwrap();
+        wait_until("delegation matched to signed pool usage", || {
+            db.query_row("SELECT count(*) FROM task_request_holds h JOIN usage u ON (h.device_id,h.usage_seq)=(u.device_id,u.seq)
+              JOIN route_runtime_usage r ON (r.device_id,r.seq)=(u.device_id,u.seq)
+              WHERE h.delegation_id=?1 AND h.request_id=?2 AND r.request_id=h.request_id AND u.request_id=h.request_id
+                AND h.native_session_id=u.session_id AND h.model_id=u.model_id AND h.lease_id=u.lease_id
+                AND u.cost_milli=64 AND h.actual_milli=u.cost_milli AND u.settlement_status='reconciled'",
+              [id,request], |r| r.get::<_,usize>(0)).unwrap()==1
+        }).await;
+        evidence(
+            "delegated_pool_native_usage",
+            json!({"upstream_calls":1,"denied_upstream_calls":0,
+            "reserved_milli":before["reserved_milli"],"actual_milli":64,"request_id":request}),
+        );
+    }
+    stop.cancel();
+    ipc_task.await.unwrap();
+    serve.abort();
+    edge.stop().await;
+    server.stop().await;
+}

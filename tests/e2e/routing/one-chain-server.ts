@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { artifactPath } from '../../../server/src/agent-catalog';
@@ -16,17 +16,18 @@ import { startFakeUpstream } from '../fake-upstream';
 const deviceKey = Buffer.alloc(32, 7);
 type Json = Record<string, any>;
 
-async function channel(letter: string, streamDelayMs: number) {
+async function channel(letter: string, streamDelayMs: number, capabilities: string[], onInference?: () => void) {
   const upstream = await startFakeUpstream({ port: 0, usage: { input: 10_000, output: 2_000 } });
   const secret = `fixture-channel-${letter}`;
   const raw = `vendor-${letter}/flash-20261121`;
   const hits = { catalogue: 0, inference: 0 };
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    if (request.headers.get('authorization') !== `Bearer ${secret}`) return Response.json({}, {status:401});
     const path = new URL(request.url).pathname;
+    if (path === '/v1/responses' && request.method === 'POST') onInference?.();
+    if (request.headers.get('authorization') !== `Bearer ${secret}`) return Response.json({}, {status:401});
     if (path === '/v1/models' && request.method === 'GET') {
       hits.catalogue++;
-      return Response.json({ data: [{ id: raw, context_window: 128_000, capabilities: ['text','stream'], model_snapshot: '20261121' },
+      return Response.json({ data: [{ id: raw, context_window: 128_000, capabilities, model_snapshot: '20261121' },
         { id: `vendor-${letter}/unselected`, context_window: 8192 }], has_more: false });
     }
     if (path !== '/v1/responses' || request.method !== 'POST') return new Response(null, {status:404});
@@ -47,13 +48,17 @@ async function channel(letter: string, streamDelayMs: number) {
   return { secret, raw, hits, url, stopListening, async close() { await stopListening(); await upstream.stop(); } };
 }
 
-type ChainOptions = { directory?: string; primaryOffline?: boolean; production?: boolean; backupWalletCurrency?: string; slowStream?: boolean };
+type ChainOptions = { directory?: string; primaryOffline?: boolean; production?: boolean; backupWalletCurrency?: string; slowStream?: boolean;
+  nativeCodex?: string; onInference?: () => void };
 
-export async function startOneChain({ directory, primaryOffline = false, production = false, backupWalletCurrency = 'USD', slowStream = false }: ChainOptions = {}) {
+export async function startOneChain({ directory, primaryOffline = false, production = false, backupWalletCurrency = 'USD', slowStream = false, nativeCodex, onInference }: ChainOptions = {}) {
   const clock = Date.now();
   const dataDir = directory ?? mkdtempSync(join(tmpdir(), 'onex-one-chain-'));
   const streamDelay = slowStream ? 350 : 0;
-  const [a,b] = await Promise.all([channel('a', streamDelay),channel('b', streamDelay)]);
+  const capabilities = nativeCodex ? ['text','stream','function_tools','reasoning'] : ['text','stream'];
+  const [a,b] = await Promise.all([
+    channel('a', streamDelay, capabilities, onInference), channel('b', streamDelay, capabilities, onInference),
+  ]);
   const masterKey = randomBytes(32);
   let service: Awaited<ReturnType<typeof createServer>>;
   let fixtureTenant = '', fixtureDevice = '', release = '';
@@ -136,7 +141,7 @@ export async function startOneChain({ directory, primaryOffline = false, product
     const identity=await api(modelPath+'/identity',{revision:logical.revision,maker_id:'fixture',model_family:'M',model_variant:'flash',
       identity_mode:'pinned_snapshot',model_snapshot:'20261121',capability_floor:['text','stream']});
     await api(modelPath+'/pool/candidates/review',{expected_identity_revision:identity.identity.identity_revision,reason:'分别核实两个本地测试渠道为同一测试快照',
-      decisions:supplies.map(({picked})=>({discovery_id:picked.discovery_id,catalog_item_id:picked.catalog_item_id,decision:'accept',capabilities:['text','stream']}))});
+      decisions:supplies.map(({picked})=>({discovery_id:picked.discovery_id,catalog_item_id:picked.catalog_item_id,decision:'accept',capabilities}))});
     const candidates=(await api(`/platform/deployments?target_model_id=${logical.id}`)).items as Json[];
     const members=supplies.map(({provider},index)=>{
       const row=candidates.find(candidate=>candidate.provider_id===provider.id && candidate.actions.includes('select'));
@@ -169,12 +174,21 @@ export async function startOneChain({ directory, primaryOffline = false, product
     const rate=await api(modelPath+'/input-multiplier/revisions',{...prices,pricing_at:multiplier.pricing_at,preview_basis:multiplier.preview_basis});
     const plan=await api('/platform/commerce/plans',{name:'联验计费方案',expected_version:0,terms:{model_prices:[{model_id:logical.id,source_rate_key:rate.source_rate_key}]}});
     const artifact=Buffer.from('fixture-release');
-    const sha256=createHash('sha256').update(artifact).digest('hex');
-    release=(await api('/platform/agent-releases',{agent:'codex',version:'0.0.1',os:'darwin',arch:'arm64',url:'https://fixture.test/codex',sha256,size:artifact.length})).id;
-    if (production) {
+    const hashAgent = createHash('sha256');
+    if (nativeCodex) {
+      for await (const bytes of Bun.file(nativeCodex).stream()) hashAgent.update(bytes);
+    } else hashAgent.update(artifact);
+    const sha256 = hashAgent.digest('hex');
+    const size = nativeCodex ? statSync(nativeCodex).size : artifact.length;
+    const os = nativeCodex ? process.platform : 'darwin';
+    const arch = nativeCodex ? process.arch : 'arm64';
+    const version = nativeCodex ? Bun.spawnSync([nativeCodex,'--version']).stdout.toString().trim().split(/\s+/).at(-1) : '0.0.1';
+    release=(await api('/platform/agent-releases',{agent:'codex',version,os,arch,url:'https://fixture.test/codex',sha256,size})).id;
+    if (production || nativeCodex) {
       const path=artifactPath(dataDir,sha256);
       mkdirSync(dirname(path),{recursive:true});
-      writeFileSync(path,artifact);
+      if (nativeCodex) copyFileSync(nativeCodex,path,constants.COPYFILE_FICLONE);
+      else writeFileSync(path,artifact);
     }
     const contract=`/platform/policy/contracts/${fixtureTenant}`;
     const entries=[['access.models',[logical.id]],['access.agents',['codex']],['access.releases',[release]],['billing.plan',[plan.id]],
@@ -194,7 +208,7 @@ export async function startOneChain({ directory, primaryOffline = false, product
     if(ownerReceipt.items[0]?.amount_milli!==20_375 || ownerReceipt.items[0]?.ledger_id!==topup.ledger_id) {
       throw new Error('Tenant cannot read the same fractional recharge receipt');
     }
-    const device=await api('/devices',{name:'one-chain-fixture',os:'darwin',arch:'arm64',public_key:x25519PublicKey(deviceKey)},undefined,owner);
+    const device=await api('/devices',{name:'one-chain-fixture',os,arch,public_key:x25519PublicKey(deviceKey)},undefined,owner);
     fixtureDevice=device.device_id;
     if (production) {
       await service.close();
