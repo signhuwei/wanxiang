@@ -1,3 +1,4 @@
+import { bindWorkspace } from './workspace-binding';
 import { purgeExpiredContent } from './session-governance';
 import { ApiError, field, invalid } from './api';
 import { deviceAllowed, reconcileUsage } from './billing';
@@ -115,6 +116,7 @@ export async function ingestEvents(store: Store, tenant: string, device: string,
           AND ? > max(coalesce(ended_seq, 0), coalesce(started_seq, 0), coalesce(resumed_seq, 0))`,
           [row.seq, row.at, row.session, row.seq]);
       }
+      bindWorkspace(sql, device, user, row.session, row.kind, row.payload);
       sql.run(`INSERT INTO session_events (device_id, seq, session_id, kind, at, payload_json, source_offset)
         VALUES (?, ?, ?, ?, ?, ?, ?)`, [device, row.seq, row.session, row.kind, row.at, JSON.stringify(row.payload), row.offset]);
       if(toolEvent(sql,device,user,row,at)) charged=true;
