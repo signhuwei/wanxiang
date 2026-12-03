@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import type { Transaction } from './store';
-import { bindWorkspace, directoryHash, workspacePayload } from './workspace-binding';
+import { bindWorkspace, legacyDirectoryHash, workspacePayload } from './workspace-binding';
 
 type Start = {
   session_id: string; device_id: string; user_id: string; kind: string;
@@ -36,7 +36,7 @@ export function backfillWorkspaces(db: Database, sql: Transaction) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
     const payload = workspacePayload(row.kind, parsed as Record<string,unknown>);
     const explicit = Object.hasOwn(payload,'workspace');
-    const spelling = row.kind === 'session_start' ? directoryHash(payload.cwd_hash) : null;
+    const spelling = row.kind === 'session_start' ? legacyDirectoryHash(payload) : null;
     const hint = payload.workspace as {root_hash:string} | null | undefined;
     const canonical = explicit ? hint?.root_hash : spelling;
     if (!canonical) continue;

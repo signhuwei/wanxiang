@@ -7,11 +7,20 @@ const unusableDigests = new Set([
   'cdb4ee2aea69cc6a83331bbe96dc2caa9a299d21329efb0336fc02a82e1839a8', // "."
 ]);
 const legacyCli = new Set(['claude-code', 'codex', 'kimi-code']);
+const corroboratableDesktop = new Set(['deepseek-desktop', 'claude-desktop', 'workbuddy']);
 
 export function directoryHash(value: unknown) {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/i.test(value)) return null;
   const digest = value.toLowerCase();
   return unusableDigests.has(digest) ? null : digest;
+}
+
+// Old Codex Desktop reused the launch cwd for private native threads as well.
+// Even an independently verified directory of that name is not session evidence.
+export function legacyDirectoryHash(payload: Record<string, unknown>) {
+  const agent = payload.agent;
+  return typeof agent === 'string' && (legacyCli.has(agent) || corroboratableDesktop.has(agent))
+    ? directoryHash(payload.cwd_hash) : null;
 }
 
 function directoryName(value: unknown) {
@@ -35,7 +44,7 @@ export function bindWorkspace(sql: Transaction, device: string, user: string, se
   if (kind !== 'session_start' && kind !== 'session_resume') return;
   const explicit = Object.hasOwn(payload, 'workspace');
   const hint = payload.workspace as {root_hash:string; name?:string} | null | undefined;
-  const legacy = kind === 'session_start' ? directoryHash(payload.cwd_hash) : null;
+  const legacy = kind === 'session_start' ? legacyDirectoryHash(payload) : null;
   const root = explicit ? hint?.root_hash : legacy;
   if (!root) return;
   const binding = sql.get<{workspace_id: string | null; workspace_source: string | null}>(

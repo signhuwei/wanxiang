@@ -23,7 +23,7 @@ test.each([25,26])('upgrades a v%i tenant in place using only unambiguous sessio
     ['other-folder','dev1','alice','codex',b], ['different-device','dev2','alice','codex',a],
     ['different-person','dev3','bob','codex',a], ['missing','dev1','alice','kimi-code',null],
     ['invalid','dev1','alice','codex','demo'], ['ambiguous','dev1','alice','codex',a],
-    ['desktop','dev1','alice','deepseek-desktop',a], ['rolling','dev1','alice','codex',null], ['fallback','dev1','alice','claude-desktop',c],
+    ['private-native','dev1','alice','codex-desktop',a], ['desktop','dev1','alice','deepseek-desktop',a], ['rolling','dev1','alice','codex',null], ['fallback','dev1','alice','claude-desktop',c],
   ] as const;
   try {
     const migrations = join(import.meta.dir,'../migrations/tenant');
@@ -54,7 +54,7 @@ test.each([25,26])('upgrades a v%i tenant in place using only unambiguous sessio
       expect(lookup('desktop').workspace_id).toBe(lookup('codex').workspace_id);
       expect(lookup('desktop').workspace_source).toBe('corroborated_cwd_hash');
       expect(new Set(['claude','other-folder','different-device','different-person'].map(id=>lookup(id).workspace_id)).size).toBe(4);
-      for (const id of ['invalid','missing','fallback','ambiguous']) expect(lookup(id).workspace_id).toBeNull();
+      for (const id of ['invalid','missing','fallback','ambiguous','private-native']) expect(lookup(id).workspace_id).toBeNull();
       expect(db.all('SELECT * FROM session_events ORDER BY seq')).toEqual(originals);
       expect(db.get('SELECT count(*) AS changed FROM agent_sessions WHERE revision<>1 OR started_at<>? OR last_event_at<>?',[at,at])).toEqual({changed:0});
       expect(db.all('PRAGMA foreign_key_check')).toEqual([]);
@@ -99,6 +99,10 @@ test('replayed and resumed sessions keep a stable assignment, optional hints cor
     await send(8,'private','session_resume',{workspace:{root_hash:c,name:'folder\u202efile'}});
     const resumed = db.get<{payload_json:string}>('SELECT payload_json FROM session_events WHERE seq=8')!;
     expect(JSON.parse(resumed.payload_json).workspace).toEqual({root_hash:c});
+    await send(9,'private-native','session_start',{agent:'codex-desktop',cwd_hash:a});
+    expect(space('private-native')?.workspace_id).toBeNull();
+    await send(10,'private-native','session_resume',{workspace:{root_hash:c}});
+    expect(space('private-native')?.workspace_id).toBe(space('private')?.workspace_id);
     expect(db.get('SELECT count(*) AS n FROM workspaces')).toEqual({n:2});
     expect(db.get('SELECT display_name FROM workspaces WHERE id=?',[ws!])).toEqual({display_name:'OneX'});
   } finally { store.close(); rmSync(dir,{recursive:true,force:true}); }
