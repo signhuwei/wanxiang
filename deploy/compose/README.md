@@ -68,6 +68,22 @@ bun --no-env-file deploy/release.ts publish-server "$ONEX_PUBLIC_ORIGIN" \
 
 `publish-server` 可以通过 `ONEX_EXPECTED_COMMIT` 固定当前版本，并通过 `ONEX_RELEASE_REQUEST_ID` 固定幂等键。命令返回部署任务后，使用 `bun deploy/release.ts rollout "$ONEX_PUBLIC_ORIGIN" roll_ID` 查看结果。
 
+### 成员任务升级与回退
+
+从 Colima 基线 `418398e` 升级时，SQLite 的 `PRAGMA user_version` 如下。Server 打开每个库时检查该值。旧版遇到比自身迁移目录更高的版本会报 `Unsupported database version`。
+
+| Server 提交 | 系统库 | 每个租户库 |
+| --- | ---: | ---: |
+| Colima 基线 `418398e` | 43 | 27 |
+| 成员派工首版 `e178957` | 43 | 28 |
+| 含附件、委派及 Linux MCP 的 `3137d52` | 44 | 30 |
+
+**发布切换期间**，Compose 执行器停下 Server，快照 `system.sqlite`、全部 `tenant-*.sqlite` 以及现存的 `-wal`、`-shm`。候选镜像启动或健康检查失败时，执行器恢复同一份快照和旧镜像，核对旧镜像 ID 与健康接口的提交。发布成功后执行器会删除本次临时快照。[执行器中的 snapshotDatabases、restoreDatabases 与 recover](release-worker.ts)
+
+**需要在成功上线后仍能退回旧版时**，发布前记录旧镜像 ID 和健康接口的完整提交，在无在途发布、业务停写时保留一份独立恢复点。Colima 可按上文「存储容量」停掉 OneX profile，冷备其虚拟磁盘及配套配置到独立位置。整机恢复点涵盖业务数据库、制品、密钥卷、维护卷的生效镜像记录和 Docker 镜像。先在隔离环境用副本启动旧 Server，核对 `/v1/healthz` 的提交、系统库及各租户库版本，确认租户成员与账本可读。
+
+**上线后需要退版时**，暂停业务入口与写入，留存当前状态，核对恢复点之后产生的任务、计费及租户变动，再经确认恢复同一时点的旧镜像与数据。恢复到备份时刻会丢失之后的写入，包括后来新建的租户。用旧版复核上述检查后再开放业务。双租户隔离演练中，`418398e` 打开 `3137d52` 升级过的系统库或租户库，分别报版本 44 或 30。恢复升级前的 SQLite 快照后，`418398e` 可启动并读回两个原租户。
+
 ## 3. Edge 和正式迁移
 
 用同一个 `ONEX_PUBLIC_ORIGIN` 给 macOS 打包与 Windows 构建传入公网入口，两端会派生 `wss://x.onec-ai.com/v1/edge/ws`。现有签名 Edge 制品仍通过 Desktop 发布入口上传。旧版 macOS 自动更新会拒绝替换 `ONEX_SERVER`，设备身份也按公网 origin 匹配。域名切换前先用隔离设备验收，旧 origin 可临时透传到同一个 Server。

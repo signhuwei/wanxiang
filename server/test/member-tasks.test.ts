@@ -9,26 +9,40 @@ import { createServer } from '../src/server';
 import { reviewBundles } from './member-bundle-fixture';
 import { seedWorkMember } from './member-work-fixture';
 
-test('member work preserves the exact reviewed revision across failed writes, restart and concurrent retries', async () => {
+async function fixture() {
   const dataDir = await mkdtemp(join(tmpdir(), 'onex-member-work-'));
+  const codes = new Map<string, string>();
   const opts = { dataDir, hostname: '127.0.0.1', port: 0, tenantCacheSize: 3, heartbeatMs: 15000,
-    codeSecret: crypto.randomUUID(), commit: 'member-work-test' };
+    codeSecret: crypto.randomUUID(), commit: 'member-work-test',
+    deliverCode: (target: string, code: string) => { codes.set(target, code); } };
   const start = () => createServer({ ...opts, presence: new MemoryPresence() });
   let app: Awaited<ReturnType<typeof start>> | undefined;
-  async function call(path: string, status: number, token?: string, body?: object, key: string = crypto.randomUUID()) {
+  function request(path: string, token?: string, body?: object, key: string = crypto.randomUUID()) {
     const headers = new Headers({ 'Content-Type': 'application/json', 'Idempotency-Key': key });
     if (token) headers.set('Authorization', 'Bearer ' + token);
-    const response = await fetch(new URL('/v1/' + path, app!.server.url), {
+    return fetch(new URL('/v1/' + path, app!.server.url), {
       method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
     });
+  }
+  async function call(path: string, status: number, token?: string, body?: object, key?: string) {
+    const response = await request(path, token, body, key);
     const result = await response.json() as any;
     expect(response.status, path + ' ' + JSON.stringify(result.error)).toBe(status);
     return result;
   }
+  async function close() {
+    await app?.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
   try {
     app = await start();
-    const { tenantId } = await seedTenant(app.store, { target: 'owner@work.test' });
-    const other = await seedTenant(app.store, { target: 'other-owner@work.test' });
+    const target = 'owner@work.test';
+    const { tenantId } = await seedTenant(app.store, { target });
+    async function loginOwner() {
+      await call('auth/code', 202, undefined, { target });
+      const { token } = await call('auth/login', 200, undefined, { target, code: codes.get(target), kind: 'web' });
+      return (await call('auth/select-tenant', 200, token, { tenant_id: tenantId })).token as string;
+    }
     async function member(username: string, tenant = tenantId) {
       const account = await seedWorkMember(app!.store, tenant, username);
       const { token } = await call('auth/password-login', 200, undefined, {
@@ -36,6 +50,19 @@ test('member work preserves the exact reviewed revision across failed writes, re
       });
       return { id: account.id, token: token as string };
     }
+    return { dataDir, get app() { return app!; }, tenantDb: () => app!.store.tenant(tenantId),
+      close, loginOwner, member, request, call, async restart() { await app!.close(); app = await start(); } };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+test('member work preserves the exact reviewed revision across failed writes, restart and concurrent retries', async () => {
+  const f = await fixture();
+  const { dataDir, call, member, tenantDb } = f;
+  try {
+    const other = await seedTenant(f.app.store, { target: 'other-owner@work.test' });
     const issuer = await member('issuer'), worker = await member('worker');
     const observer = await member('observer'), foreign = await member('foreign', other.tenantId);
     const base = 'member-tasks';
@@ -76,7 +103,7 @@ test('member work preserves the exact reviewed revision across failed writes, re
     await call(bundlePath, 404, observer.token);
     await call(bundlePath, 404, foreign.token);
     await call(path + '/deliveries/1/bundle', 404, issuer.token);
-    const url = new URL('/v1/' + bundlePath, app.server.url);
+    const url = new URL('/v1/' + bundlePath, f.app.server.url);
     const headers = { Authorization: 'Bearer ' + issuer.token };
     expect((await fetch(url, { method: 'HEAD', headers })).status).toBe(200);
     await call(path + '/accept', 409, issuer.token, sign);
@@ -86,7 +113,6 @@ test('member work preserves the exact reviewed revision across failed writes, re
     await call(path + '/accept', 409, issuer.token, { ...sign, bundle_sha256: '0'.repeat(64) });
     await call(path + '/accept', 409, issuer.token, { ...sign, delivery_version: 1 });
     await call(path + '/accept', 403, worker.token, sign);
-    const tenantDb = () => app!.store.tenant(tenantId);
     // Fail after each write in turn, regardless of their order within the transaction.
     for (const point of ['AFTER INSERT ON member_task_receipts', 'AFTER UPDATE OF status ON member_tasks']) {
       await tenantDb().write(sql => sql.run("CREATE TRIGGER fail_sign " + point + " BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END"));
@@ -99,8 +125,7 @@ test('member work preserves the exact reviewed revision across failed writes, re
     expect(signed).toMatchObject({ status: 'accepted', receipt: { version: 2, accepted_by: issuer.id, bundle_sha256: bundle.sha256,
       sha256: createHash('sha256').update(content).digest('hex') } });
     // Simulate losing the response after commit. The same request must still replay after reopening the databases.
-    await app.close();
-    app = await start();
+    await f.restart();
     const replay = () => call(path + '/accept', 200, issuer.token, sign, 'sign-v2');
     expect(await Promise.all([replay(), replay()])).toEqual([signed, signed]);
     expect(await call(path, 200, issuer.token)).toEqual(signed);
@@ -119,7 +144,93 @@ test('member work preserves the exact reviewed revision across failed writes, re
     for (const table of ['leases','usage','agent_sessions'])
       expect(tenantDb().get('SELECT count(*) n FROM ' + table)).toEqual({ n: 0 });
   } finally {
-    await app?.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await f.close();
   }
 }, 30_000);
+
+async function submitForReview(f: Awaited<ReturnType<typeof fixture>>, issuer: string, worker: { id: string; token: string }) {
+  const task = await f.call('member-tasks', 201, issuer, { assignee_id: worker.id, title: '验收计算过程' });
+  const path = 'member-tasks/' + task.id;
+  const claimed = await f.call(path + '/claim', 200, worker.token, { revision: task.revision });
+  const submitted = await f.call(path + '/deliver', 200, worker.token, { revision: claimed.revision, content: '12 + 18 = 30' });
+  return { taskId: task.id, path, review: { revision: submitted.revision, delivery_version: submitted.delivery_version } };
+}
+
+test('tenant owner and admin only see and act on their own member tasks', async () => {
+  const f = await fixture();
+  try {
+    const owner = await f.loginOwner();
+    const admin = await f.member('team-admin');
+    await f.call('members/' + admin.id, 200, owner, { revision: 1, role: 'admin' });
+    expect((await f.call('me', 200, owner)).role).toBe('owner');
+    expect((await f.call('me', 200, admin.token)).role).toBe('admin');
+
+    const issuer = await f.member('issuer'), worker = await f.member('worker');
+    const unrelated = await submitForReview(f, issuer.token, worker);
+    const own = await f.call('member-tasks', 201, owner, { assignee_id: admin.id, title: '负责人委派' });
+    for (const [token, box] of [[owner, 'sent'], [admin.token, 'inbox']]) {
+      for (const filter of ['', '?box=inbox', '?box=sent']) {
+        const ids = !filter || filter === '?box=' + box ? [own.id] : [];
+        const page = await f.call('member-tasks' + filter, 200, token);
+        expect(page.items.map((row: { id: string }) => row.id)).toEqual(ids);
+        expect(page.total).toBe(ids.length);
+      }
+      await f.call(unrelated.path, 404, token);
+      await f.call(unrelated.path + '/accept', 404, token, unrelated.review);
+    }
+    expect(await f.call('member-tasks/' + own.id + '/claim', 200, admin.token, { revision: own.revision }))
+      .toMatchObject({ id: own.id, status: 'working' });
+    expect(await f.call(unrelated.path, 200, issuer.token)).toMatchObject({ status: 'submitted', receipt: null });
+  } finally { await f.close(); }
+});
+
+test('a stale review tab cannot accept the returned draft or its replacement', async () => {
+  const f = await fixture();
+  try {
+    const issuer = await f.member('issuer'), worker = await f.member('worker');
+    const { path, review } = await submitForReview(f, issuer.token, worker);
+    const tab = await f.call(path, 200, issuer.token);
+    const stale = { revision: tab.revision, delivery_version: tab.delivery_version };
+    const reason = '补充计算依据';
+    const returned = await f.call(path + '/return', 200, issuer.token, { ...review, reason });
+    await f.call(path + '/accept', 409, issuer.token, stale);
+    expect(await f.call(path, 200, issuer.token)).toEqual(returned);
+
+    const next = await f.call(path + '/deliver', 200, worker.token, { revision: returned.revision, content: '修订稿' });
+    await f.call(path + '/accept', 409, issuer.token, stale);
+    await f.call(path + '/accept', 409, issuer.token, { ...stale, delivery_version: next.delivery_version });
+    await f.call(path + '/accept', 409, issuer.token, { ...stale, revision: next.revision });
+    expect(await f.call(path, 200, issuer.token)).toMatchObject({ status: 'submitted', revision: next.revision, receipt: null,
+      deliveries: [{ version: 1, return_reason: reason }, { version: 2, content: '修订稿', return_reason: null }] });
+  } finally { await f.close(); }
+});
+
+test('concurrent acceptance and return commit exactly one review decision', async () => {
+  const f = await fixture();
+  try {
+    const issuer = await f.member('issuer'), worker = await f.member('worker');
+    const reason = '补充计算依据';
+    for (const order of [['accept', 'return'], ['return', 'accept']] as const) {
+      const { taskId, path, review } = await submitForReview(f, issuer.token, worker);
+      const decisions = await Promise.all(order.map(async action => ({
+        action, response: await f.request(path + '/' + action, issuer.token, action === 'return' ? { ...review, reason } : review),
+      })));
+      expect(decisions.map(d => d.response.status).sort()).toEqual([200, 409]);
+      const winner = decisions.find(d => d.response.status === 200)!;
+      const accepted = winner.action === 'accept';
+      const final = await f.call(path, 200, issuer.token);
+      expect(final).toEqual(await winner.response.json());
+      expect(final).toMatchObject({ status: accepted ? 'accepted' : 'working', revision: review.revision + 1,
+        delivery_version: review.delivery_version });
+      const receipts = f.tenantDb().all('SELECT version,accepted_by FROM member_task_receipts WHERE task_id=?', [taskId]);
+      const receipt = { version: review.delivery_version, accepted_by: issuer.id };
+      if (accepted) expect(final.receipt).toMatchObject(receipt);
+      else expect(final.receipt).toBeNull();
+      expect(receipts).toEqual(accepted ? [receipt] : []);
+      expect(final.deliveries[0].return_reason).toBe(accepted ? null : reason);
+      expect(f.tenantDb().all(`SELECT action FROM audit WHERE target=?
+        AND action IN ('member_task.accept','member_task.return')`, [taskId]))
+        .toEqual([{ action: 'member_task.' + winner.action }]);
+    }
+  } finally { await f.close(); }
+});
