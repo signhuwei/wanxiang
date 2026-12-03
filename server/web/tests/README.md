@@ -2,6 +2,15 @@
 
 从 worktree 根目录执行。页面是无构建原生 ESM；Playwright 仅用于验收。
 
+### 成员派工与签收
+
+```sh
+bun --no-env-file server/web/tests/member-work-check.js
+bun --no-env-file test server/test/member-tasks.test.ts
+```
+
+Chrome 使用两个普通成员的租户密码登录本机临时 Server，从“我的工作”完成派工、接单、首稿、退回、修订及签收，并在丢失签收响应后重试。HTTP 回归额外覆盖事务中断、持久数据重启、并发重试及成员权限。[接口契约](../../../contracts/http-api.md#成员派工与签收)
+
 ### 多渠道路由首批（contracts/routing-p0.md）
 
 ```sh

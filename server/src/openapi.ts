@@ -59,6 +59,26 @@ const personalTokenFields = { id: text, name: tokenName, created_at: timestamp, 
 const personalTokenRecord = object({ ...personalTokenFields, tenant_id: tenantId }, Object.keys(personalTokenFields));
 const listOf = (schema: object, parameters: object[] = []) => ({ security: bearer, parameters: [...listParams, ...parameters], responses: { 200: response('分页结果',
   object({ items: { type: 'array', items: schema }, total: sequence, next_cursor: nullableText, actions })), 401: status[401], 403: status[403], 422: status[422] } });
+const memberTaskTitle = { ...text, minLength: 1, maxLength: 160 };
+const memberTaskDescription = { ...text, maxLength: 4096 };
+const memberTaskContent = { ...text, minLength: 1, maxLength: 16384 };
+const memberTaskReason = { ...text, minLength: 1, maxLength: 1024 };
+const memberTaskDigest = { ...text, pattern: '^[0-9a-f]{64}$' };
+const memberTaskSummary = managed({
+  id: text, issuer_id: text, issuer_name: text, assignee_id: text, assignee_name: text, title: memberTaskTitle,
+  status: { ...text, enum: ['assigned', 'working', 'submitted', 'accepted'] }, delivery_version: sequence,
+  created_at: timestamp, updated_at: timestamp,
+});
+const memberTaskDelivery = object({
+  version: revision, content: memberTaskContent, sha256: memberTaskDigest, created_at: timestamp, return_reason: nullableText,
+});
+const memberTaskReceipt = object({
+  version: revision, sha256: memberTaskDigest, accepted_by: text, accepted_at: timestamp,
+});
+const memberTaskDetail = object({
+  ...memberTaskSummary.properties, description: memberTaskDescription,
+  deliveries: { type: 'array', items: memberTaskDelivery }, receipt: { anyOf: [memberTaskReceipt, { type: 'null' }] },
+});
 const workspaceOptions = listOf(object({ id: workspaceId, display_name: text, device_id: text, actions }), [idPath]);
 const detailOf = (schema: object, hasId = true) => ({ security: bearer, ...(hasId && { parameters: [idPath] }),
   responses: { 200: response('详情', schema), 401: status[401], 403: status[403], 404: error('对象不存在') } });
@@ -68,6 +88,7 @@ const write = (input: object, output: object, mode: 'create' | 'update' | 'upser
     404: error('对象不存在'), ...status,
   },
 });
+const memberTaskUpdate = (input: object) => write(input, memberTaskDetail, 'update', true);
 const models = { id: text, provider_id: text, upstream_name: text, route_model: nullableText, display_name: text,
   context_window: revision, max_output_tokens: { type: ['integer', 'null'], minimum: 1,
     description: '签约型号的最大输出 Token，不得超过上下文窗口。更新时省略保留原值，传 null 清空。' }, status: text };
@@ -1065,6 +1086,17 @@ export const openapi = {
     '/v1/diag/{id}/download': { get: { summary: '下载诊断日志包', security: bearer, parameters: [idPath],
       responses: { 200: { description: '日志包二进制', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
         401: status[401], 403: status[403], 404: error('任务未完成、无权查看或保留期已过') } } },
+    '/v1/member-tasks': {
+      get: listOf(memberTaskSummary, [{ name: 'box', in: 'query', schema: { ...text, enum: ['inbox', 'sent'] } }]),
+      post: write(object({ assignee_id: text, title: memberTaskTitle, description: memberTaskDescription },
+        ['assignee_id', 'title']), memberTaskDetail, 'create'),
+    },
+    '/v1/member-tasks/recipients': { get: listOf(managed({ id: text, name: text })) },
+    '/v1/member-tasks/{id}': { get: detailOf(memberTaskDetail) },
+    '/v1/member-tasks/{id}/claim': { post: memberTaskUpdate(object({ revision })) },
+    '/v1/member-tasks/{id}/deliver': { post: memberTaskUpdate(object({ revision, content: memberTaskContent })) },
+    '/v1/member-tasks/{id}/return': { post: memberTaskUpdate(object({ revision, delivery_version: revision, reason: memberTaskReason })) },
+    '/v1/member-tasks/{id}/accept': { post: memberTaskUpdate(object({ revision, delivery_version: revision })) },
     '/v1/members': { get: listOf(member, [{ name: 'role', in: 'query', schema: role },
       { name: 'status', in: 'query', schema: { type: 'string', enum: ['active', 'disabled'] } }]),
       post: { ...write(object(memberInput, ['user_id']), member, 'create'), summary: '租户户主加入已有 OneX 用户' } },

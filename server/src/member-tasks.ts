@@ -1,0 +1,175 @@
+import type { Context, Hono } from 'hono';
+import { ulid } from 'ulid';
+import { ApiError, field, invalid, json, operation } from './api';
+import { hash, iso } from './credentials';
+import { enumField, expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
+import type { Store, Transaction } from './store';
+
+type Reader = Pick<Transaction, 'all' | 'get'>;
+type TaskStatus = 'assigned' | 'working' | 'submitted' | 'accepted';
+type Command = 'claim' | 'deliver' | 'return' | 'accept';
+type Task = {
+  id: string; issuer_id: string; assignee_id: string; title: string; description: string;
+  status: TaskStatus; revision: number; delivery_version: number; created_at: string; updated_at: string;
+  both_active: number;
+};
+type Delivery = { version: number; content: string; sha256: string; created_at: string; return_reason: string | null };
+type Receipt = { version: number; sha256: string; accepted_by: string; accepted_at: string };
+const taskSource = `FROM member_tasks t
+  JOIN members issuer ON issuer.user_id = t.issuer_id
+  JOIN members assignee ON assignee.user_id = t.assignee_id`;
+const bothActive = "(issuer.status = 'active' AND assignee.status = 'active') AS both_active";
+const taskColumns = 't.id,t.issuer_id,t.assignee_id,t.title,t.status,t.revision,t.delivery_version,t.created_at,t.updated_at';
+const commands: Record<Command, { by: 'issuer_id' | 'assignee_id'; from: TaskStatus; to: TaskStatus }> = {
+  claim:   { by: 'assignee_id', from: 'assigned',  to: 'working' },
+  deliver: { by: 'assignee_id', from: 'working',   to: 'submitted' },
+  return:  { by: 'issuer_id',   from: 'submitted', to: 'working' },
+  accept:  { by: 'issuer_id',   from: 'submitted', to: 'accepted' },
+};
+
+function taskText(value: unknown, name: string, max: number, allowEmpty = false): string {
+  if (typeof value !== 'string' || value.length > max || (!allowEmpty && !value.trim()) ||
+      !value.isWellFormed() || value.includes('\0')) invalid(name);
+  return value;
+}
+
+function findTask(sql: Reader, id: string, user: string) {
+  const task = sql.get<Task>(`SELECT t.*, ${bothActive} ${taskSource}
+    WHERE t.id = ? AND (t.issuer_id = ? OR t.assignee_id = ?)`, [id, user, user]);
+  if (!task) throw new ApiError('not_found');
+  return task;
+}
+
+function memberNames(store: Store, ids: string[]) {
+  const profiles = store.system.all<{id: string; name: string}>(`SELECT id,name FROM platform_users
+    WHERE id IN (SELECT value FROM json_each(?))`, [JSON.stringify([...new Set(ids)])]);
+  return new Map(profiles.map(({id, name}) => [id, name]));
+}
+
+function summary({ both_active, ...task }: Omit<Task, 'description'>, user: string, names: Map<string, string>) {
+  const actions = ['read'];
+  if (both_active) {
+    for (const [action, { by, from }] of Object.entries(commands)) {
+      if (task[by] === user && task.status === from) actions.push(action);
+    }
+  }
+  return { ...task, issuer_name: names.get(task.issuer_id) ?? task.issuer_id,
+    assignee_name: names.get(task.assignee_id) ?? task.assignee_id, actions };
+}
+
+function detail(sql: Reader, store: Store, task: Task, user: string) {
+  const { description, ...row } = task;
+  const deliveries = sql.all<Delivery>(`SELECT version,content,sha256,created_at,return_reason FROM member_task_deliveries
+    WHERE task_id = ? ORDER BY version`, [task.id]);
+  const receipt = sql.get<Receipt>(`SELECT r.version,d.sha256,r.accepted_by,r.accepted_at
+    FROM member_task_receipts r JOIN member_task_deliveries d ON d.task_id=r.task_id AND d.version=r.version
+    WHERE r.task_id=?`, [task.id]);
+  return { ...summary(row, user, memberNames(store, [task.issuer_id, task.assignee_id])), description, deliveries, receipt };
+}
+
+function applyCommand(sql: Transaction, task: Task, action: Command, body: Record<string, unknown>, user: string, at: string) {
+  const transition = commands[action];
+  expectRevision(body.revision, task.revision);
+  if (task.status !== transition.from) throw new ApiError('conflict');
+  let version = task.delivery_version;
+  if (action === 'deliver') {
+    const content = taskText(body.content, 'content', 16_384);
+    version++;
+    sql.run(`INSERT INTO member_task_deliveries (task_id,version,content,sha256,created_at)
+      VALUES (?,?,?,?,?)`, [task.id, version, content, hash(content), at]);
+  }
+  if (action === 'return' || action === 'accept') {
+    if (int(body.delivery_version, 'delivery_version', 1) !== version) throw new ApiError('conflict');
+    if (action === 'return') {
+      const reason = taskText(body.reason, 'reason', 1024);
+      sql.run('UPDATE member_task_deliveries SET return_reason=? WHERE task_id=? AND version=?', [reason, task.id, version]);
+    } else {
+      sql.run(`INSERT INTO member_task_receipts (task_id,version,accepted_by,accepted_at) VALUES (?,?,?,?)`,
+        [task.id, version, user, at]);
+    }
+  }
+  // The version, signed receipt, task transition, audit and idempotency row commit together.
+  sql.run('UPDATE member_tasks SET status=?, delivery_version=?, revision=revision+1, updated_at=? WHERE id=?',
+    [transition.to, version, at, task.id]);
+}
+
+export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOptions) {
+  const base = '/v1/member-tasks';
+  app.get(base + '/recipients', (c) => {
+    const { db, id, userId } = tenantActor(store, c, opts.now());
+    const p = pagination(c);
+    let where = "status='active' AND user_id<>?";
+    const params = [userId];
+    if (p.query) {
+      const matches = store.system.all<{id: string}>(`SELECT u.id FROM platform_users u
+        JOIN memberships m ON m.user_id=u.id WHERE m.tenant_id=?
+        AND (instr(lower(u.name),lower(?)) OR instr(u.id,?))`, [id,p.query,p.query]);
+      where += ' AND user_id IN (SELECT value FROM json_each(?))';
+      params.push(JSON.stringify(matches.map(m => m.id)));
+    }
+    const { n } = db.get<{n: number}>(`SELECT count(*) AS n FROM members WHERE ${where}`, params)!;
+    const rows = db.all<{id: string; revision: number}>(`SELECT user_id AS id,revision FROM members WHERE ${where}
+      ORDER BY user_id LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
+    const names = memberNames(store, rows.map(row => row.id));
+    return c.json(p.page(rows.map(row => ({...row, name: names.get(row.id) ?? row.id, actions: []})), n));
+  });
+  app.get(base, (c) => {
+    const { db, userId } = tenantActor(store, c, opts.now());
+    const p = pagination(c);
+    const box = c.req.query('box');
+    let where = '(t.issuer_id=? OR t.assignee_id=?)';
+    const params = [userId];
+    if (box === undefined) params.push(userId);
+    else where = enumField(box, 'box', ['inbox','sent']) === 'inbox' ? 't.assignee_id=?' : 't.issuer_id=?';
+    if (p.query) { where += ' AND instr(lower(t.title),lower(?))'; params.push(p.query); }
+    const { n } = db.get<{n: number}>(`SELECT count(*) AS n FROM member_tasks t WHERE ${where}`, params)!;
+    const rows = db.all<Omit<Task,'description'>>(`SELECT ${taskColumns},${bothActive} ${taskSource}
+      WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
+    const names = memberNames(store, rows.flatMap(row => [row.issuer_id,row.assignee_id]));
+    return c.json(p.page(rows.map(row => summary(row, userId, names)), n, ['create_member_task']));
+  });
+  app.get(base + '/:id', (c) => {
+    const { db, userId } = tenantActor(store, c, opts.now());
+    return c.json(detail(db, store, findTask(db, c.req.param('id')!, userId), userId));
+  });
+  function write(action?: Command) {
+    return async (c: Context) => {
+      const body = await json(c);
+      const actor = tenantActor(store, c, opts.now());
+      const op = operation(c, opts.codeSecret, opts.now(), actor.userId, body);
+      return actor.db.write((sql) => {
+        // A queued request may outlive the token, tenant, or member authorization.
+        const at = opts.now();
+        const { userId } = tenantActor(store, c, at);
+        const timestamp = iso(at);
+        let id: string;
+        if (action) {
+          id = c.req.param('id')!;
+          const task = findTask(sql, id, userId);
+          if (!task.both_active || task[commands[action].by] !== userId) throw new ApiError('forbidden');
+          const replay = op.read(sql);
+          if (replay) return replay;
+          applyCommand(sql, task, action, body, userId, timestamp);
+        } else {
+          const assignee = field(body.assignee_id, 'assignee_id');
+          if (assignee === userId) invalid('assignee_id');
+          if (!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [assignee])) throw new ApiError('not_found');
+          const replay = op.read(sql);
+          if (replay) return replay;
+          const title = taskText(body.title, 'title', 160);
+          const description = taskText(body.description === undefined ? '' : body.description, 'description', 4096, true);
+          id = 'task_' + ulid();
+          sql.run(`INSERT INTO member_tasks (id,issuer_id,assignee_id,title,description,status,created_at,updated_at)
+            VALUES (?,?,?,?,?,'assigned',?,?)`, [id, userId, assignee, title, description, timestamp, timestamp]);
+        }
+        const task = findTask(sql, id, userId);
+        sql.run(`INSERT INTO audit (id,actor,action,target,detail_json,at) VALUES (?,?,?,?,?,?)`,
+          ['aud_' + ulid(), userId, 'member_task.' + (action ?? 'create'), id,
+            JSON.stringify({revision:task.revision, delivery_version:task.delivery_version}), timestamp]);
+        return op.complete(sql, {status: action ? 200 : 201, payload: detail(sql, store, task, userId)});
+      });
+    };
+  }
+  app.post(base, write());
+  for (const action of Object.keys(commands) as Command[]) app.post(base + '/:id/' + action, write(action));
+}

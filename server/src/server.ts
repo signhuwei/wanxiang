@@ -8,6 +8,7 @@ import pkg from '../package.json';
 import { ApiError } from './api';
 import { agentArtifactRoutes, AGENT_ARTIFACT_DOWNLOAD_PATH, AGENT_ARTIFACT_UPLOAD_PATH } from './agent-artifacts';
 import { artifactDeliveryRoutes } from './artifact-delivery';
+import { memberTaskRoutes } from './member-tasks';
 import { authRoutes } from './auth';
 import { billingRoutes } from './billing';
 import { capabilityRoutes } from './capability-contracts';
@@ -104,6 +105,7 @@ export async function createServer(opts: Options) {
       onError: (c) => c.json({ error: new ApiError('invalid', { fields: ['body'] }).body() }, 422) });
     const issueBody = limitedBody(4_400_000);
     const smallBody = limitedBody(8192);
+    const memberTaskBody = limitedBody(131072);
     const capabilityBody = limitedBody(65536);
     const capabilityWrite = /^\/v1\/(?:contract\/configuration(?:\/preview)?|platform\/(?:contract-templates|capability-contracts\/[^/]+(?:\/preview)?))$/;
     // Artifact upload routes check authorization before reading their own bounded body.
@@ -113,6 +115,7 @@ export async function createServer(opts: Options) {
         || TOOL_ARTIFACT_UPLOAD_PATH.test(c.req.path));
     app.use('/v1/*', (c, next) => {
       if (c.req.method === 'POST' && c.req.path === '/v1/edge/issues') return issueBody(c,next);
+      if (c.req.method === 'POST' && /^\/v1\/member-tasks(?:\/|$)/.test(c.req.path)) return memberTaskBody(c, next);
       if (isRawUpload(c)) return next();
       const isWrite = c.req.method === 'POST' || c.req.method === 'PUT';
       return isWrite && (capabilityWrite.test(c.req.path) || /^\/v1\/(?:platform\/)?policy\//.test(c.req.path)) ? capabilityBody(c, next) : smallBody(c, next);
@@ -139,6 +142,7 @@ export async function createServer(opts: Options) {
     personalLoginTokenRoutes(app, store, management);
     registrationRoutes(app, store, management);
     tenantRoutes(app, store, management);
+    memberTaskRoutes(app, store, management);
     issueRoutes(app, store, management);
     platformRoutes(app, store, management);
     modelPoolRoutes(app, store, management);

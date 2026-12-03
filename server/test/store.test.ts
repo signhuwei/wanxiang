@@ -26,7 +26,7 @@ test('migrations persist version, WAL mode and independent tenant databases', as
     expect(db.system.all('SELECT user_id FROM platform_admins')).toEqual([{ user_id: a.userId }]);
     const first = db.tenant(a.tenantId);
     expect(first.get('PRAGMA journal_mode')).toEqual({ journal_mode: 'wal' });
-    expect(first.get('PRAGMA user_version')).toEqual({ user_version: 27 });
+    expect(first.get('PRAGMA user_version')).toEqual({ user_version: 28 });
     // 006_lease_overage：整表重建后索引还在，CHECK 放开到包含 overage_pending 但仍拒绝别的字符串
     expect(first.get("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ledger_by_kind_and_at'"))
       .toEqual({ name: 'ledger_by_kind_and_at' });
@@ -78,6 +78,7 @@ test('existing contract rows migrate intact without becoming signed entitlements
     const tenant = db.tenant(tenantId);
     expect(tenant.get('SELECT revision, seat_limit, allowed_models_json, platform_revision, tenant_revision, quota_distribution FROM contract'))
       .toEqual({ revision: 2, seat_limit: 34, allowed_models_json: '["old_model"]', platform_revision: 0, tenant_revision: 0, quota_distribution: 1 });
+    expect(tenant.all('SELECT id FROM member_tasks')).toEqual([]);
     expect(tenant.all('SELECT revision FROM platform_contracts')).toEqual([]);
     expect(tenant.all('SELECT revision FROM tenant_configurations')).toEqual([]);
     expect(tenant.all('SELECT revision FROM policy_signatures')).toEqual([]);

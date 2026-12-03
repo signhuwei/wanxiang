@@ -23,6 +23,9 @@ v0.15 的合约模板、平台合约、租户配置和有效投影见[能力合�
 | 表 | 主要字段 |
 | --- | --- |
 | `members` | user_id、role、group_id、status、quota_milli（null 为不限） |
+| `member_tasks` | 人工派工的发起人、接收人、标题、说明、状态、当前任务修订和交付版号 |
+| `member_task_deliveries` | 以任务及版号为主键，记录该版交付的原文、SHA-256、时间和退回理由 |
+| `member_task_receipts` | 每任务一张收据，外键绑定具体交付版本，记录签收人和签收时间。签收和任务状态在同一事务提交 |
 | `groups` | id、name、parent_id、quota_milli |
 | `contract` | revision、seat_limit、allowed_agents_json、agent_release_pins_json、allowed_models_json、lease_minutes、lease_budget_milli、visibility_json、updated_by、updated_at |
 | `ledger` | id、kind（`topup`、`reserve`、`settle`、`release`、`adjust`、`overage_pending`）、amount_milli、user_id、lease_id、request_ref、by、at、note |

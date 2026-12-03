@@ -93,6 +93,23 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 
 审计按 `at` 倒序，再按 `id` 倒序。记录返回 `id`、`actor`、`action`、`target`、`at`、`revision: 1` 和 `actions: ["read"]`。列表和 `/me` 通过 `read_audit` 声明入口权限。读取台账不新增审计记录。详情字段、备注和对话内容不进入返回值或搜索范围。
 
+## 成员派工与签收
+
+租户内的有效成员可以把一项人工任务派给另一位有效成员。任务只对发起人和接收人可见。网页入口为 `/#/tenant/work`。接收人离线时任务保存在租户库，下次登录即可查看。流程全程使用成员身份，模型和额度没有参与。
+
+| 方法 | 路径 | 参数和结果 |
+| --- | --- | --- |
+| GET | `/member-tasks/recipients` | 按通用分页查可派工的其他成员，只返回标识、显示名、修订及动作。 |
+| GET | `/member-tasks` | 通用分页。`box=inbox` 为收到的任务，`box=sent` 为发出的任务，省略时返回本人两种任务。列表通过 `create_member_task` 授权派工。 |
+| POST | `/member-tasks` | `{assignee_id,title,description?}`，持久化后返回 201 与任务详情。标题必填，最多 160；说明可空，最多 4096。 |
+| GET | `/member-tasks/:id` | 返回双方、标题、说明、状态、任务修订、交付版本、各版文本及摘要、退回理由和最终收据。其他成员或其他租户查询同一 ID 得到 404。 |
+| POST | `/member-tasks/:id/claim` | 接收人提交 `{revision}` 接单，状态从 `assigned` 变为 `working`。 |
+| POST | `/member-tasks/:id/deliver` | 接收人提交 `{revision,content}`，状态从 `working` 变为 `submitted`。每次交付固定一版正文和其 UTF-8 字节的 SHA-256。正文必填，最多 16384。 |
+| POST | `/member-tasks/:id/return` | 发起人提交 `{revision,delivery_version,reason}` 退回当前待验版，状态变为 `working`，原文及退回理由保留。理由必填，最多 1024。 |
+| POST | `/member-tasks/:id/accept` | 发起人提交 `{revision,delivery_version}` 签收当前待验版。同一租户数据库事务写入唯一签收收据和 `accepted` 状态。收据记录版本、内容摘要、签收人及时间。 |
+
+任务修订随操作递增；交付版号从首次交付的 1 起递增。更新操作均返回 200 和详情，参与者没有对应身份权限时返回 403，状态、任务修订或交付版号冲突时返回 409。列表和详情按当前调用者返回 `actions`。一方成员停用后，当事人失去租户访问权，另一方可读历史；任务写入及旧写请求重放均须双方仍然有效。文本上限按 UTF-16 码元计，必填项须有非空白内容。字符须为有效 Unicode 且不能含 NUL。请求体超过 128 KiB 返回 422。连接中断后可用同一 `Idempotency-Key` 和相同请求重试。重放后可再读取详情确认当前状态。
+
 ## 监察
 
 | 方法 | 路径 | 说明 |
