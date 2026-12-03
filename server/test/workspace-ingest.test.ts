@@ -78,7 +78,10 @@ test('replayed and resumed sessions keep a stable assignment, optional hints cor
     const root = {workspace:{root_hash:a,name:'OneX'},cwd_hash:b,agent:'codex'};
     await send(1,'old','session_start',{agent:'deepseek-desktop',cwd_hash:b});
     expect(space('old')?.workspace_id).toBeNull();
+    const revision = () => db.get<{revision:number}>("SELECT revision FROM agent_sessions WHERE id='old'")!.revision;
+    const before = revision();
     await send(3,'new','session_start',root);
+    expect(revision()).toBe(before + 1);
     const ws = space('new')!.workspace_id;
     expect(ws).toMatch(/^wsp_[a-f0-9]{32}$/);
     expect(space('old')).toEqual({workspace_id:ws,workspace_source:'corroborated_cwd_hash'});

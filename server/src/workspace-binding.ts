@@ -31,7 +31,7 @@ export function workspacePayload(kind: string, payload: Record<string, unknown>)
 
 type Location = {id: string; canonical_root_hash: string | null};
 
-export function bindWorkspace(sql: Transaction, device: string, user: string, session: string, kind: string, payload: Record<string, unknown>) {
+export function bindWorkspace(sql: Transaction, device: string, user: string, session: string, kind: string, payload: Record<string, unknown>, mode: 'ingest' | 'backfill' = 'ingest') {
   if (kind !== 'session_start' && kind !== 'session_resume') return;
   const explicit = Object.hasOwn(payload, 'workspace');
   const hint = payload.workspace as {root_hash:string; name?:string} | null | undefined;
@@ -73,6 +73,6 @@ export function bindWorkspace(sql: Transaction, device: string, user: string, se
     const source = explicit ? 'edge_root' : trusted ? 'legacy_cwd_hash' : 'corroborated_cwd_hash';
     sql.run('UPDATE agent_sessions SET workspace_id=?,workspace_source=? WHERE id=?', [id,source,session]);
   }
-  sql.run("UPDATE agent_sessions SET workspace_id=?,workspace_source='corroborated_cwd_hash' WHERE device_id=? AND user_id=? AND workspace_id IS NULL AND workspace_source IS NULL AND workspace_legacy_hash IN (SELECT root_hash FROM workspace_locations WHERE workspace_id=?)",
-    [id,device,user,id]);
+  sql.run("UPDATE agent_sessions SET workspace_id=?,workspace_source='corroborated_cwd_hash',revision=revision+? WHERE device_id=? AND user_id=? AND workspace_id IS NULL AND workspace_source IS NULL AND workspace_legacy_hash IN (SELECT root_hash FROM workspace_locations WHERE workspace_id=?)",
+    [id,mode === 'ingest' ? 1 : 0,device,user,id]);
 }

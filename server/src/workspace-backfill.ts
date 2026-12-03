@@ -22,7 +22,7 @@ export function backfillWorkspaces(db: Database, sql: Transaction) {
   const flush = () => {
     if (selected && !conflict) {
       const {row,payload} = selected;
-      bindWorkspace(sql,row.device_id,row.user_id,row.session_id,row.kind,payload);
+      bindWorkspace(sql,row.device_id,row.user_id,row.session_id,row.kind,payload,'backfill');
     }
   };
   for (const row of starts.iterate()) {
