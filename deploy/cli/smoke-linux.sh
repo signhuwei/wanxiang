@@ -18,5 +18,6 @@ for i in {1..30}; do
   sleep 0.2
 done
 "$bin/onex" status
+[[ $("$bin/onex" cave status) == '请先用 onex login 登录本机设备。' ]]
 "$bin/onex" shutdown
 wait "$pid"

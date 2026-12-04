@@ -23,13 +23,14 @@ jobs:
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/bun" "bun@$(cat deploy/bun-version)"
           export PATH="$RUNNER_TEMP/bun/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/bun/node_modules/.bin" >> "$GITHUB_PATH"
           test "$(bun --version)" = "$(cat deploy/bun-version)"
           (cd server && bun install --frozen-lockfile)
           bun --no-env-file test server/test tests/e2e/fake-upstream deploy/compose
           (cd server/web/tests && bun install --frozen-lockfile && bun test)
           bun test ./desktop-ui/tests
       - name: Run all Edge workspace tests
-        run: cargo test --manifest-path edge/Cargo.toml --workspace --locked
+        run: cargo test --manifest-path edge/Cargo.toml --workspace --locked --no-fail-fast
   linux-cli:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
