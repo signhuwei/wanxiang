@@ -1,11 +1,11 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { receiveArtifact } from '../src/artifact-upload';
+import * as artifactUpload from '../src/artifact-upload';
 import { MemoryPresence } from '../src/presence';
 import { DOCKER_RELEASE_FORMAT, DOCKER_RELEASE_PLATFORM, manifestBytes, signManifest } from '../src/release-package';
 import { releasePaths } from '../src/release-store';
@@ -22,7 +22,7 @@ test('a stalled upload expires at its configured deadline and removes the partia
     start(controller) { controller.enqueue(new Uint8Array([1])); },
   });
   try {
-    await expect(receiveArtifact({ body, headers: new Headers() }, path, 2, undefined, 25))
+    await expect(artifactUpload.receiveArtifact({ body, headers: new Headers() }, path, 2, undefined, 25))
       .rejects.toMatchObject({ detail: { reason: 'upload_timed_out' } });
     expect(existsSync(path)).toBe(false);
   } finally {
@@ -189,8 +189,15 @@ test('Docker release records gate formats and keep rollout status available duri
     expect((await call(releases, 'POST', manifest)).status).toBe(200);
     expect((await call(releases, 'POST', signManifest(privateKey, { ...artifact, image_id: 'sha256:' + 'e'.repeat(64) }))).status).toBe(409);
     expect((await call(detail + '/artifact', 'PUT', new Blob(['wrong'.repeat(8)]))).status).toBe(422);
-    const uploaded = await call(detail + '/artifact', 'PUT', new Blob([encrypted]));
-    expect(await uploaded.json()).toMatchObject({ format: DOCKER_RELEASE_FORMAT, platform: DOCKER_RELEASE_PLATFORM, image_id, actions: ['read', 'deploy'] });
+    const receiver = spyOn(artifactUpload, 'receiveArtifact');
+    try {
+      const uploaded = await call(detail + '/artifact', 'PUT', new Blob([encrypted]));
+      expect(await uploaded.json()).toMatchObject({ format: DOCKER_RELEASE_FORMAT, platform: DOCKER_RELEASE_PLATFORM, image_id, actions: ['read', 'deploy'] });
+      expect(receiver).toHaveBeenCalledTimes(1);
+      expect(receiver.mock.calls[0][4]).toBe(60 * 60_000);
+    } finally {
+      receiver.mockRestore();
+    }
     expect(await Bun.file(paths.artifact(candidate, DOCKER_RELEASE_FORMAT)).text()).toBe(encrypted);
     expect(existsSync(paths.artifact(candidate))).toBe(false);
 

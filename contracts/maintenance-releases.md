@@ -35,7 +35,7 @@ sha256:<image-id>
 | `GET /v1/platform/server-releases` | `q`、`cursor`、`limit` 服务端分页 |
 | `POST /v1/platform/server-releases` | 签名清单，首次登记 201，相同提交和摘要重试 200 |
 | `GET /v1/platform/server-releases/{commit}` | 校验状态、大小、摘要、最近部署结果、可用操作 |
-| `PUT /v1/platform/server-releases/{commit}/artifact` | 原始制品，服务器验证大小和 SHA-256，匹配后保存 |
+| `PUT /v1/platform/server-releases/{commit}/artifact` | 原始制品，服务器验证大小和 SHA-256，匹配后保存。Docker 加密镜像限 256 MiB，从开始接收请求体起计时，须在 60 分钟内传完。超时返回 HTTP 422 和 `upload_timed_out`，重试须从头上传同一份密文 |
 | `POST /v1/platform/server-releases/{commit}/deploy` | `{expected_commit}` 与必需的 `Idempotency-Key`，返回 202 和任务 |
 | `GET /v1/platform/server-rollouts/{id}` | 任务状态、发起人、起止时间、失败码和实际运行版本 |
 
