@@ -70,6 +70,8 @@ sha256:<image-id>
 
 WorkBuddy、DeepSeek Harness Desktop、Claude Desktop 和 Codex Desktop 的原厂安装包可登记、校验并缓存。平台与 Edge 共读 `server/src/desktop-qualifications.json`，按 Agent、版本、系统、架构、字节数和 SHA-256 匹配原生验收结果。匹配合格且已有完整缓存的发行可由管理员激活。其余发行返回 `qualification_required: true` 并允许管理员下载测试。macOS ARM64 的 WorkBuddy 5.3.8 已通过原厂模型菜单和双任务独立入账验收。macOS ARM64 的 DeepSeek Harness Desktop 0.2.1-rc.3 已通过原厂进程、会话冷恢复和本机回环上游计费测试。
 
+WorkBuddy 每个系统、架构和制品摘要分别验收。共享资格清单在 `qualified` 之外记录 `workbuddy_model_policy.builtin_models_disabled` 和 `automatic_mode_disabled`。Server 发放与 Edge 启动均要求三项为真，缺项按未通过处理。前者要求员工无法选择厂商内置模型，后者覆盖 Auto 和厂商自动路由档位。取得普通账号通用资格须在普通账号原厂窗口验证两项约束；仅对企业测试成员生效的策略不能用于开放全员发行。
+
 桌面包分段上传沿用 PUT，传 `?part=<从 0 起的段号>&revision=<当前修订>`，段大小取发行返回的 `part_bytes`（32 MiB），最后一段取余数，桌面整包最多 768 MiB。待分段齐全返回 202；合并后完成整包大小、SHA-256 和容器标记校验返回 200。同段可重传。校验完成前，文件不能下载。
 
 

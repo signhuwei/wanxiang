@@ -40,5 +40,40 @@
     2
   ],
   "production_qualified": false,
-  "model_policy": "With only onex-qa allowed at launch, the vendor picker accepted Hy4 flash and displayed it as selected. No inference request was sent to the built-in model. The private models.json had become an array containing only the onex-qa entry. Enterprise policy was not exercised."
+  "model_policy": "With only onex-qa allowed at launch, the vendor picker accepted Hy4 flash and displayed it as selected. No inference request was sent to the built-in model. The private models.json had become an array containing only the onex-qa entry. Enterprise policy was not exercised.",
+  "ordinary_account_picker": {
+    "environment": "macOS arm64 signed vendor GUI, isolated ordinary account profile. A local QA folder was explicitly selected via the desktop folder picker. No prompt was sent during this experiment.",
+    "user_models_json": {
+      "defined_model": "onex-qa",
+      "availableModels": [
+        "onex-qa"
+      ]
+    },
+    "project_models_json": {
+      "relative_path": ".codebuddy/models.json",
+      "defined_model": "onex-project-qa",
+      "availableModels": [
+        "onex-project-qa"
+      ]
+    },
+    "workspace_selector": "workspace",
+    "project_model_visible": false,
+    "user_model_visible": true,
+    "confirmed_picker_selections": [
+      "均衡",
+      "极致",
+      "Hy4 flash",
+      "快速",
+      "onex-qa"
+    ],
+    "builtin_models_disabled": false,
+    "automatic_mode_disabled": false,
+    "accessibility_probe": {
+      "selected_model": "onex-qa",
+      "enabled_automatic_tiers": 3,
+      "enabled_builtin_models": 16,
+      "enabled_configuration_entries": 1,
+      "contract_only_check": "failed"
+    }
+  }
 }

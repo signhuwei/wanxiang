@@ -25,14 +25,29 @@ export function artifactFormat({ agent, os, arch }: { agent: string; os: string;
   if (os === 'darwin' && (arch === 'arm64' || (arch === 'x64' && agent === 'workbuddy'))) return 'dmg';
   return null;
 }
+type DesktopQualification = {
+  agent: string;
+  qualified: boolean;
+  workbuddy_model_policy?: {
+    builtin_models_disabled?: boolean;
+    automatic_mode_disabled?: boolean;
+  };
+};
+
+export function isDesktopBuildQualified(build: DesktopQualification) {
+  const policy = build.workbuddy_model_policy;
+  return build.qualified && (build.agent !== 'workbuddy'
+    || (policy?.builtin_models_disabled === true && policy.automatic_mode_disabled === true));
+}
+
 export function hasDesktopRuntime(agent: string, os: string, arch: string) {
-  return desktopBuilds.some(build => build.qualified && build.agent === agent && build.os === os && build.arch === arch);
+  return desktopBuilds.some(build => isDesktopBuildQualified(build) && build.agent === agent && build.os === os && build.arch === arch);
 }
 
 type ReleaseIdentity = Pick<AgentPin, 'agent' | 'version' | 'os' | 'arch' | 'sha256' | 'size'>;
 
 function matchingBuild(release: ReleaseIdentity) {
-  return desktopBuilds.find(build => build.qualified && build.agent === release.agent && build.version === release.version
+  return desktopBuilds.find(build => isDesktopBuildQualified(build) && build.agent === release.agent && build.version === release.version
     && build.os === release.os && build.arch === release.arch && build.size === release.size && build.sha256 === release.sha256);
 }
 
@@ -53,7 +68,7 @@ export type AgentPolicy = { allowed_agents_json: string; agent_release_pins_json
 export type DesktopCapabilities = { macDesktop?: boolean; windowsDeepseekDesktop?: boolean; windowsWorkbuddyDesktop?: boolean; codexDesktop?: boolean; claudeDesktop?: boolean; desktopReleaseSha256?: string[] };
 export const allDesktopCapabilities: DesktopCapabilities = {
   macDesktop: true, windowsDeepseekDesktop: true, windowsWorkbuddyDesktop: true, codexDesktop: true, claudeDesktop: true,
-  desktopReleaseSha256: desktopBuilds.filter(build => build.qualified).map(build => build.sha256),
+  desktopReleaseSha256: desktopBuilds.filter(isDesktopBuildQualified).map(build => build.sha256),
 };
 
 export function artifactPath(dataDir: string, sha256: string) {

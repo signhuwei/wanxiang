@@ -73,7 +73,7 @@ v2 沿用 S3 的 JSONL 可见消息筛选规则。设备端回归覆盖按原生
 | 同一原包，加载当前 OneX 模型与任务适配器 | 原厂窗口打开，后台进程在就绪前以退出码 1 结束。适配器依赖的 `main/initialize.js` 已从新版原包移除。 |
 | 隔离副本仅调整模块路径 | 改为读取 `main/server.js` 和 `main/sidecar-manager.js` 后，原先按名称取得的 `DaemonServer` 为 `undefined`，后台仍在绑定任务接口前退出。 |
 
-5.11.3 继续作为未启用候选。下一轮先恢复受管模型限制和按任务签发凭据，再在测试租户按上方双任务流程验证两个原生任务、各自的回流、用量和账本扣款。本次未产生可用于验收的任务或计费记录。
+首次未登录探测只验证了新版入口变化。随后使用公开接口及普通账号完成了下面的双任务和模型选择器验收。
 
 新版原厂启动时会清理旧 WorkBuddy 的 macOS 深链注册。本次在启动前记录了 `workbuddy://` 的 Bundle ID 和应用路径，关闭测试窗口并卸载镜像后重新登记原 OneX 5.3.8 副本，复核两项均已恢复。
 
@@ -87,7 +87,9 @@ Mac 双任务测试为 `original_mac_workbuddy_native_prompt_roundtrip`，须提
 
 **模型限制未通过。** OneX 启动时在私有 `models.json` 的 `availableModels` 中只列入 `onex-qa`。登录后的原厂窗口可从 `onex-qa` 切换到内置 `Hy4 flash`，选择器确认切换成功。此项未向腾讯内置模型发送推理请求。运行后配置文件为只含自定义模型条目的数组，原厂模型仍在菜单中。5.11.3 维持 `qualified: false`，生产 macOS arm64 继续使用 5.3.8。
 
-腾讯企业版支持按成员限定可用模型。下一项验收是在指定测试成员上核对内置模型、自动模式和个人添加入口的限制，同时确认 OneX 的本机模型在新任务、旧任务和应用重启后仍能完成已归属的请求。企业目录模型与本机按启动签发的模型凭据能否配合，尚待实机验证。[腾讯企业模型管理](https://cloud.tencent.com/document/product/1831/134418) · [WorkBuddy 客户端模型配置](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model)
+**普通账号的项目级配置也未通过。** 在同一签名构建的新隔离目录里，用户级配置只列 `onex-qa`，项目的 `.codebuddy/models.json` 只列另一个标记模型 `onex-project-qa`。从任务页通过「选择分组 → 选择本地文件夹」绑定测试目录，确认目录选择器显示 `workspace`。此时原厂模型菜单仍显示 `onex-qa`，项目模型条目未出现。依次选择「均衡」「极致」「Hy4 flash」「快速」并逐次读回选中值，最后切回 `onex-qa`。只读菜单探针另识别到 3 个可选自动档、16 个可选内置模型和 1 个可用模型配置入口。该项实验未发送推理请求。项目级优先级见腾讯的 CLI 文档，受测 Desktop 选择器未采用该配置。[模型配置的适用范围](https://www.workbuddy.cn/docs/cli/models) · [普通账号验收回执](../../../tests/e2e/member-work/portability/workbuddy-5.11.3-observed.json)
+
+在已登录的 macOS 原厂测试窗口展开模型菜单后，可运行 `swift tests/e2e/workbuddy/model-picker.swift <PID> <测试副本的绝对.app路径> onex-qa` 检查这一时刻可选的模型。正式验收还须核对新任务、恢复的旧任务、重启与定时任务的实际路由，确保厂商默认档及回退路径均无法调用合约以外的模型。腾讯企业版另提供按成员限定可用模型的策略，生效范围限于企业成员。[WorkBuddy 模型与回退行为](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) · [腾讯企业模型管理](https://cloud.tencent.com/document/product/1831/134418)
 
 ## Windows x64 5.3.8 验收
 
@@ -97,4 +99,4 @@ Windows Edge 从 SHA-256 固定的 NSIS 提取原厂 EXE 和 ASAR，并在启动
 
 Windows SaaS 5.3.8 通过原厂自定义模型和命令 Hook 接入本机 Router。隔离窗口的实测中，原厂先用独立的会话 ID 发出 `conversation_topic` 标题请求，然后才用任务自己的会话 ID 发出主请求。提交 Hook 只提供原生会话，结束 Hook 的 `generation_id` 对应模型消息 ID。拒绝未登记的标题请求后，原厂窗口仍能显示主回复。
 
-Windows Edge 据提交 Hook 登记的私有会话和首笔模型请求所携带的轮次 ID 归属用量。标题请求、缺少登记的请求和旧轮次重放在转发前拒绝。Windows 发行仍须核对原厂模型菜单权限、双任务回流和 Server 结算，才能启用生产发行。
+Windows Edge 据提交 Hook 登记的私有会话和首笔模型请求所携带的轮次 ID 归属用量。标题请求、缺少登记的请求和旧轮次重放在转发前拒绝。Windows 5.3.8 曾登记为合格，现有回执缺少独立的内置模型和自动档禁用证据。本功能分支将该固定 NSIS 转为待验，Windows 发放与受管启动须重新取得两项证据。

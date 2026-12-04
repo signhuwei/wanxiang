@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { hasDesktopRuntime, qualifiedDesktopRelease } from '../src/agent-catalog';
+import { allDesktopCapabilities, hasDesktopRuntime, isDesktopBuildQualified, qualifiedDesktopRelease } from '../src/agent-catalog';
 import builds from '../src/desktop-qualifications.json';
 
 test('native runtime qualification follows the exact approved build', () => {
@@ -42,6 +42,26 @@ test('only the accepted Apple Silicon WorkBuddy 5.3.8 image is eligible', () => 
   expect(qualifiedDesktopRelease({ ...build, arch: 'x64' })).toBeFalse();
   expect(qualifiedDesktopRelease({ ...build, version: '5.3.9' })).toBeFalse();
   expect(qualifiedDesktopRelease({ ...build, sha256: 'f'.repeat(64) })).toBeFalse();
+});
+
+test('WorkBuddy requires both model policy checks even when the release is marked qualified', () => {
+  const candidate = builds.find(row => row.sha256 === 'f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639')!;
+  expect(qualifiedDesktopRelease(candidate)).toBeFalse();
+  expect(isDesktopBuildQualified({ ...candidate, qualified: true })).toBeFalse();
+  for (const workbuddy_model_policy of [undefined, {}, { automatic_mode_disabled: true },
+    { builtin_models_disabled: true }, { builtin_models_disabled: false, automatic_mode_disabled: true },
+    { builtin_models_disabled: true, automatic_mode_disabled: false }]) {
+    expect(isDesktopBuildQualified({ ...candidate, qualified: true, workbuddy_model_policy })).toBeFalse();
+  }
+  const policy = { builtin_models_disabled: true, automatic_mode_disabled: true };
+  expect(isDesktopBuildQualified({ ...candidate, qualified: false, workbuddy_model_policy: policy })).toBeFalse();
+  expect(isDesktopBuildQualified({ ...candidate, qualified: true, workbuddy_model_policy: policy })).toBeTrue();
+  expect(hasDesktopRuntime('workbuddy', 'win32', 'x64')).toBeFalse();
+  const windows = builds.find(row => row.agent === 'workbuddy' && row.os === 'win32')!;
+  for (const pending of [candidate, windows]) {
+    expect(qualifiedDesktopRelease(pending)).toBeFalse();
+    expect(allDesktopCapabilities.desktopReleaseSha256).not.toContain(pending.sha256);
+  }
 });
 
 test('staged native builds retain their exact vendor identity without granting runtime access', () => {

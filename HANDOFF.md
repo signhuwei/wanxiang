@@ -6,7 +6,7 @@
 
 Apple Silicon 上对官方 Claude Code 2.1.336、Codex 0.174.0、Kimi Code 2.9.0 分别验证了原生会话查询洞天进度及撤权。Codex 另有任务委派、用量和交付签收回执。新 Edge 按原厂二进制摘要匹配这些动作，原 rc61 Edge 仍沿用其发布时的资格表。桌面 Agent 的 GUI、会话与计量另按各平台的精确制品验收。[进度回执](tests/e2e/member-work/portability/progress-observed.json) · [委派回执](tests/e2e/member-work/native-delegation-0.174.0-observed.json) · [桌面资格](server/src/desktop-qualifications.json)
 
-本轮在同一台 Apple Silicon Mac 用各自的隔离 profile 复验四款新版原厂桌面。Codex Desktop `26.1123.101703` 通过 GUI 和 daemon 双重启、同一会话回流及结算。DeepSeek Harness `0.2.2-rc.5` 可跳过个人登录，已通过受管启动、原生恢复和实际扣款。两者按精确的 Mac 安装包开放。Claude Desktop `18.35363.0` 的 3P Code 窗口可问答、重开续聊，企业设备策略锁定待验。WorkBuddy `5.11.3` 已通过原厂自定义模型与 Hook 完成两个任务的监察回流和按会话结算。登录后仍能从合约模型切换到内置模型，生产继续使用已验收的 `5.3.8`。[双任务验收](docs/specs/agents/workbuddy.md#5113-公开接口适配进展)Windows 的新 DeepSeek、WorkBuddy 候选各自等待 Windows 真机回流与结算验收。[桌面验收明细](docs/specs/tooth-agent-portability.md#rc63-本机桌面验收2026-12-04)
+本轮在同一台 Apple Silicon Mac 用各自的隔离 profile 复验四款新版原厂桌面。Codex Desktop `26.1123.101703` 通过 GUI 和 daemon 双重启、同一会话回流及结算。DeepSeek Harness `0.2.2-rc.5` 可跳过个人登录，已通过受管启动、原生恢复和实际扣款。两者按精确的 Mac 安装包开放。Claude Desktop `18.35363.0` 的 3P Code 窗口可问答、重开续聊，企业设备策略锁定待验。WorkBuddy `5.11.3` 已通过原厂自定义模型与 Hook 完成两个任务的监察回流和按会话结算。普通账号绑定测试工作区后仍能选用内置模型和自动档，生产继续使用已验收的 `5.3.8`。[双任务验收](docs/specs/agents/workbuddy.md#5113-公开接口适配进展)。Windows 的新 DeepSeek、WorkBuddy 候选各自等待 Windows 真机回流与结算验收。[桌面验收明细](docs/specs/tooth-agent-portability.md#rc63-本机桌面验收2026-12-04)
 
 向指定原会话追加消息、多人多 Agent 在洞天话题中自动接收消息，已分别列入后续开发与双机验收。[工作安排](docs/plan/workspace-return-infra.md#原会话追加与洞天群聊)
 
