@@ -83,7 +83,11 @@ v2 沿用 S3 的 JSONL 可见消息筛选规则。设备端回归覆盖按原生
 
 OneX 已为上述精确 DMG 增加候选适配，使用私有 profile 的自定义模型配置与原厂 `UserPromptSubmit`、`Stop` 命令 Hook，按原生会话及请求标识核对用量。原厂窗口通过 OneX 构造的启动配置运行，主进程日志出现 `[MainBootstrap] daemon ready`。模型配置使用独立的本机路由凭据。5.3.8 继续使用原有适配。[腾讯模型配置](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) · [腾讯 Hook 文档](https://www.workbuddy.cn/docs/cli/hooks)
 
-Mac 双任务测试为 `original_mac_workbuddy_native_prompt_roundtrip`，须提供只读挂载的官方 DMG 和应用路径（环境变量同签名测试），并以 `ONEX_WORKBUDDY_QA_ONEXD` 指定本机构建的 Hook 程序。先记录原有 `workbuddy://` 关联并在测试后恢复。需要交互登录时设置 `ONEX_WORKBUDDY_QA_MANUAL_START=1`，待登录完成并准备好发送任务，再创建测试输出中指定的 `start-tasks` 文件，随后开始每个任务的验收计时。在原厂窗口登录测试账号，选择测试模型，在两个独立任务内分别发送 `ONEX-QA-A` 和 `ONEX-QA-B`。测试核对两个不同 OneX 会话的用户消息、原厂回答及本地租约支出。生产放行另需验证企业策略能锁定合约模型，及两个任务分别进入测试租户的 Server 账本。
+Mac 双任务测试为 `original_mac_workbuddy_native_prompt_roundtrip`，须提供只读挂载的官方 DMG 和应用路径（环境变量同签名测试），并以 `ONEX_WORKBUDDY_QA_ONEXD` 指定本机构建的 Hook 程序。先记录原有 `workbuddy://` 关联并在测试后恢复。需要交互登录时设置 `ONEX_WORKBUDDY_QA_MANUAL_START=1`，待登录完成并准备好发送任务，再创建测试输出中指定的 `start-tasks` 文件，随后开始每个任务的验收计时。在原厂窗口登录测试账号，选择测试模型，在两个独立任务内分别发送 `ONEX-QA-A` 和 `ONEX-QA-B`。测试核对两个不同 OneX 会话的用户消息、原厂回答及本地租约支出。本机另以真实 OneX Server、onexd、测试租户和回环假上游验证了两个原生任务。监察中分别显示各自的提问与回复，两个会话各有一笔 12 个输入、5 个输出 token 的请求，各结算 2 毫块。WorkBuddy 会把系统上下文与用户输入写入同一条原生记录，采集器只上报用户正文。[双任务回执](../../../tests/e2e/member-work/portability/workbuddy-5.11.3-observed.json)
+
+**模型限制未通过。** OneX 启动时在私有 `models.json` 的 `availableModels` 中只列入 `onex-qa`。登录后的原厂窗口可从 `onex-qa` 切换到内置 `Hy4 flash`，选择器确认切换成功。此项未向腾讯内置模型发送推理请求。运行后配置文件为只含自定义模型条目的数组，原厂模型仍在菜单中。5.11.3 维持 `qualified: false`，生产 macOS arm64 继续使用 5.3.8。
+
+腾讯企业版支持按成员限定可用模型。下一项验收是在指定测试成员上核对内置模型、自动模式和个人添加入口的限制，同时确认 OneX 的本机模型在新任务、旧任务和应用重启后仍能完成已归属的请求。企业目录模型与本机按启动签发的模型凭据能否配合，尚待实机验证。[腾讯企业模型管理](https://cloud.tencent.com/document/product/1831/134418) · [WorkBuddy 客户端模型配置](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model)
 
 ## Windows x64 5.3.8 验收
 

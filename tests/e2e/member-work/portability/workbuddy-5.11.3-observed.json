@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-04",
+  "platform": "macOS arm64",
+  "agent": "workbuddy",
+  "version": "5.11.3.43806934",
+  "dmg_sha256": "f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639",
+  "environment": "Isolated OneX Server and onexd, synthetic tenant, signed vendor GUI, loopback test upstream. Exact build enabled only in the test catalog.",
+  "turns": [
+    {
+      "session_id": "abbe4d19-dfa6-5df7-a41c-418b3a48cb4f",
+      "prompt": "ONEX-QA-ALPHA",
+      "reply": "Hello from OneX.",
+      "visible_in_observe": true,
+      "usage": {
+        "model": "onex-qa",
+        "input_tokens": 12,
+        "output_tokens": 5,
+        "cost_milli": 2,
+        "status": "ok",
+        "settlement_status": "reconciled"
+      }
+    },
+    {
+      "session_id": "69710d04-daf2-5b2b-aeb6-280ab97da0e4",
+      "prompt": "ONEX-QA-BETA",
+      "reply": "Hello from OneX.",
+      "visible_in_observe": true,
+      "usage": {
+        "model": "onex-qa",
+        "input_tokens": 12,
+        "output_tokens": 5,
+        "cost_milli": 2,
+        "status": "ok",
+        "settlement_status": "reconciled"
+      }
+    }
+  ],
+  "ledger_settle_milli": [
+    2,
+    2
+  ],
+  "production_qualified": false,
+  "model_policy": "With only onex-qa allowed at launch, the vendor picker accepted Hy4 flash and displayed it as selected. No inference request was sent to the built-in model. The private models.json had become an array containing only the onex-qa entry. Enterprise policy was not exercised."
+}

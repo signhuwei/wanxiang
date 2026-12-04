@@ -1078,6 +1078,13 @@ async fn original_mac_workbuddy_native_prompt_roundtrip() -> anyhow::Result<()> 
         crate::workbuddy_turns::ModelBinding::NativePrompt), "requires native prompt release");
     let root = tempfile::Builder::new().prefix("onex-wb-qa-").tempdir_in("/private/tmp")?;
     let (state, addr, usage) = router_fixture(&release, None).await?;
+    if std::env::var_os("ONEX_WORKBUDDY_QA_MANUAL_START").is_some() {
+        state.lease.grant(&Lease {
+            id: "manual-qa".into(), re: None, lease_id: "manual-qa-lease".into(), seq: 2,
+            expires_at: format_ms(now_ms() + 3_600_000), budget_milli: 5_000_000,
+            model_budgets: Default::default(), commerce_plan_id: None,
+        })?;
+    }
     workbuddy_native_window_roundtrip(root, release, entry, state, addr, usage).await
 }
 

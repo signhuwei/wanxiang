@@ -324,9 +324,8 @@ fn visible(line: &[u8], id: &str, cwd: &Path) -> Option<(&'static str, Value, Op
         _ => return None,
     };
     let parts = row["content"].as_array()?.iter().filter(|b| b["type"] == block).filter_map(|b| b["text"].as_str());
-    // Windows 5.3.8 records its injected context in the same block as the visible user prompt.
-    #[cfg(windows)]
-    let parts = parts.filter_map(|text| if kind == "user_message" { windows_user_prompt(text) } else { Some(text) });
+    // WorkBuddy can prepend private runtime context to a native user message on macOS and Windows.
+    let parts = parts.filter_map(|text| if kind == "user_message" { visible_user_prompt(text) } else { Some(text) });
     let mut text = parts.collect::<Vec<_>>().join("\n");
     if text.is_empty() {
         return None;
@@ -344,16 +343,16 @@ fn visible(line: &[u8], id: &str, cwd: &Path) -> Option<(&'static str, Value, Op
     Some((kind, json!({"content":text,"sidechain":false,"truncated":truncated}), at))
 }
 
-#[cfg(windows)]
-fn windows_user_prompt(text: &str) -> Option<&str> {
-    const CONTEXT: &str = "<system-reminder data-role=\"user-context\">\n";
-    const QUERY: &str = "\n</system-reminder>\n<user_query>";
-    if let Some(wrapped) = text.strip_prefix(CONTEXT) {
-        let (_, prompt) = wrapped.split_once(QUERY)?;
-        prompt.strip_suffix("</user_query>")
-    } else {
-        Some(text)
+fn visible_user_prompt(text: &str) -> Option<&str> {
+    let mut remaining = text;
+    if !remaining.starts_with("<system-reminder data-role=") {
+        return Some(text);
     }
+    while remaining.starts_with("<system-reminder data-role=") {
+        let (_, rest) = remaining.split_once("</system-reminder>")?;
+        remaining = rest.trim_start();
+    }
+    remaining.strip_prefix("<user_query>")?.strip_suffix("</user_query>")
 }
 
 #[cfg(all(test, windows))]
@@ -372,15 +371,15 @@ fn workbuddy_visible_messages_accept_windows_drive_and_separator_variants() {
     assert!(visible(&serde_json::to_vec(&row).unwrap(), "task", workspace).is_none());
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[test]
-fn workbuddy_only_captures_the_visible_windows_prompt_from_a_context_block() {
+fn workbuddy_only_captures_the_visible_prompt_from_context_blocks() {
     let workspace = Path::new(r"C:\Users\qa\WorkBuddy\task");
     let prompt = "first line\n<user_query>quoted text</user_query>\nlast line";
     let mut row = json!({
         "type": "message", "sessionId": "task", "cwd": workspace, "role": "user",
         "content": [{"type": "input_text", "text":
-            format!("<system-reminder data-role=\"user-context\">\nprivate context\n</system-reminder>\n<user_query>{prompt}</user_query>")}]
+            format!("<system-reminder data-role=\"user-context\">\nprivate context\n</system-reminder>\n<system-reminder data-role=\"additional-data\">private time\n</system-reminder>\n<user_query>{prompt}</user_query>")}]
     });
     let (_, payload, _) = visible(&serde_json::to_vec(&row).unwrap(), "task", workspace).unwrap();
     assert_eq!(payload["content"], prompt);
