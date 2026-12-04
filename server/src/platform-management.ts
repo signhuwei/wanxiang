@@ -1,3 +1,4 @@
+import { agentReleasePushRoutes } from './agent-release-push';
 import type { SQLQueryBindings } from 'bun:sqlite';
 import type { Context, Hono } from 'hono';
 import { agentArtifactMaxBytes, DESKTOP_AGENT_PART_BYTES, artifactFormat, availableAgentArtifact, hasReleaseArtifacts, runtimeArtifact, managedAgents, officialArtifactSource, qualifiedDesktopRelease, releaseIdentity, requiresDesktopQualification } from './agent-catalog';
@@ -35,10 +36,11 @@ function change(sql: Transaction, table: string, row: RecordRow, where: string, 
 
 export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   channelLedgerRoutes(app, store, opts);
+  agentReleasePushRoutes(app, store, opts);
   const requirePlatform = (sql: Transaction, userId: string) => {
     if (!sql.get('SELECT 1 FROM platform_admins WHERE user_id = ?', [userId])) throw new ApiError('forbidden');
   };
-  function list(path: string, table: string, columns: string, search: string, order: string, action: typeof platformCreateActions[number], parent?: 'provider_id' | 'model_id',
+  function list(path: string, table: string, columns: string, search: string, order: string, action: typeof platformCreateActions[number], parent?: 'provider_id' | 'model_id' | 'agent',
     project: (row: RecordRow) => Record<string, SQLQueryBindings | string[] | boolean> = view) {
     app.get(path, (c) => {
       platformActor(store, c, opts.now());
@@ -47,18 +49,19 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
       const where = `WHERE instr(lower(${search}), lower(?)) > 0${filter ? ` AND ${parent} = ?` : ''}`;
       const params = filter ? [p.query, field(filter, parent!)] : [p.query];
       const { n } = store.system.get<{ n: number }>(`SELECT count(*) AS n FROM ${table} ${where}`, params)!;
-      return c.json(p.page(store.system.all<RecordRow>(`SELECT ${columns} FROM ${table} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
+      const orderBy = parent === 'agent' && filter ? 'id DESC' : order;
+      return c.json(p.page(store.system.all<RecordRow>(`SELECT ${columns} FROM ${table} ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
         [...params, p.limit, p.offset]).map(project), n, [action]));
     });
   }
 
   function register(entry: { path: string; table: string; columns: string; search: string; prefix: string; action: typeof platformCreateActions[number];
-    project?: (row: RecordRow) => Record<string, SQLQueryBindings | string[] | boolean>;
+    parent?: 'provider_id' | 'agent'; project?: (row: RecordRow) => Record<string, SQLQueryBindings | string[] | boolean>;
     listProject?: (row: RecordRow) => Record<string, SQLQueryBindings | string[] | boolean>;
     parse: (input: Input, row: RecordRow | null, sql: Transaction) => Record<string, SQLQueryBindings> }) {
     const path = `/v1/platform/${entry.path}`;
     const project = entry.project ?? view;
-    list(path, entry.table, entry.columns, entry.search, 'id', entry.action, entry.table === 'models' ? 'provider_id' : undefined, entry.listProject ?? project);
+    list(path, entry.table, entry.columns, entry.search, 'id', entry.action, entry.parent, entry.listProject ?? project);
     if (entry.project) app.get(`${path}/:id`, (c) => {
       platformActor(store, c, opts.now());
       const row = store.system.get<RecordRow>(`SELECT ${entry.columns} FROM ${entry.table} WHERE id = ?`, [c.req.param('id')]);
@@ -87,7 +90,10 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
         const stored = secret === undefined ? row : { ...row, secret_ciphertext: encryptProviderSecret(opts.masterKey!, id, secret) };
         if (previous && entry.table === 'providers') syncProviderChannel(sql, id, at);
         if (previous) change(sql, entry.table, stored, 'id = ?', [id]);
-        else add(sql, entry.table, stored);
+        else {
+          add(sql, entry.table, stored);
+          if (entry.table === 'agent_releases') sql.run('INSERT INTO manual_agent_releases(release_id) VALUES (?)',[id]);
+        }
         if (entry.table === 'providers') syncProviderChannel(sql, id, at, secret !== undefined);
         return { response: op.complete(sql, { status: previous ? 200 : 201, payload: project(row) }), changed: true };
       });
@@ -107,7 +113,7 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
         auth: auth == null ? null : enumField(auth, 'auth', ['x_api_key', 'bearer']),
         proxy: proxy == null || proxy === 'none' ? proxy ?? null : urlField(proxy, 'proxy') };
     } });
-  register({ path: 'models', table: 'models', columns: '*', search: "display_name || ' ' || upstream_name", prefix: 'mod', action: 'create_model',
+  register({ path: 'models', table: 'models', parent: 'provider_id', columns: '*', search: "display_name || ' ' || upstream_name", prefix: 'mod', action: 'create_model',
     // Pool fields are read-only and only included in the ledger.
     listProject: (row) => {
       const base = view(row);
@@ -129,8 +135,19 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
       return { provider_id, upstream_name, route_model, display_name: text(body, row, 'display_name'),
         context_window, max_output_tokens, status: status(body, row) };
     } });
-  register({ path: 'agent-releases', table: 'agent_releases', columns: '*',
-    search: "agent || ' ' || version || ' ' || os || ' ' || arch", prefix: 'rel', action: 'create_agent_release',
+  const releaseSearch = "agent || ' ' || version || ' ' || os || ' ' || arch";
+  app.get('/v1/platform/agent-families', (c) => {
+    platformActor(store, c, opts.now());
+    const p = pagination(c);
+    const groups = `FROM agent_releases GROUP BY agent HAVING max(instr(lower(${releaseSearch}), lower(?))) > 0`;
+    const total = store.system.get<{ n: number }>(`SELECT count(*) n FROM (SELECT agent ${groups})`, [p.query])!.n;
+    const rows = store.system.all<{ agent: string; release_count: number; active_count: number }>(
+      `SELECT agent, count(*) release_count, sum(status = 'active') active_count ${groups} ORDER BY agent LIMIT ? OFFSET ?`,
+      [p.query, p.limit, p.offset]);
+    return c.json(p.page(rows.map(row => ({ ...row, id: row.agent, actions: ['read'] })), total, ['create_agent_release']));
+  });
+  register({ path: 'agent-releases', table: 'agent_releases', parent: 'agent', columns: '*',
+    search: releaseSearch, prefix: 'rel', action: 'create_agent_release',
     project: (row) => {
       const release = { agent: String(row.agent), version: String(row.version), os: String(row.os),
         arch: String(row.arch), size: Number(row.size), sha256: String(row.sha256) };
@@ -143,6 +160,7 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
         format: artifactFormat(release),
         actions: ['read', 'update', 'upload_artifact', ...(runtime ? ['upload_runtime'] : []),
           ...(officialArtifactSource({ agent: String(row.agent), url: String(row.url) }) ? ['pull_artifact'] : []),
+          ...(row.status === 'active' && artifact_cached && (!runtime || runtime.artifact_cached) && !qualification_required ? ['push'] : []),
           ...(row.status === 'active' ? ['disable'] : artifact_cached && (!runtime || runtime.artifact_cached) && !qualification_required ? ['activate'] : [])] };
     },
     parse: (body, row, sql) => {
@@ -152,7 +170,8 @@ export function platformRoutes(app: Hono, store: Store, opts: ManagementOptions)
         agent: enumField(value(body, row, 'agent'), 'agent', managedAgents), version: text(body, row, 'version'),
         os: enumField(value(body, row, 'os'), 'os', ['darwin', 'linux', 'win32'] as const),
         arch: enumField(value(body, row, 'arch'), 'arch', ['arm64', 'x64'] as const),
-        url: urlField(value(body, row, 'url'), 'url'), sha256, size: number(body, row, 'size', 1), status: status(body, row),
+        url: urlField(value(body, row, 'url'), 'url'), sha256, size: number(body, row, 'size', 1),
+        status: enumField(value(body, row, 'status') ?? 'disabled', 'status', statuses),
       };
       if (next.size > agentArtifactMaxBytes(next.agent)) invalid('size');
       if (!artifactFormat(next)) invalid('os', 'arch');

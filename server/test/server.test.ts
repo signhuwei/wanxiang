@@ -1759,6 +1759,31 @@ test('statistics exports scoped daily aggregates without conversation bodies', a
   } finally { connection.closeSync(); }
 }, 15_000);
 
+test('agent families paginate by family and open exact versions across platforms', async () => {
+  const f = await fixture();
+  const token = await f.login();
+  const path = '/platform/agent-families';
+  expect((await f.request(path, undefined, token)).status).toBe(403);
+  await f.store.system.write(sql => sql.run('INSERT INTO platform_admins VALUES (?)', [f.userId]));
+  const releasePath = '/platform/agent-releases';
+  for (const [agent, version, os, arch] of [
+    ['workbuddy', '5.3.8', 'win32', 'x64'], ['workbuddy', '5.11.3', 'darwin', 'arm64'], ['codex', '0.5', 'linux', 'x64'],
+  ]) {
+    expect((await f.request(releasePath, { agent, version, os, arch, status: 'disabled', size: 100,
+      sha256: 'a'.repeat(64), url: 'https://example.test/vendor' }, token)).status).toBe(201);
+  }
+  const page = await (await f.request(path + '?limit=1', undefined, token)).json() as { next_cursor: string };
+  expect(page).toMatchObject({ total: 2, actions: ['create_agent_release'], items: [{ id: 'codex', release_count: 1 }] });
+  const second = await (await f.request(path + '?limit=1&cursor=' + page.next_cursor, undefined, token)).json();
+  expect(second).toMatchObject({ next_cursor: null, items: [{ id: 'workbuddy', active_count: 0, release_count: 2 }] });
+  const matches = await (await f.request(path + '?q=5.11.3', undefined, token)).json();
+  expect(matches).toMatchObject({ total: 1, items: [{ id: 'workbuddy', release_count: 2 }] });
+  const versions = await (await f.request(releasePath + '?agent=workbuddy&limit=1', undefined, token)).json() as { next_cursor: string };
+  expect(versions).toMatchObject({ total: 2, items: [{ agent: 'workbuddy', version: '5.11.3', os: 'darwin' }] });
+  const rest = await (await f.request(releasePath + '?agent=workbuddy&cursor=' + versions.next_cursor, undefined, token)).json();
+  expect(rest).toMatchObject({ items: [{ agent: 'workbuddy', version: '5.3.8', os: 'win32' }] });
+});
+
 test('complete desktop installers can be staged and verified without enabling an unqualified runtime', async () => {
   const f = await fixture();
   const global = await f.login();
@@ -2260,6 +2285,14 @@ test('the qualified DeepSeek NSIS release reaches only authorized Windows x64 Ed
     admin, 'windows-deepseek-grant-' + revision);
   }
   expect((await signGrant(0)).status).toBe(201);
+  // Activation makes the release available for assignment; a wildcard family grant alone
+  // does not deliver a new artifact until the platform pushes it to existing members.
+  const pushPath=releasePath+'/'+staged.id+'/push';
+  expect((await f.request(downloadPath, undefined, winDevice.device_token)).status).toBe(404);
+  const preview=await f.request(pushPath+'-preview',undefined,admin);
+  expect(await preview.json()).toMatchObject({eligible_members:1,eligible_tenants:1});
+  const pushed=await f.request(pushPath,{revision:staged.revision+1},admin,'windows-deepseek-push');
+  expect(await pushed.json()).toMatchObject({affected_members:1,affected_tenants:1});
   expect((await f.request(downloadPath, undefined, macDevice.device_token)).status).toBe(404);
   for (const { features, allowed } of [
     { features: { agent_cache: true }, allowed: false },

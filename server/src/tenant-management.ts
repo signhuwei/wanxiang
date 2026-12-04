@@ -1,8 +1,9 @@
+import { readPolicyHot } from './policy-data';
 import { assertLegacyMembershipAliases } from './registration-fields';
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { tenantAuditActions } from './actions';
-import { allDesktopCapabilities, allowedAgentReleases, hasReleaseArtifacts, hasDesktopRuntime, qualifiedDesktopRelease, matchesPin, releaseIdentity, requiresDesktopQualification, type AgentPin, type AgentRelease } from './agent-catalog';
+import { allDesktopCapabilities, memberReleaseOffers, allowedAgentReleases, hasReleaseArtifacts, hasDesktopRuntime, qualifiedDesktopRelease, matchesPin, releaseIdentity, requiresDesktopQualification, type AgentPin, type AgentRelease } from './agent-catalog';
 import { ApiError, field, invalid, json, operation } from './api';
 import { canResetMemberPassword } from './auth';
 import { groupMonthUsage, monthUsageByGroup, monthUsageByUser, selfMonthUsage } from './billing';
@@ -273,12 +274,12 @@ export function tenantRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   });
   app.get('/v1/contract/effective', (c) => {
     const at = opts.now();
-    const { db } = tenantActor(store, c, at);
+    const { db, userId } = tenantActor(store, c, at);
     const contract = readContract(db);
     if (!contract) throw new ApiError('not_found');
     const os = enumField(c.req.query('os'), 'os', ['darwin', 'linux', 'win32'] as const);
     const arch = enumField(c.req.query('arch'), 'arch', ['arm64', 'x64'] as const);
-    const available = allowedAgentReleases(store, opts.dataDir, contract, os, arch, true, allDesktopCapabilities);
+    const available = allowedAgentReleases(store, opts.dataDir, readPolicyHot(db,userId) ?? contract, os, arch, true, allDesktopCapabilities, memberReleaseOffers(db,userId));
     const { models } = effectiveModelConfig(store, contract, at);
     const agents = (JSON.parse(contract.allowed_agents_json) as string[]).map(agent => ({
       agent,

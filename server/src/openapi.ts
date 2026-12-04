@@ -496,13 +496,13 @@ const invite = object({ id: text, role, group_id: nullableText, max_uses: sequen
 ['id', 'role', 'group_id', 'max_uses', 'used', 'expires_at', 'created_by', 'revision', 'actions', 'code_returned']);
 
 function platformPaths(path: string, fields: Record<string, unknown>, required: string[], additionalInput = {}, additionalOutput = {},
-  listOutput = additionalOutput, detail = false) {
+  listOutput = additionalOutput, detail = false, filter?: string) {
   const result = managed({ ...fields, ...additionalOutput });
   const listResult = object({ ...fields, revision, actions, ...listOutput });
   const input = { ...fields, ...additionalInput, revision };
   const item = write(object(input, ['revision']), result, 'update', true);
   return {
-    [path]: { get: listOf(listResult, path.endsWith('/models') ? [{ name: 'provider_id', in: 'query', schema: text }] : []), post: { ...write({ oneOf: [{ ...object(input, required), not: { required: ['id'] } }, object(input, ['id', 'revision'])] }, result, 'upsert'),
+    [path]: { get: listOf(listResult, filter ? [{ name: filter, in: 'query', schema: text }] : []), post: { ...write({ oneOf: [{ ...object(input, required), not: { required: ['id'] } }, object(input, ['id', 'revision'])] }, result, 'upsert'),
       description: '新建时不传 id；更新已有对象时传 id 和 revision。' } },
     [`${path}/{id}`]: { ...(detail && { get: detailOf(result) }), post: item, patch: item },
   };
@@ -1270,7 +1270,7 @@ export const openapi = {
         ...nullable(multiplierPpm), description: '没有已发布的倍率版本时，回显现行旧平台费率对应的倍率。没有可用费率时为 null。',
       }, actions: { ...actions, enum: [['read', 'update', 'read_channel_pricing'], ['read', 'update', 'preview_input_multiplier', 'read_channel_pricing']],
         description: 'read_channel_pricing 可读取渠道采购定价。仅启用的模型可预览倍率。' },
-    }),
+    }, false, 'provider_id'),
     '/v1/platform/artifact-delivery': { get: { ...detailOf(object({
       defaults: { type: 'array', items: artifactDeliveryDefault }, actions,
     }), false), summary: '查看各类制品的默认交付方式' } },
@@ -1282,13 +1282,20 @@ export const openapi = {
       put: { ...write(object({ mode: artifactDeliveryOverrideMode, revision: sequence }), artifactDeliveryOverride, 'update'),
         parameters: [artifactDeliveryKindPath, artifactDeliveryDigestPath, ...headers], summary: '更新指定制品摘要的交付方式覆盖' },
     },
+    '/v1/platform/agent-families': { get: { ...listOf(object({ id: text, agent: text, release_count: sequence, active_count: sequence, actions })),
+      summary: '分页查看 Agent 品类和各品类的发行数量' } },
     ...platformPaths('/v1/platform/agent-releases', releases, ['agent', 'version', 'os', 'arch', 'url', 'sha256', 'size'], {},
-      releaseSupply),
+      releaseSupply, undefined, false, 'agent'),
     '/v1/platform/agent-releases/{id}': {
       get: detailOf(managed({ ...releases, ...releaseSupply })),
       post: write(object({ revision, url: text, status: text }, ['revision']), managed({ ...releases, ...releaseSupply }), 'update', true),
       patch: write(object({ revision, url: text, status: text }, ['revision']), managed({ ...releases, ...releaseSupply }), 'update', true),
     },
+    '/v1/platform/agent-releases/{id}/push-preview': {get:detailOf(object({ release_id:text, revision, eligible_members:sequence, eligible_tenants:sequence }))},
+    '/v1/platform/agent-releases/{id}/push': {post:{
+      ...write(object({revision}),object({release_id:text, revision, eligible_members:sequence, eligible_tenants:sequence,
+        affected_members:sequence, affected_tenants:sequence}),'update',true), parameters:[idPath,{...headers[0],required:true}]
+    }},
     '/v1/platform/agent-releases/{id}/artifact': { put: { summary: '校验并缓存受管 Agent 制品',
       description: '接收原始制品、单文件 gzip 或单个桌面分段的时限为 60 分钟。',
       security: bearer, parameters: [idPath, { name: 'part', in: 'query', schema: sequence },

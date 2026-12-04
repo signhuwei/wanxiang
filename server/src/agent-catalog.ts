@@ -2,7 +2,7 @@ import desktopBuilds from './desktop-qualifications.json';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { hasDeliveryArtifact } from './artifact-delivery';
-import type { Store } from './store';
+import type { Store, Transaction } from './store';
 
 const CLI_ARTIFACT_MAX_BYTES = 512 * 1024 * 1024;
 const DESKTOP_AGENT_ARTIFACT_MAX_BYTES = 768 * 1024 * 1024;
@@ -101,12 +101,25 @@ function supportsDesktopRelease(release: AgentRelease, desktop: DesktopCapabilit
   return release.os === 'darwin' && desktop.macDesktop;
 }
 
+export type ReleaseOffers = Map<string, Set<string>>;
+export function memberReleaseOffers(db: Pick<Transaction, 'all'>, member: string): ReleaseOffers {
+  const result: ReleaseOffers = new Map();
+  for (const row of db.all<{release_id:string;source_pin:string}>(
+    'SELECT release_id, source_pin FROM agent_release_offers WHERE member_id=?', [member])) {
+    const sources = result.get(row.release_id) ?? new Set<string>();
+    sources.add(row.source_pin);
+    result.set(row.release_id, sources);
+  }
+  return result;
+}
+
 export function allowedAgentReleases(store: Store, dataDir: string, policy: AgentPolicy | null, os: string, arch: string, requireCache: boolean,
-  desktop: DesktopCapabilities = {}) {
+  desktop: DesktopCapabilities = {}, offers?: ReleaseOffers) {
   if (!policy || policy.lease_budget_milli <= 0) return [];
   const exact: Set<string> | null = policy.release_ids_json == null ? null : new Set(JSON.parse(policy.release_ids_json));
   const pins = new Map((JSON.parse(policy.agent_release_pins_json) as AgentPin[]).map(row => [agentTarget(row), row]));
-  const rows = store.system.all<AgentRelease>(`SELECT * FROM agent_releases
+  const rows = store.system.all<AgentRelease & {manual: number}>(`SELECT r.*,
+    EXISTS(SELECT 1 FROM manual_agent_releases m WHERE m.release_id = r.id) AS manual FROM agent_releases r
     WHERE status = 'active' AND os = ? AND arch = ? AND agent IN (SELECT value FROM json_each(?))
     ORDER BY id`, [os, arch, policy.allowed_agents_json]);
   return rows.filter(row => {
@@ -119,7 +132,8 @@ export function allowedAgentReleases(store: Store, dataDir: string, policy: Agen
     if (row.agent === 'claude-desktop' && !desktop.claudeDesktop) return false;
     if (exact && !exact.has(row.id)) return false;
     const pin = pins.get(agentTarget(row));
-    if (pin && !matchesPin(row, pin)) return false;
+    if (pin && !matchesPin(row, pin) && !offers?.get(row.id)?.has(pin.id)) return false;
+    if (!pin && !exact && row.manual && !offers?.get(row.id)?.has('')) return false;
     return (requireCache || pin || exact) ? hasReleaseArtifacts(store, dataDir, row) : true;
   });
 }

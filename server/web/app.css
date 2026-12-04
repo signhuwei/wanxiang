@@ -259,6 +259,13 @@ tr.clickable { cursor: pointer; }
 .inline-foot:empty { display: none; }
 .inline-body.child-ledger { padding: 0; overflow: hidden; }
 .child-ledger .drill-context { width: 184px; }
+.agent-release-page .inline-foot { flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .agent-release-page .inline-drill { flex-direction: column; }
+  .agent-release-page .drill-context { width: 100%; flex: none; border-bottom: 1px solid var(--line); }
+  .agent-release-page .drill-context > .toolbar, .agent-release-page .drill-context > .pager,
+  .agent-release-page .drill-context table thead, .agent-release-page .drill-context tr:not(.selected) { display: none; }
+}
 
 /* 表单：查看与编辑同一布局；多区块互斥折叠 */
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; max-width: 960px; }

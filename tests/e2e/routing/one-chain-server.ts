@@ -183,7 +183,7 @@ export async function startOneChain({ directory, primaryOffline = false, product
     const os = nativeCodex ? process.platform : 'darwin';
     const arch = nativeCodex ? process.arch : 'arm64';
     const version = nativeCodex ? Bun.spawnSync([nativeCodex,'--version']).stdout.toString().trim().split(/\s+/).at(-1) : '0.0.1';
-    release=(await api('/platform/agent-releases',{agent:'codex',version,os,arch,url:'https://fixture.test/codex',sha256,size})).id;
+    release=(await api('/platform/agent-releases',{agent:'codex',version,os,arch,url:'https://fixture.test/codex',sha256,size,status:'active'})).id;
     if (production || nativeCodex) {
       const path=artifactPath(dataDir,sha256);
       mkdirSync(dirname(path),{recursive:true});

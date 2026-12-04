@@ -5,7 +5,7 @@ import { tenantUpstreamTargets,platformUpstreamPriority,upstreamOrder } from './
 import { balance } from './billing';
 import { iso } from './credentials';
 import { encryptEdgeSecret } from './edge-secret';
-import { allowedAgentReleases, artifactDownloadPath, hasPinnedAgentTarget, type DesktopCapabilities } from './agent-catalog';
+import { memberReleaseOffers, allowedAgentReleases, artifactDownloadPath, hasPinnedAgentTarget, type DesktopCapabilities } from './agent-catalog';
 import { legacyInputCapabilities } from './model-pool';
 import { latestProtocolProbes } from './model-probe';
 import { decryptProviderSecret } from './provider-secret';
@@ -167,7 +167,7 @@ export function configPublisher(store: Store, dataDir: string, now: () => number
       return;
     }
     const { routes: platformRoutes, rates, modelLimits, models } = effectiveModelConfig(store, policy ?? contract ?? null, now());
-    const agents = allowedAgentReleases(store, dataDir, policy ?? contract ?? null, participant.os, participant.arch, sub.agentCache, sub)
+    const agents = allowedAgentReleases(store, dataDir, policy ?? contract ?? null, participant.os, participant.arch, sub.agentCache, sub, memberReleaseOffers(db, participant.user_id))
       .map(({ id, agent, version, os, arch, url, sha256, size }) => ({
         id, agent, version, os, arch, url: sub.agentCache ? artifactDownloadPath(id) : url, sha256, size,
       }));

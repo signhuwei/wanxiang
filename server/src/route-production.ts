@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { allowedAgentReleases, hasReleaseArtifacts, type AgentRelease } from './agent-catalog';
+import { memberReleaseOffers, allowedAgentReleases, hasReleaseArtifacts, type AgentRelease } from './agent-catalog';
 import { latestProtocolProbes } from './model-probe';
 import { readHead, readSignature } from './policy-data';
 import { decryptProviderSecret } from './provider-secret';
@@ -98,7 +98,10 @@ export function productionRouting(store: Store, dataDir: string, key: Uint8Array
       }));
     },
     deviceReleases(tenant, device, policy, os, arch) {
-      return new Set(allowedAgentReleases(store, dataDir, policy, os, arch, true, deviceCapabilities(tenant, device) ?? undefined).map(release => release.id));
+      const db = store.tenant(tenant);
+      const member = db.get<{user_id:string}>('SELECT user_id FROM devices WHERE id=?',[device]);
+      return new Set(allowedAgentReleases(store, dataDir, policy, os, arch, true, deviceCapabilities(tenant, device) ?? undefined,
+        member ? memberReleaseOffers(db, member.user_id) : undefined).map(release => release.id));
     },
     supportsVerifiedProtocols(tenant, device) { return deviceCapabilities(tenant, device) !== null; },
     supportsProtocolAuth(tenant, device) { return deviceCapabilities(tenant, device)?.perProtocolAuth === true; },

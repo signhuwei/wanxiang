@@ -200,7 +200,9 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 | GET/POST | `/platform/tenants` | 租户，列表与创建支持可选 `short_name` |
 | GET/POST/PATCH | `/platform/tenants/:id` | 租户详情、更新，`short_name: null` 清除简称，省略保留；简称允许重复 |
 | GET/POST | `/platform/providers`，`/platform/models`，`/platform/rates` | Provider、模型、倍率。`/platform/models?provider_id=`、`/platform/rates?model_id=` 在服务端过滤，`total` 和 `cursor` 都按过滤后的结果计算 |
-| GET/POST | `/platform/agent-releases` | Agent 发行目录 |
+| GET | `/platform/agent-families` | Agent 品类台账，按品类分页 |
+| GET/POST | `/platform/agent-releases` | Agent 发行目录，支持按 `agent` 精确筛选 |
+| GET / POST | `/platform/agent-releases/:id/push-preview`（GET）、`/platform/agent-releases/:id/push`（POST） | 预览及确认向已有授权成员提供该版本，见[制品库契约](maintenance-releases.md#agent-制品库) |
 
 ## 运维
 

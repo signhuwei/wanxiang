@@ -108,10 +108,12 @@ test('only platform admins can queue signed immutable releases; state and reques
       agentReceiver.mockRestore();
     }
     expect((await call(download)).status).toBe(401);
+    expect((await call(download, token)).status).toBe(404);
+    expect((await call('/platform/agent-releases/' + id, token, 'PATCH', { status: 'active', revision: 1 })).status).toBe(200);
     const cachedArtifact = await call(download, token);
     expect(cachedArtifact.headers.get('content-length')).toBe('14');
     expect(await cachedArtifact.text()).toBe('approved bytes');
-    expect((await call('/platform/agent-releases/' + id, token, 'PATCH', { status: 'disabled', revision: 1 })).status).toBe(200);
+    expect((await call('/platform/agent-releases/' + id, token, 'PATCH', { status: 'disabled', revision: 2 })).status).toBe(200);
     expect((await call(download, token)).status).toBe(404);
 
     await app.close();

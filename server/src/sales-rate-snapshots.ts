@@ -31,12 +31,14 @@ export function signatureSalesRates(store: Store, entries: SignedEntry[]): (Sale
   })).sort((a, b) => a.model_id < b.model_id ? -1 : a.model_id > b.model_id ? 1 : 0);
 }
 
-export function insertSalesRateSnapshots(sql: Transaction, revision: number, validFrom: string, rates: SalesRate[]) {
+export function insertSalesRateSnapshots(sql: Transaction, revision: number, validFrom: string,
+  rates: (SalesRate & Partial<Pick<Snapshot, 'valid_from' | 'valid_until'>>)[]) {
   for (const rate of rates) {
     sql.run(`INSERT INTO sales_rate_snapshots (rate_version_id, platform_revision, model_id, commerce_plan_id,
-      source_rate_key, terms_digest, valid_from, input_multiplier_basis, input_multiplier_ppm, ${rateKeys.join(', ')})
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-      'rate_' + ulid(), revision, rate.model_id, rate.commerce_plan_id, rate.source_rate_key, rate.terms_digest, validFrom,
+      source_rate_key, terms_digest, valid_from, valid_until, input_multiplier_basis, input_multiplier_ppm, ${rateKeys.join(', ')})
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      'rate_' + ulid(), revision, rate.model_id, rate.commerce_plan_id, rate.source_rate_key, rate.terms_digest, rate.valid_from ?? validFrom,
+      rate.valid_until ?? null,
       rate.input_multiplier_basis, rate.input_multiplier_ppm, ...rateKeys.map(key => rate[key]),
     ]);
   }

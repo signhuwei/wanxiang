@@ -10,7 +10,7 @@ import { artifactDownloadRoute, type ArtifactDeliveryTarget } from './artifact-d
 import { receiveArtifact } from './artifact-upload';
 import { readContract } from './capability-data';
 import { bearer, hash, iso } from './credentials';
-import { agentArtifactMaxBytes, DESKTOP_AGENT_PART_BYTES, agentDigest, allDesktopCapabilities, allowedAgentReleases, artifactFormat, artifactPath, hasArtifact, officialArtifactSource, requiresDesktopQualification, runtimeArtifact, type AgentRelease } from './agent-catalog';
+import { agentArtifactMaxBytes, DESKTOP_AGENT_PART_BYTES, agentDigest, allDesktopCapabilities, memberReleaseOffers, allowedAgentReleases, artifactFormat, artifactPath, hasArtifact, officialArtifactSource, requiresDesktopQualification, runtimeArtifact, type AgentRelease } from './agent-catalog';
 import { DESKTOP_ARTIFACT_MAX_BYTES } from './desktop-releases';
 import { platformActor, type ManagementOptions } from './management';
 import type { Store } from './store';
@@ -183,7 +183,7 @@ export function agentArtifactRoutes(app: Hono, store: Store, opts: ManagementOpt
       WHERE d.token_hash = ? AND d.status = 'active' AND d.token_expires_at > ? AND m.status = 'active'`,
       [tokenHash, iso(opts.now())]);
     if (!device) throw new ApiError('unauthenticated');
-    const rows = allowedAgentReleases(store, opts.dataDir, readPolicyHot(db,device.user_id)??readContract(db), device.os, device.arch, true, allDesktopCapabilities);
+    const rows = allowedAgentReleases(store, opts.dataDir, readPolicyHot(db,device.user_id)??readContract(db), device.os, device.arch, true, allDesktopCapabilities, memberReleaseOffers(db, device.user_id));
     const row = rows.find(entry => entry.id === c.req.param('id'));
     if (!row) throw new ApiError('not_found');
     return row;

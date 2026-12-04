@@ -16,6 +16,7 @@ v0.15 的合约模板、平台合约、租户配置和有效投影见[能力合�
 | `models` | id、provider_id、upstream_name、display_name、context_window、max_output_tokens（可空）、status |
 | `rates` | model_id、input_milli_per_mtok、output_milli_per_mtok、cache_read_milli_per_mtok、cache_write_milli_per_mtok、effective_from |
 | `agent_releases` | id、agent、version、os、arch、url、sha256、size、status |
+| `manual_agent_releases` | 需经配发或推送的发行 ID。系统库 045 保留迁移前已启用发行的分发行为 |
 | `platform_audit` | id、actor、action、target、detail_json、at |
 
 ## tenant-<id>.sqlite
@@ -33,6 +34,7 @@ v0.15 的合约模板、平台合约、租户配置和有效投影见[能力合�
 | `member_task_receipts` | 每任务一张收据，外键绑定具体交付版本，记录签收人和签收时间。签收和任务状态在同一事务提交 |
 | `groups` | id、name、parent_id、quota_milli |
 | `contract` | revision、seat_limit、allowed_agents_json、agent_release_pins_json、allowed_models_json、lease_minutes、lease_budget_milli、visibility_json、updated_by、updated_at |
+| `agent_release_offers` | 租户库 033，成员 ID、推送的发行 ID、来源固定版本 ID。用于未列出精确发行集合的合约。按发行集合签发的合约继续使用原有签发与配置记录 |
 | `ledger` | id、kind（`topup`、`reserve`、`settle`、`release`、`adjust`、`overage_pending`）、amount_milli、user_id、lease_id、request_ref、by、at、note |
 | `leases` | id、device_id、user_id、budget_milli、used_milli（已从租户扣款）、expires_at、status |
 | `lease_operations` | device_id、op_id、lease_id、used_milli（实报续租快照）、result_json |
