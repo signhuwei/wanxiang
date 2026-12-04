@@ -1,0 +1,141 @@
+name: Build OneX release candidates
+on:
+  push:
+    branches: ['build/onex-*']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  regression:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run Server, web and Desktop tests
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/bun" "bun@$(cat deploy/bun-version)"
+          export PATH="$RUNNER_TEMP/bun/node_modules/.bin:$PATH"
+          test "$(bun --version)" = "$(cat deploy/bun-version)"
+          (cd server && bun install --frozen-lockfile)
+          bun --no-env-file test server/test tests/e2e/fake-upstream deploy/compose
+          (cd server/web/tests && bun install --frozen-lockfile && bun test)
+          bun test ./desktop-ui/tests
+      - name: Run all Edge workspace tests
+        run: cargo test --manifest-path edge/Cargo.toml --workspace --locked
+  linux-cli:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and smoke test the offline installer
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          version=${GITHUB_REF_NAME#build/onex-}
+          output="$RUNNER_TEMP/linux"
+          mkdir "$output"
+          python3 deploy/cli/build-edge-target.py "$GITHUB_SHA" "$version" --output "$output"
+          installer="OneX-CLI-$version-linux-x64.sh"
+          bash deploy/cli/smoke-linux.sh "$output/$installer" "$version"
+          cd "$output"
+          sha256sum "$installer" > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/linux/
+          if-no-files-found: error
+          retention-days: 7
+  mac-desktop:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      ONEX_PUBLIC_ORIGIN: https://x.onec-ai.com
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build Apple Silicon Desktop and native sidecars
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export ONEX_EDGE_BUILD_VERSION=${GITHUB_REF_NAME#build/onex-}
+          export ONEX_DESKTOP_UPDATE_KEY
+          ONEX_DESKTOP_UPDATE_KEY=$(cat deploy/mac/production-update.pub)
+          [[ $ONEX_DESKTOP_UPDATE_KEY =~ ^[A-Za-z0-9_-]{43}$ ]]
+          cargo build --manifest-path edge/Cargo.toml --locked --release -p onex-cli -p onexd
+          (cd edge/desktop && npx --yes --package=@tauri-apps/cli@2.10.0 -- tauri build --ci \
+            --config "$(jq -cn --arg v "$ONEX_EDGE_BUILD_VERSION" '{version:$v}')" --bundles app -- --locked)
+          stage="$RUNNER_TEMP/mac"
+          mkdir "$stage"
+          pkg="OneX-Desktop-$ONEX_EDGE_BUILD_VERSION-macos-arm64.pkg"
+          app='edge/target/release/bundle/macos/OneX Desktop.app'
+          deploy/mac/package.sh "$app" edge/target/release/onex edge/target/release/onexd \
+            "$ONEX_PUBLIC_ORIGIN" "$stage/$pkg" --preserve-daemon
+          pkgutil --expand-full "$stage/$pkg" "$RUNNER_TEMP/expanded"
+          expanded="$RUNNER_TEMP/expanded/Payload/Applications/OneX Desktop.app"
+          test -f "$RUNNER_TEMP/expanded/Scripts/preserve-daemon"
+          codesign --verify --deep --strict "$expanded"
+          LC_ALL=C grep -aFq "$ONEX_DESKTOP_UPDATE_KEY" "$expanded/Contents/MacOS/onex-desktop"
+          bin="$expanded/Contents/Resources/onex/bin"
+          test "$("$bin/onex" --version)" = "onex $ONEX_EDGE_BUILD_VERSION"
+          test "$("$bin/onexd" --version)" = "onexd $ONEX_EDGE_BUILD_VERSION"
+          test "$(cat "$expanded/Contents/Resources/onex/daemon-version")" = "$ONEX_EDGE_BUILD_VERSION"
+          tar -czf "$stage/mac-signing-inputs.tar.gz" -C edge/target/release/bundle/macos 'OneX Desktop.app' \
+            -C "$GITHUB_WORKSPACE/edge/target/release" onex onexd
+          cd "$stage"
+          shasum -a 256 "$pkg" mac-signing-inputs.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/mac/
+          if-no-files-found: error
+          retention-days: 7
+  server-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      BUILDX_NO_DEFAULT_ATTESTATIONS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the Colima-compatible image in the containerd image store
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if ! docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter; then
+            if test -f /etc/docker/daemon.json; then sudo cat /etc/docker/daemon.json; else echo '{}'; fi > "$RUNNER_TEMP/daemon.json"
+            jq '.features["containerd-snapshotter"] = true' "$RUNNER_TEMP/daemon.json" | sudo tee /etc/docker/daemon.json >/dev/null
+            sudo systemctl restart docker
+          fi
+          npm install --prefix "$RUNNER_TEMP/bun" "bun@$(cat deploy/bun-version)"
+          "$RUNNER_TEMP/bun/node_modules/.bin/bun" --no-env-file deploy/compose/pack.ts candidate "$RUNNER_TEMP/server" "$GITHUB_SHA"
+          image="onex-server-docker:$GITHUB_SHA"
+          cid=$(docker run --detach --tmpfs /tmp --env ONEX_PORT=18700 --env ONEX_DATA_DIR=/tmp/onex-smoke --entrypoint bun "$image" --no-env-file src/index.ts)
+          trap 'docker logs "$cid"; docker rm --force "$cid" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if docker exec "$cid" bun -e 'const h = await (await fetch("http://127.0.0.1:18700/v1/healthz")).json(); if (h.status !== "ok" || h.commit !== process.env.ONEX_COMMIT || process.arch !== "arm64") process.exit(1)'; then break; fi
+            if test "$attempt" -eq 30; then exit 1; fi
+            sleep 1
+          done
+          cd "$RUNNER_TEMP/server/candidate-$GITHUB_SHA"
+          sha256sum server.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: server-linux-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/server/candidate-${{ github.sha }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
