@@ -1460,19 +1460,18 @@ mod tests {
 
     #[test]
     fn lease_request_repeats_on_a_jittered_60s_interval() {
-        let l = Arc::new(Ledger::with_options(LeaseOptions {
-            lease_request_interval: Duration::from_millis(100),
-            ..Default::default()
-        }));
+        let l = Ledger::with_options(LeaseOptions::default());
         l.grant(&lease("l1", 1, 100, 600_000)).unwrap();
         l.cutoff("balance", Some("l1")).unwrap();
         assert!(l.take_lease_request().is_some());
-        assert!(l.take_lease_request().is_none());
-        // 还没到抖动后的间隔，不重发
-        std::thread::sleep(Duration::from_millis(60));
-        assert!(l.take_lease_request().is_none());
-        // 抖动最多 120ms；再等足够久一定已经到期
-        std::thread::sleep(Duration::from_millis(100));
+        let mut inner = l.inner.lock().unwrap();
+        let wait = inner.lease_req.next_wait.unwrap();
+        assert!((Duration::from_secs(48)..=Duration::from_secs(72)).contains(&wait));
+        let retry_at = inner.lease_req.sent_at.unwrap() + wait;
+        assert!(!l.lease_request_ready(&inner, retry_at - Duration::from_nanos(1)));
+        assert!(l.lease_request_ready(&inner, retry_at));
+        inner.lease_req.next_wait = Some(Duration::ZERO);
+        drop(inner);
         assert!(l.take_lease_request().is_some());
     }
 
