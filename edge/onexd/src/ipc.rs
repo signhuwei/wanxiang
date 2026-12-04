@@ -695,11 +695,13 @@ async fn install_agent(
     let root = ctx.home.join("agents").join(&release.agent);
     let lock = crate::agent_install::lock(&root)?;
     crate::agent_install::recover(&root)?;
-    let still_allowed = || {
-        let pooled = ipc.state.pool_launch_config();
-        let config = ipc.state.config.read().unwrap();
+    let state = ipc.state.clone();
+    let approved = release.clone();
+    let still_allowed = move || {
+        let pooled = state.pool_launch_config();
+        let config = state.config.read().unwrap();
         let config = pooled.as_ref().unwrap_or(&config);
-        !config.policy_blocked && config.agents.contains(release)
+        !config.policy_blocked && config.agents.contains(&approved)
     };
     let cached = crate::managed_runtime::cache_path(&ctx.home, &release.agent, release);
     // Older Edges can retain the signed application after removing its installer.

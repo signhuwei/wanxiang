@@ -135,7 +135,7 @@ pub(crate) async fn activate(
     image: PathBuf,
     server: Option<&str>,
     lock: fs::File,
-    allowed: impl FnOnce() -> bool,
+    allowed: impl FnOnce() -> bool + Send + 'static,
 ) -> Result<PathBuf> {
     let slot = root.join("installed");
     let stage = image.parent().context("missing Agent package directory")?.to_owned();
@@ -148,8 +148,8 @@ pub(crate) async fn activate(
     } else {
         image
     };
-    ensure!(allowed(), "approved release changed during preparation");
     if stage == slot {
+        ensure!(allowed(), "approved release changed during preparation");
         return Ok(entry);
     }
     let relative = entry.strip_prefix(&stage)?.to_owned();
@@ -163,6 +163,7 @@ pub(crate) async fn activate(
         // A previous interrupted cleanup is safe to finish once the slot exists.
         retire_previous(&root, &release)?;
         let replacing = slot.try_exists()?;
+        ensure!(allowed(), "approved release changed during preparation");
         if replacing {
             fs::rename(&slot, &previous).context("move old Agent installation aside")?;
         }
