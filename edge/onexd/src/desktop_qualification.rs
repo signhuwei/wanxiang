@@ -1150,6 +1150,7 @@ async fn workbuddy_native_window_roundtrip(
     let stderr = root.path().join("workbuddy-stderr.log");
     let mut child = tokio::process::Command::new(&launch.program)
         .args(&launch.args)
+        .arg("--force-renderer-accessibility")
         .current_dir(desktop_launch::path_text(&launch.cwd)?)
         .env_clear()
         .envs(&launch.env)
@@ -1164,6 +1165,14 @@ async fn workbuddy_native_window_roundtrip(
     let stop = tokio_util::sync::CancellationToken::new();
     let capture_task = tokio::spawn(capture.run(stop.clone()));
     let result = async {
+        if std::env::var_os("ONEX_WORKBUDDY_QA_MANUAL_START").is_some() {
+            let ready = root.path().join("start-tasks");
+            println!("After vendor login, touch {} to start the task timer.", ready.display());
+            while !ready.exists() {
+                ensure!(child.try_wait()?.is_none(), "WorkBuddy exited during login");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
         println!("Use the WorkBuddy test account and submit ONEX-QA-A and ONEX-QA-B in two tasks.");
         let mut sessions = std::collections::BTreeSet::new();
         let mut message_sessions = std::collections::BTreeSet::new();
