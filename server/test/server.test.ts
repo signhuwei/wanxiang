@@ -2176,6 +2176,38 @@ test('signed release selections reach only compatible Apple Silicon Edges', asyn
   }
   expect((await signReleases(1, [baseId, staged.id])).status).toBe(201);
   expect((await f.request(edgeRuntimePath, undefined, device.device_token)).status).toBe(404);
+
+  const newer = { ...existing, version: '0.2.2-rc.5', size: 276_235_917,
+    sha256: 'a257ded3fbcb9211d5ea0329cec68a07bbd05a5caaa73fd46693c02aa02c52e9' };
+  const newerFile = join(cache, newer.sha256);
+  writeFileSync(newerFile, '');
+  truncateSync(newerFile, newer.size);
+  const newerRegistration = await f.request(path, { ...newer, status: 'active' }, admin);
+  expect(newerRegistration.status).toBe(201);
+  const newerId = (await newerRegistration.json() as { id: string }).id;
+  async function desktopIds(digests?: string[]) {
+    const edge = connect(f, device.device_token);
+    expect(await edge.opened).toBe(true);
+    edge.send({ type: 'hello', id: 'digest-hello', edge_version: '0.1.0', ...mac,
+      config_revision: 0, outbox_last_seq: 0, capability_policy_v2: true, policy_runtime_v1: true,
+      agent_cache: true, mac_desktop_v1: true, desktop_release_sha256: digests });
+    await edge.nextOf('welcome');
+    await edge.nextOf('cutoff');
+    const config = await edge.nextOf('config');
+    edge.ws.close();
+    await edge.closed;
+    return config.agents.map((row: { id: string }) => row.id).sort();
+  }
+  expect((await signReleases(2, [baseId, newerId])).status).toBe(201);
+  expect(await desktopIds()).toEqual([baseId]);
+  expect(await desktopIds([])).toEqual([]);
+  expect(await desktopIds([existing.sha256])).toEqual([baseId]);
+  expect(await desktopIds([newer.sha256])).toEqual([newerId]);
+  expect(await desktopIds([newer.sha256, existing.sha256])).toEqual([baseId, newerId].sort());
+  expect((await signReleases(3, [newerId])).status).toBe(201);
+  expect(await desktopIds()).toEqual([]);
+  expect(await desktopIds([existing.sha256])).toEqual([]);
+  expect(await desktopIds([newer.sha256, existing.sha256])).toEqual([newerId]);
 });
 
 test('the qualified DeepSeek NSIS release reaches only authorized Windows x64 Edges', async () => {

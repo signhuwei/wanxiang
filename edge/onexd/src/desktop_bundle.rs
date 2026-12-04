@@ -69,8 +69,11 @@ impl std::ops::Deref for RuntimeBundle {
 
 impl Bundle {
     pub(crate) fn for_release(release: &AgentRelease) -> Option<Self> {
-        Self::candidate(release)
-            .filter(|build| build.qualified && (build.agent != "claude-desktop" || build.runtime.is_some()))
+        Self::candidate(release).filter(Bundle::runnable)
+    }
+
+    fn runnable(&self) -> bool {
+        self.qualified && (self.agent != "claude-desktop" || self.runtime.is_some())
     }
 
     fn builds() -> &'static [Bundle] {
@@ -83,6 +86,14 @@ impl Bundle {
 
     pub(crate) fn manages(agent: &str) -> bool {
         Self::builds().iter().any(|build| build.agent == agent)
+    }
+
+    pub(crate) fn supported_digests(os: &str, arch: &str) -> Vec<String> {
+        Self::builds()
+            .iter()
+            .filter(|b| b.os == os && b.arch == arch && b.runnable())
+            .map(|b| b.sha256.to_owned())
+            .collect()
     }
 
     fn candidate(release: &AgentRelease) -> Option<Self> {

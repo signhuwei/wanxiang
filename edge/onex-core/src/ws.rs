@@ -73,6 +73,8 @@ pub struct Hello {
     pub codex_desktop_v1: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub claude_desktop_v1: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_release_sha256: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tooth_v1: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -542,6 +544,13 @@ mod tests {
         assert!(wire.get("windows_workbuddy_desktop_v1").is_none());
         assert!(wire.get("codex_desktop_v1").is_none());
         assert!(wire.get("claude_desktop_v1").is_none());
+        assert!(wire.get("desktop_release_sha256").is_none());
+        for digests in [json!([]), json!(["a".repeat(64), "b".repeat(64)])] {
+            let mut exact = wire.clone();
+            exact["desktop_release_sha256"] = digests.clone();
+            let decoded: Msg = serde_json::from_value(exact).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap()["desktop_release_sha256"], digests);
+        }
 
         let mut windows_wire = wire.clone();
         windows_wire["windows_deepseek_desktop_v1"] = json!(true);

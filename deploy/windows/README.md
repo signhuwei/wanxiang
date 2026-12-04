@@ -4,7 +4,7 @@
 
 ## 从 colima-release 接手本批构建
 
-2026-12-04 生产目录核对时，macOS Desktop 与 Linux x64 CLI 已发布 `0.1.0-rc61`，Windows x64 为 `0.1.0-rc59`。本批 Windows 发布机使用 `0.1.0-rc62` 独立构建和验收。本批源头为 GitHub 的 `deploy/colima-release`。以下命令在干净的 Windows 工作副本根目录运行，使用交接给发布机的完整 SHA 锁定源码；其他开发环境可从该提交另开分支。[生产 Desktop 目录](https://x.onec-ai.com/v1/desktop-releases) · [Git 主线](https://github.com/signhuwei/wanxiang/tree/deploy/colima-release)
+2026-12-04 生产目录核对时，macOS Desktop 与 Linux x64 CLI 上一批已发布 `0.1.0-rc62`，Windows x64 为 `0.1.0-rc59`。本批 Windows 发布机使用 `0.1.0-rc63` 独立构建和验收。本批源头为 GitHub 的 `deploy/colima-release`。以下命令在干净的 Windows 工作副本根目录运行，使用交接给发布机的完整 SHA 锁定源码；其他开发环境可从该提交另开分支。[生产 Desktop 目录](https://x.onec-ai.com/v1/desktop-releases) · [Git 主线](https://github.com/signhuwei/wanxiang/tree/deploy/colima-release)
 
 ```powershell
 $sourceSha = Read-Host '本批次交接的 40 位 Git SHA'
@@ -17,7 +17,7 @@ if ($LASTEXITCODE -ne 0) { throw '交接提交不在生产主线历史内' }
 git switch --detach $sourceSha
 if ($LASTEXITCODE -ne 0) { throw '未能切换到交接提交' }
 
-$version = '0.1.0-rc62'
+$version = '0.1.0-rc63'
 $env:ONEX_PUBLIC_ORIGIN = 'https://x.onec-ai.com'
 $env:ONEX_DESKTOP_UPDATE_KEY = (Get-Content -Raw deploy/mac/production-update.pub).Trim()
 .\deploy\windows\build.ps1 -Release -Version $version

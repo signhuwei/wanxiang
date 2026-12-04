@@ -6,6 +6,31 @@ SIMA 实测对象是完整 **Desktop**，不是 DeepSeek SDK。Mac ARM64 **0.2.1
 
 逐平台读取官方 nightly feed，而非把全局最新版推给所有平台；使用所选版本的精确 URL、大小、官方 SHA-512，保存完整容器及 SIMA 内容 SHA-256。Mac arm64/x64 feed 是 ZIP，已有签名合格的 arm64 DMG 是另一制品；x64 **rc.4** 只有发现记录，不能代签运行。Windows x64 **rc.3** NSIS 曾由 Server 从官方版本化 URL 下载：289,415,960 字节、SHA-256 `1e3876baaa20c3f26371dba7b6873bb70c3ef9b91403f6d3f87d2b27d4fd1e3a`。需检查容器结构及运行资格，不能以 x86 安装壳的 machine 字段否定 x64 应用，也不能只提取 Electron 主程序替代原包。依据：`docs/reports/deepseek-desktop-platform-sources-211-20261028.md:5-23,29-37`。SIMA 官方 feed 根为 `https://download.deepseek.com/dsh-desk`；旧 DMG 的 `latest` 地址不可作为版本证明，须对照已批准的整包摘要（`server/src/agent-sources.ts:102-103`）。
 
+## 0.2.2-rc.5 在 macOS 上的 OneX 原厂验收（2026-12-04）
+
+macOS 26.6.2、Apple Silicon。官方 DMG 共 276,235,917 字节，SHA-256 `a257ded3fbcb9211d5ea0329cec68a07bbd05a5caaa73fd46693c02aa02c52e9`。`codesign --verify --deep --strict` 与 Gatekeeper 公证校验均通过。原厂 bundle ID 为 `com.deepseek.dsh`，Team ID 为 `NAN929V4UM`，CDHash 为 `1b8dc04057bda7ddfb23e2085577e586d16a42b9`。
+
+首次打开原厂窗口，选择“添加 API Key”后可选“稍后配置”进入工作区。OneX 模型连接由签约测试租户下发，本次全程使用本机模拟上游，未使用厂商账号、个人 API Key 或生产额度。
+
+这个版本的 `standard`、`ptc`、`cordis` 三个 preset 都有内层插件管理工具声明，`ptc` 已默认禁用。仅禁用原有全局管理器时，首条消息会停在 `waiting for pluginManager`。onexd 通过厂商 Cordis profile 的 `config` 覆盖保留原 preset 的 ID、顺序、工具和条件，沿用 OneX 对插件管理器的禁用策略。原厂应用保持签名，三个 preset 的来源与校验值固定到这个 macOS 制品，读取到不同内容时启动失败。
+
+通过的验收动作如下。
+
+1. 在独立的本地 OneX Server 创建测试租户，使用受管 onexd 启动上述原厂 GUI。通过窗口输入包含 `deepsky-orange-42` 的消息，模拟上游回答 `Hello from OneX.`。Server 的会话事件包含对应输入和回答，成员可在 `/observe/sessions` 看到同一原生会话 `1b7350ee-aad9-5f88-a080-bcd58de486d7`。
+2. 同一测试会话的 `usage.cost_milli` 为 `2`，结算状态为 `reconciled`。同一租约 `lse_01M8ZR6SKXEQX0NCQNQQ3BX4Q8` 的三条账本记录为 `reserve 100000`、`settle 2`、`release 99998`，单位均为毫橡皮。[测试库实录](../../../tests/e2e/member-work/portability/deepseek-0.2.2-rc.5-observed.json)
+3. 在独立的原厂 GUI 冷启动用例中，第一轮结束后关闭受管窗口及其 Host，以同一工作区重新启动后继续原生会话。两轮均回流并产生对应的模型调用用量。可在 macOS 准备已验签的原厂 bundle，复跑仓库用例。
+
+4. 原厂技能目录在第一条提示前列出了下发的 `onex-qa-skill`。三个授权模型各走预期路由并产生对应计量。在两个含中文路径的工作区之间切换，返回原工作区可以接续原会话。图片、PDF 和文本附件在模拟上游核对通过，回流日志保留引用、过滤原始附件内容。
+
+```sh
+ONEX_DEEPSEEK_QA_BUNDLE='/path/to/DeepSeek Harness.app' \
+ONEX_DEEPSEEK_QA_DAEMON='/path/to/onexd' \
+ONEX_DEEPSEEK_QA_SHA256=a257ded3fbcb9211d5ea0329cec68a07bbd05a5caaa73fd46693c02aa02c52e9 \
+cargo test --manifest-path edge/Cargo.toml -p onexd --lib original_gui_ -- --ignored --nocapture --test-threads=1
+```
+
+这些结果适用于该 macOS arm64 制品。新版 Windows 以及新版洞天 MCP 的原生调用仍待独立验收。
+
 ## 配置、启动和模型线协议
 
 `R` 为每次启动新建的私有运行目录。两平台均设置 `DSH_HOME=R/home/dsh`；写 `$DSH_HOME/profiles/desktop/{package.json,cordis.patch.yml}`（Windows：`%DSH_HOME%\profiles\desktop\` 下同名两文件），而非用户个人 profile。Mac `HOME=R/home`，XDG 与 `TMPDIR` 都在 R；Windows 另设 `USERPROFILE`、私有 `APPDATA/LOCALAPPDATA`、`TEMP/TMP`。从已验包的 GUI 入口启动，传 `--user-data-dir=<R/electron-user-data>`，不使用全局单实例或 PTY。SIMA 对生成的两文件和固定桥资产逐字节检验，发现另一个覆盖配置则拒绝启动。依据：`edge/src/deepseek_desktop/process.rs:72-115,193-254,303`。

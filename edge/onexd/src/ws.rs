@@ -341,6 +341,9 @@ async fn handshake(
             windows_workbuddy_desktop_v1: windows_desktop,
             codex_desktop_v1: cfg!(all(target_os = "macos", target_arch = "aarch64")),
             claude_desktop_v1: cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            desktop_release_sha256: Some(crate::desktop_bundle::Bundle::supported_digests(
+                onex_core::ipc::os_name(), onex_core::ipc::arch_name(),
+            )),
             tooth_v1: true,
             linux_mcp_x64_v1: cfg!(all(target_os = "linux", target_arch = "x86_64")),
             desktop_tool_targets: crate::tools::desktop_targets(windows_desktop),

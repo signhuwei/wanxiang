@@ -428,7 +428,7 @@ mod tests {
             deepseek_models: &[],
             tools: &[],
         };
-        let ready = crate::desktop_launch::prepare(&request, Some((archive, engine))).unwrap();
+        let ready = crate::desktop_launch::prepare(&request, "", Some((archive, engine))).unwrap();
         let profile = ready.claude_profile.unwrap();
         let support = profile.records.parent().unwrap();
         let config: Value = serde_json::from_slice(

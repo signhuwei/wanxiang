@@ -1,0 +1,49 @@
+{
+  "platform": "macOS 26.6.2 arm64",
+  "agent": "deepseek-desktop",
+  "version": "0.2.2-rc.5",
+  "dmg_sha256": "a257ded3fbcb9211d5ea0329cec68a07bbd05a5caaa73fd46693c02aa02c52e9",
+  "preset_overrides_sha256": "5e7c8e171290797a53870f06f6d0581bac43838da470d3f2763282280b5b9476",
+  "environment": "Isolated OneX Server, onexd, signed vendor GUI, synthetic tenant, loopback fake model",
+  "session_events": [
+    {
+      "kind": "session_start",
+      "count": 1
+    },
+    {
+      "kind": "user_message",
+      "count": 1
+    },
+    {
+      "kind": "assistant_message",
+      "count": 1
+    }
+  ],
+  "user_message_marker": "deepsky-orange-42",
+  "assistant_message_marker": "Hello from OneX.",
+  "member_observed_session": "1b7350ee-aad9-5f88-a080-bcd58de486d7",
+  "usage": {
+    "session_id": "1b7350ee-aad9-5f88-a080-bcd58de486d7",
+    "lease_id": "lse_01M8ZR6SKXEQX0NCQNQQ3BX4Q8",
+    "model": "gpt-5.4",
+    "input_tokens": 12,
+    "output_tokens": 5,
+    "cost_milli": 2,
+    "status": "ok",
+    "settlement_status": "reconciled"
+  },
+  "ledger": [
+    {
+      "kind": "reserve",
+      "amount_milli": 100000
+    },
+    {
+      "kind": "settle",
+      "amount_milli": 2
+    },
+    {
+      "kind": "release",
+      "amount_milli": 99998
+    }
+  ]
+}

@@ -27,6 +27,17 @@ Edge 构建提交为 `b4638a13c90477ce7b88d4e4d8261d98e8766a1d`。在 macOS arm6
 | WorkBuddy `5.11.3` | Mac 包通过签名及公证。应用标识从 `com.workbuddy.workbuddy` 变为 `com.tencent.workbuddy.mac`，启动会注册 `workbuddy://` | 使用独立图形用户和厂商测试身份，核对双任务模型限制、回流、结算，Windows x64 单独验收 |
 | DeepSeek Harness `0.2.2-rc.5` | 官网默认发布为 RC。Mac 包通过签名及公证，应用标识 `com.deepseek.dsh`，启动会注册 `dsh://` | 使用独立图形用户验证自配模型、原生会话恢复及两轮回流计量，Windows x64 单独验收 |
 
+## rc63 本机桌面验收（2026-12-04）
+
+本轮使用 Apple Silicon Mac、隔离的 OneX 租户、各宿主的原厂窗口和本机回环模型。以下资格用于受管启动、会话回流和计量。洞天工具仍按每个宿主及动作单独登记。
+
+| 宿主和版本 | 本机实测结果 | 本批目录处理 |
+| --- | --- | --- |
+| Codex Desktop `26.1123.101703` | GUI 和 daemon 都退出后，重开恢复同一设备和原聊天。两轮问答、两笔完整用量共实扣 4 毫橡皮。 | 通过 macOS arm64 精确制品资格。[回执](../../tests/e2e/codex-desktop/observed-26.1123.101703.json) |
+| DeepSeek Harness `0.2.2-rc.5` | 可以跳过个人登录。原生窗口重开同一 SID，Server 收到对话与用量，租约实扣与回执一致。 | 通过 macOS arm64 精确制品资格。Windows x64 单独验收。[适配与回执](agents/deepseek-desktop.md) |
+| Claude Desktop `18.35363.0` | 搭配官方引擎 `2.1.335`，3P Code 窗口可问答、冷恢复和回流。本机未注册 MDM。 | 保留候选，员工放行前核对设备策略能持续锁定 3P 和原厂设置。[原厂窗口实测](agents/claude-desktop.md#18353630-本机复验) |
+| WorkBuddy `5.11.3` | 原厂窗口可到登录页，受管后台因新版取消旧入口而启动失败。 | 保留候选，延用已有资格的发行。[阻塞复现](agents/workbuddy.md) |
+
 ## 包作者可共用什么
 
 1. **指导与工具共用一份源。** Agent Plugins 1.0 用根目录 `plugin.json`、`skills/<name>/SKILL.md` 和可选的根 `mcp.json` 表达通用组件。Agent Skills 规定技能的名称、说明和资源目录。只具备技能发现能力的宿主也可以使用指导材料。可调用动作优先采用具名 MCP tool 和 JSON Schema 输入，按实测支持标明传输、协议修订和可用的 tools 操作。读取规则、发现工具、调用业务命令分别验收。[Agent Plugins 1.0](https://agent-plugins.org/specification) · [Agent Skills](https://agentskills.io/specification) · [MCP 工具](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)

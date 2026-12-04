@@ -13,6 +13,7 @@ pub mod codex_desktop;
 mod codex_launch;
 pub mod credentials;
 pub mod delegation;
+mod deepseek_presets;
 mod desktop_bundle;
 mod desktop_launch;
 pub mod desktop_sessions;

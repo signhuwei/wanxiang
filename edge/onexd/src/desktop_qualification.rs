@@ -397,6 +397,7 @@ async fn original_gui_lists_managed_skill_before_first_prompt() -> anyhow::Resul
             deepseek_models: &models,
             tools: &skills,
         },
+        &release.sha256,
         None,
     )?;
     let plugin = launch.run_dir.join("catalogue-probe.mjs");
@@ -423,10 +424,10 @@ export function apply(ctx, config) {
     )?;
     let profile = launch.config_dir.join("profiles/desktop");
     let patch_path = profile.join("cordis.patch.yml");
-    let mut patch: Vec<Value> = serde_json::from_slice(&std::fs::read(&patch_path)?)?;
+    let mut patch: Vec<Value> = crate::deepseek_presets::read_test_entries(&patch_path)?;
     patch.push(json!({"insert":[{"id":"onex-catalogue-qualification","name":reqwest::Url::from_file_path(plugin).unwrap().as_str(),
         "config":{"workspace":workspace,"receipt":receipt}}]}));
-    std::fs::write(&patch_path, serde_json::to_vec(&patch)?)?;
+    std::fs::write(&patch_path, crate::deepseek_presets::render(&patch, &entry, &release.sha256)?)?;
     state.desktop_sessions.start(
         token.clone(),
         "qa-device".into(),
@@ -646,12 +647,13 @@ async fn run_original_deepseek(scenario: Scenario, host_only: bool) -> anyhow::R
                 deepseek_models: &models,
                 tools: &[],
             },
+            &release.sha256,
             None,
         )?;
         let plugin = launch.run_dir.join("qualification.mjs");
         std::fs::write(&plugin, INPUT_PLUGIN)?;
         let patch_file = launch.config_dir.join("profiles/desktop/cordis.patch.yml");
-        let mut patch: Vec<Value> = serde_json::from_slice(&std::fs::read(&patch_file)?)?;
+        let mut patch: Vec<Value> = crate::deepseek_presets::read_test_entries(&patch_file)?;
         let providers = &patch.iter().find(|row| row["id"] == "llm-pi-ai").unwrap()["config"]["providers"];
         let qwen = &providers["onex"]["models"][0];
         assert_eq!(
@@ -695,7 +697,7 @@ async fn run_original_deepseek(scenario: Scenario, host_only: bool) -> anyhow::R
         }
         patch.push(json!({"insert":[{"id":"onex-qualification-input","name":reqwest::Url::from_file_path(plugin).unwrap().as_str(),
             "config":test_config}]}));
-        std::fs::write(patch_file, serde_json::to_vec(&patch)?)?;
+        std::fs::write(patch_file, crate::deepseek_presets::render(&patch, &entry, &release.sha256)?)?;
         state.desktop_sessions.start(
             launch_token.clone(),
             "qa-device".into(),
@@ -903,7 +905,10 @@ child.on('exit', code => {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn original_deepseek_entry() -> anyhow::Result<(AgentRelease, std::path::PathBuf)> {
     let path = std::env::var("ONEX_DEEPSEEK_QA_BUNDLE")?;
-    let release = manifest_release("deepseek-desktop", std::env::var("ONEX_DEEPSEEK_QA_SHA256").ok().as_deref())?;
+    // Existing invocations without a selector use the original qualified macOS build.
+    let digest = std::env::var("ONEX_DEEPSEEK_QA_SHA256")
+        .unwrap_or_else(|_| "0c2217c2c9110d0b5104af8eb4df55f214239405d079d0a83e30080ce1cbd1e1".to_owned());
+    let release = manifest_release("deepseek-desktop", Some(&digest))?;
     let entry = super::Bundle::candidate(&release).unwrap().verify(Path::new(&path))?;
     Ok((release, entry))
 }
@@ -1025,6 +1030,7 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
         workbuddy_capture::Capture,
     };
     use anyhow::{Context, ensure};
+    use sha2::{Digest, Sha256};
 
     let installer = std::path::PathBuf::from(
         std::env::var_os("ONEX_WORKBUDDY_QA_INSTALLER").context("set ONEX_WORKBUDDY_QA_INSTALLER")?,
@@ -1032,23 +1038,32 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
     .canonicalize()?;
     let installer = std::path::PathBuf::from(desktop_launch::path_text(&installer)?);
     let mut release = fixture_release("workbuddy");
-    let candidate = Bundle::builds()
-        .iter()
-        .find(|bundle| bundle.agent == release.agent && bundle.os == "win32" && bundle.arch == "x64")
-        .context("missing WorkBuddy Windows candidate")?;
-    release.version = candidate.version.into();
-    release.os = candidate.os.into();
-    release.arch = candidate.arch.into();
-    release.sha256 = candidate.sha256.into();
-    release.size = candidate.size;
-    let payload = candidate.windows_payload().context("missing Windows payload")?;
     let root = tempfile::Builder::new()
         .prefix("onex workbuddy qa ")
         .tempdir_in(installer.parent().context("missing WorkBuddy installer directory")?)?;
     let cache = root.path().join("image");
     std::fs::create_dir(&cache)?;
     let archive = cache.join("vendor.exe");
-    ensure!(std::fs::copy(installer, &archive)? == release.size, "wrong WorkBuddy installer size");
+    let size = std::fs::copy(installer, &archive)?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(&archive)?, &mut hash)?;
+    let digest = crate::capture::hex(&hash.finalize());
+    let candidate = Bundle::builds()
+        .iter()
+        .find(|bundle| {
+            bundle.agent == release.agent
+                && bundle.os == "win32"
+                && bundle.arch == "x64"
+                && bundle.size == size
+                && bundle.sha256 == digest
+        })
+        .context("no WorkBuddy Windows candidate matches the installer size and SHA-256")?;
+    release.version = candidate.version.into();
+    release.os = candidate.os.into();
+    release.arch = candidate.arch.into();
+    release.sha256 = candidate.sha256.into();
+    release.size = candidate.size;
+    let payload = candidate.windows_payload().context("missing Windows payload")?;
     let (state, addr, mut usage) = router_fixture(&release, None).await?;
     let entry = windows::install(&archive, &release.sha256, payload, &format!("http://{addr}"))?;
     let workspace = root.path().join("workspace");
@@ -1069,7 +1084,7 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
         deepseek_models: &[],
         tools: &[],
     };
-    let prepared = desktop_launch::prepare(&request, None)?;
+    let prepared = desktop_launch::prepare(&request, &release.sha256, None)?;
     let launch = &prepared.launch;
     let outbox = Arc::new(Outbox::open(&root.path().join("outbox.sqlite"))?);
     let capture = Arc::new(Capture::new(

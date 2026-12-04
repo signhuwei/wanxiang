@@ -80,6 +80,7 @@ pub(crate) struct Prepared {
 
 pub(crate) fn prepare(
     request: &Request<'_>,
+    release_sha256: &str,
     engine_archive: Option<(&Path, crate::desktop_bundle::RuntimeBundle)>,
 ) -> Result<Prepared> {
     let owner = crate::capture::hex(&Sha256::digest(request.owner.as_bytes()));
@@ -316,7 +317,8 @@ pub(crate) fn prepare(
                 tools.insert_deepseek_mcp(&mut patch)?;
                 publish(&desktop, "cordis.yml", b"[]\n")?;
                 publish(&desktop, "package.json", &serde_json::to_vec_pretty(&manifest)?)?;
-                publish(&desktop, "cordis.patch.yml", &serde_json::to_vec_pretty(&patch)?)?;
+                let patch = crate::deepseek_presets::render(&patch, request.entry, release_sha256)?;
+                publish(&desktop, "cordis.patch.yml", &patch)?;
                 env.insert("DSH_HOME".into(), path_text(&root)?);
                 env.insert("DSH_AGENTS_HOME".into(), path_text(&tools.root)?);
                 env.insert("DSH_DESKTOP_USER_DATA_DIR".into(), path_text(&data)?);
@@ -618,7 +620,7 @@ fn deepseek_uses_private_windows_profile_and_loadable_adapter_urls() {
         deepseek_models: &[DeepSeekModel::new("contract-model".into(), AgentProtocol::Chat, false, None, None)],
         tools: &[],
     };
-    let prepared = prepare(&request, None).unwrap();
+    let prepared = prepare(&request, "", None).unwrap();
     let state = &prepared.launch;
     assert_eq!(state.env["USERPROFILE"], state.env["HOME"]);
     assert_eq!(state.env["TEMP"], state.env["TMP"]);
@@ -644,7 +646,7 @@ fn deepseek_uses_private_windows_profile_and_loadable_adapter_urls() {
         assert!(url.to_file_path().unwrap().is_file());
     }
     assert_eq!(plugin("onex-managed-session")["config"]["workspace"], path_text(&cwd.canonicalize().unwrap()).unwrap(),);
-    assert!(prepare(&request, None).is_ok());
+    assert!(prepare(&request, "", None).is_ok());
 }
 
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
@@ -675,7 +677,7 @@ mod tests {
             deepseek_models: &[],
             tools: &[],
         };
-        let prepared = prepare(&request, None).unwrap();
+        let prepared = prepare(&request, "", None).unwrap();
         let launch = &prepared.launch;
         assert_eq!(launch.args.last().map(String::as_str), Some("--no-proxy-server"));
         assert_eq!(
@@ -726,7 +728,7 @@ mod tests {
         .unwrap();
         let tools = [crate::tools::decode(&hook, &raw).unwrap()];
         let upgraded = Request { tools: &tools, ..request };
-        let next = prepare(&upgraded, None).unwrap();
+        let next = prepare(&upgraded, "", None).unwrap();
         assert_eq!(read_json(&config.join("settings.json"))["theme"], "from-vendor");
         let current_hooks = &read_json(&config.join("settings.json"))["hooks"];
         assert_eq!(current_hooks["Stop"], current_hooks["UserPromptSubmit"]);
@@ -740,7 +742,7 @@ mod tests {
         let override_file = workspace.join(".codebuddy/models.json");
         launch::private_dir(override_file.parent().unwrap()).unwrap();
         std::fs::write(&override_file, b"keep this user's settings").unwrap();
-        let error = prepare(&request, None).err().unwrap();
+        let error = prepare(&request, "", None).err().unwrap();
         assert!(error.to_string().contains("project model override"));
         assert_eq!(std::fs::read(override_file).unwrap(), b"keep this user's settings");
     }

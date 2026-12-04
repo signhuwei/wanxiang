@@ -44,9 +44,8 @@ impl std::fmt::Display for ResolveError {
 }
 impl std::error::Error for ResolveError {}
 
-/// 发行目录里选一个精确匹配 agent/os/arch 的候选，取版本号最大的（按 `.` 分段的数值比较，
-/// 非数值分段按字符串比较兜底）。Server 不应该让同一 agent/os/arch 同时有多个 `active`，
-/// 这里选最大版本只是兜底，不是鼓励多版本并存。platform-matched 但记录本身不合法（见 `validate`）
+/// 在 Server 已授权且精确匹配 agent/os/arch 的候选中选择最高版本。
+/// 先按点分段比较主版本，同一主版本的正式版优先于预发行版。platform-matched 但记录本身不合法（见 `validate`）
 /// 时报 `BadRelease` 而不是悄悄当成「没有匹配」，这是配置问题，值得和「还没开通」区分开。
 pub fn select<'a>(
     releases: &'a [AgentRelease],
@@ -62,7 +61,10 @@ pub fn select<'a>(
     for r in &matched {
         validate(r)?;
     }
-    Ok(matched.into_iter().max_by(|a, b| compare_versions(&a.version, &b.version)).expect("matched is non-empty"))
+    Ok(matched
+        .into_iter()
+        .max_by(|a, b| compare_versions(&a.version, &b.version).then_with(|| a.id.cmp(&b.id)))
+        .expect("matched is non-empty"))
 }
 
 /// Server 下发记录本身的合法性：不是「能不能下载成功」，是「这条记录像不像是正常的发行记录」。
@@ -121,23 +123,29 @@ fn loopback_http(url: &reqwest::Url) -> bool {
 }
 
 fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    let seg = |s: &str| -> Vec<Result<u64, String>> {
-        s.split('.').map(|p| p.parse::<u64>().map_err(|_| p.to_string())).collect()
-    };
-    let (sa, sb) = (seg(a), seg(b));
-    for i in 0..sa.len().max(sb.len()) {
-        let ord = match (sa.get(i), sb.get(i)) {
-            (Some(Ok(x)), Some(Ok(y))) => x.cmp(y),
-            (Some(x), Some(y)) => format!("{x:?}").cmp(&format!("{y:?}")),
-            (Some(_), None) => std::cmp::Ordering::Greater,
-            (None, Some(_)) => std::cmp::Ordering::Less,
-            (None, None) => std::cmp::Ordering::Equal,
-        };
-        if ord != std::cmp::Ordering::Equal {
-            return ord;
-        }
+    use std::cmp::Ordering;
+
+    fn split_version(version: &str) -> (&str, Option<&str>) {
+        let base = version.split_once('+').map_or(version, |(base, _)| base);
+        base.split_once('-').map_or((base, None), |(core, tag)| (core, Some(tag)))
     }
-    std::cmp::Ordering::Equal
+    fn core_fields(value: &str) -> impl Iterator<Item = (Option<u64>, &str)> {
+        value.split('.').map(|field| match field.parse::<u64>() {
+            Ok(number) => (Some(number), ""),
+            Err(_) => (None, field),
+        })
+    }
+    fn tag_fields(value: &str) -> impl Iterator<Item = Result<u64, &str>> {
+        value.split('.').map(|field| field.parse::<u64>().map_err(|_| field))
+    }
+    let (a_core, a_tag) = split_version(a);
+    let (b_core, b_tag) = split_version(b);
+    core_fields(a_core).cmp(core_fields(b_core)).then_with(|| match (a_tag, b_tag) {
+        (Some(left), Some(right)) => tag_fields(left).cmp(tag_fields(right)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    })
 }
 
 /// `<home>/agents/<agent>/releases/<sha256>/<binary name>`。按摘要分目录，换版本不覆盖旧缓存，
@@ -871,6 +879,26 @@ mod tests {
         let got = select(&releases, "claude-code", "darwin", "arm64").unwrap();
         assert_eq!(got.version, "2.1.10"); // 数值比较，不是字符串比较（否则 "2.1.9" > "2.1.10"）
         assert_eq!(select(&releases, "claude-code", "win32", "x64"), Err(ResolveError::NoRelease));
+    }
+
+    #[test]
+    fn selects_newest_authorized_prerelease_in_either_catalog_order() {
+        for (older, newer) in [
+            ("0.2.1", "0.2.2-rc.5"),
+            ("0.2.2-rc.9", "0.2.2-rc.10"),
+            ("0.2.2-rc.10", "0.2.2"),
+            ("0.2.9-rc.3", "0.2.10-rc.1"),
+            ("5.11.3.99", "5.11.3.100"),
+        ] {
+            let mut releases = [valid_release(), valid_release()];
+            releases[0].version = older.into();
+            releases[1].version = newer.into();
+            for _ in 0..2 {
+                let selected = select(&releases, "claude-code", "darwin", "arm64").unwrap();
+                assert_eq!(selected.version, newer);
+                releases.reverse();
+            }
+        }
     }
 
     #[test]

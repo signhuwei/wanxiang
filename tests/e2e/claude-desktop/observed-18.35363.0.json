@@ -1,0 +1,43 @@
+{
+  "observed_on": "2026-12-04",
+  "os": "darwin",
+  "arch": "arm64",
+  "agent": "claude-desktop",
+  "version": "18.35363.0",
+  "bundle_sha256": "c2591d682810a0ed41a62b3cdb7d9c1390864a3a9ff96d831066b8e53885fe6a",
+  "engine_version": "2.1.335",
+  "engine_archive_sha256": "b86f1352acdc2fe831f7b57c7d8cf95996dcf2e7dbdde70b618c116fb778c181",
+  "environment": "Isolated OneX Server tenant and Edge, official Claude Desktop 3P Code GUI, signed native engine, loopback model fixture.",
+  "model": "claude-sonnet-5-5",
+  "cold_gui_restart": {
+    "first_process_exited": true,
+    "second_process_distinct": true,
+    "original_thread_selected_in_recent_history": true,
+    "first_answer_visible_after_restart": true,
+    "daemon_restarted": false
+  },
+  "onex_session_id": "8119ab80-0784-5356-aab6-1cde7f0f8849",
+  "user_messages": 2,
+  "assistant_messages": 2,
+  "complete_requests": 3,
+  "reconciled_requests": 3,
+  "input_tokens": 36,
+  "output_tokens": 15,
+  "ledger": [
+    {
+      "requests": 1,
+      "reserve_milli": 100000,
+      "settle_milli": 2,
+      "release_milli": 99998
+    },
+    {
+      "requests": 2,
+      "reserve_milli": 100000,
+      "settle_milli": 4,
+      "release_milli": 99996
+    }
+  ],
+  "settled_milli": 6,
+  "mdm_enrolled": false,
+  "employee_distribution": "pending enforcement of managed-device 3P policy"
+}

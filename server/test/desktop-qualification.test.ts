@@ -14,6 +14,25 @@ test('native runtime qualification follows the exact approved build', () => {
   }
 });
 
+test('DeepSeek Harness rc5 is qualified for the exact Apple Silicon DMG', () => {
+  const release = {
+    agent: 'deepseek-desktop', version: '0.2.2-rc.5', os: 'darwin', arch: 'arm64', size: 276235917,
+    sha256: 'a257ded3fbcb9211d5ea0329cec68a07bbd05a5caaa73fd46693c02aa02c52e9',
+  };
+  expect(qualifiedDesktopRelease(release)).toBeTrue();
+  expect(qualifiedDesktopRelease({ ...release, os: 'win32', arch: 'x64' })).toBeFalse();
+});
+
+test('Codex Desktop GUI qualification and the Claude policy gate follow their respective Mac receipts', () => {
+  const codex = { agent: 'codex-desktop', version: '26.1123.101703', os: 'darwin', arch: 'arm64',
+    size: 524750111, sha256: '6b159b596ff98a90674a7e3e321347c93f136cd14eb61837236c636131a15649' };
+  const claude = { agent: 'claude-desktop', version: '18.35363.0', os: 'darwin', arch: 'arm64',
+    size: 409713491, sha256: 'c2591d682810a0ed41a62b3cdb7d9c1390864a3a9ff96d831066b8e53885fe6a' };
+  expect(qualifiedDesktopRelease(codex)).toBeTrue();
+  expect(qualifiedDesktopRelease({ ...codex, sha256: claude.sha256 })).toBeFalse();
+  expect(qualifiedDesktopRelease(claude)).toBeFalse();
+});
+
 test('only the accepted Apple Silicon WorkBuddy 5.3.8 image is eligible', () => {
   const build = {
     agent: 'workbuddy', version: '5.3.8', os: 'darwin', arch: 'arm64', size: 437358016,

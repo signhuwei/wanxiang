@@ -63,6 +63,20 @@ OneX 已在 Apple Silicon 复核 5.3.8 官方 DMG 的完整字节数、SHA-256�
 
 v2 沿用 S3 的 JSONL 可见消息筛选规则。设备端回归覆盖按原生任务签发凭据、两任务交错、热撤销、部分行续读、重复采集、冷恢复及符号链接拒绝。在 `edge` 目录运行 `cargo test -p onexd --lib workbuddy` 可复验这些路径。
 
+## macOS arm64 5.11.3 候选验收（2026-12-04）
+
+腾讯正式渠道的 5.11.3 DMG 已在生产目录缓存，大小为 375,366,665 字节，SHA-256 为 `f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639`。在 Apple Silicon Mac 上只读挂载后，原厂应用通过 Apple 严格签名校验。Team ID 为 `FN2V63AD2J`，CDHash 为 `02e7205f7fdabd1b030694c8aedf3408cf49e39b`。Bundle ID 从 5.3.8 的 `com.workbuddy.workbuddy` 变为 `com.tencent.workbuddy.mac`。[腾讯正式版下载记录](https://www.codebuddy.cn/docs/workbuddy/Download-History)
+
+| 本机试验 | 实际结果 |
+| --- | --- |
+| 原厂窗口，使用隔离的空账号配置 | 窗口显示「登录」「隐私政策」「服务条款」，尚未进入新建任务页。 |
+| 同一原包，加载当前 OneX 模型与任务适配器 | 原厂窗口打开，后台进程在就绪前以退出码 1 结束。适配器依赖的 `main/initialize.js` 已从新版原包移除。 |
+| 隔离副本仅调整模块路径 | 改为读取 `main/server.js` 和 `main/sidecar-manager.js` 后，原先按名称取得的 `DaemonServer` 为 `undefined`，后台仍在绑定任务接口前退出。 |
+
+5.11.3 继续作为未启用候选。下一轮先恢复受管模型限制和按任务签发凭据，再在测试租户按上方双任务流程验证两个原生任务、各自的回流、用量和账本扣款。本次未产生可用于验收的任务或计费记录。
+
+新版原厂启动时会清理旧 WorkBuddy 的 macOS 深链注册。本次在启动前记录了 `workbuddy://` 的 Bundle ID 和应用路径，关闭测试窗口并卸载镜像后重新登记原 OneX 5.3.8 副本，复核两项均已恢复。
+
 ## Windows x64 5.3.8 验收
 
 Windows Edge 从 SHA-256 固定的 NSIS 提取原厂 EXE 和 ASAR，并在启动前核对解包目录摘要。受管窗口使用私有 Windows 用户目录和独立的本地模型凭据。Server 仅向声明 WorkBuddy Windows 能力且获得有效合约的 x64 Edge 下发合格发行。

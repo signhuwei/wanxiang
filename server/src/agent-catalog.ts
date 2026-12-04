@@ -50,9 +50,10 @@ export const releaseIdentity = ['id', 'agent', 'version', 'os', 'arch', 'sha256'
 export type AgentPin = { id: string; agent: string; version: string; os: string; arch: string; sha256: string; size: number };
 export type AgentRelease = AgentPin & { url: string; status: string; revision: number };
 export type AgentPolicy = { allowed_agents_json: string; agent_release_pins_json: string; release_ids_json?: string | null; lease_budget_milli: number };
-export type DesktopCapabilities = { macDesktop?: boolean; windowsDeepseekDesktop?: boolean; windowsWorkbuddyDesktop?: boolean; codexDesktop?: boolean; claudeDesktop?: boolean };
+export type DesktopCapabilities = { macDesktop?: boolean; windowsDeepseekDesktop?: boolean; windowsWorkbuddyDesktop?: boolean; codexDesktop?: boolean; claudeDesktop?: boolean; desktopReleaseSha256?: string[] };
 export const allDesktopCapabilities: DesktopCapabilities = {
   macDesktop: true, windowsDeepseekDesktop: true, windowsWorkbuddyDesktop: true, codexDesktop: true, claudeDesktop: true,
+  desktopReleaseSha256: desktopBuilds.filter(build => build.qualified).map(build => build.sha256),
 };
 
 export function artifactPath(dataDir: string, sha256: string) {
@@ -109,7 +110,11 @@ export function allowedAgentReleases(store: Store, dataDir: string, policy: Agen
     WHERE status = 'active' AND os = ? AND arch = ? AND agent IN (SELECT value FROM json_each(?))
     ORDER BY id`, [os, arch, policy.allowed_agents_json]);
   return rows.filter(row => {
-    if (requiresDesktopQualification(row.agent) && (!supportsDesktopRelease(row, desktop) || !requireCache || !qualifiedDesktopRelease(row))) return false;
+    if (requiresDesktopQualification(row.agent)) {
+      if (!supportsDesktopRelease(row, desktop) || !requireCache) return false;
+      const build = matchingBuild(row);
+      if (!build || !(desktop.desktopReleaseSha256?.includes(row.sha256) ?? build.legacy_hello === true)) return false;
+    }
     if (row.agent === 'codex-desktop' && !desktop.codexDesktop) return false;
     if (row.agent === 'claude-desktop' && !desktop.claudeDesktop) return false;
     if (exact && !exact.has(row.id)) return false;

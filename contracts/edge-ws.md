@@ -231,6 +231,8 @@ Apple Silicon Edge 在 hello 中声明 `agent_cache: true` 与 `mac_desktop_v1: 
 
 Server 为 Windows x64 的 DeepSeek Harness Desktop 接受独立的 `windows_deepseek_desktop_v1` 能力位。下发要求设备声明此能力及 `agent_cache: true`，并通过同样的合约、精确发行资格和完整缓存校验。WorkBuddy Windows x64 使用独立的 `windows_workbuddy_desktop_v1`，同样要求 Agent 缓存。
 
+支持精确版本协商的 Edge 在 hello 中发送 `desktop_release_sha256`，列出本机适配器已验证、可运行的桌面安装包 SHA-256。数组最多 256 项，每项为 64 位小写十六进制。Server 取声明摘要、宿主能力位、设备平台、正式发行资格和成员已签发行的交集。空数组表示不接收桌面发行。旧 Edge 省略此字段时，只可接收资格清单中明确标为 `legacy_hello: true` 的历史安装包。合约只固定新版而 Edge 只支持旧版时，该宿主不出现在设备配置中。管理端仍按现有权限查询有效合约，设备下载仍须满足原有的身份和精确发行授权。
+
 原厂 DeepSeek Cordis 适配器使用 `POST /v1/onex/desktop/ready` 标记本机适配器就绪。模型列表来自当前设备获准且有生效费率的 Chat Completions 和 Anthropic Messages 路由。每次模型请求由 `POST /v1/onex/desktop/session` 携带本次私有启动凭据以及 `{native_id,workspace,model,bind_model:true,records:[]}` 换取有效期 60 秒、单次使用的会话模型凭据。凭据同时绑定所选模型和协议。启动目录是默认工作区。适配器从当前私有原生会话的历史头和原生工作区目录核对 SID、会话来源及实际本地目录，新建会话可以选用不同目录。Edge 规范化 `workspace` 并把目录摘要与设备、Agent 和原生 SID 绑定。同一个 SID 的后续请求和记录批次必须匹配绑定目录，转发时仍复核当前模型配置。旧适配器省略 `workspace` 时使用启动目录。上传公开记录时传 `bind_model:false`，以原生序号推进游标。同一原生会话切换模型继续使用同一 OneX 会话编号，每笔费用归属实际使用的模型。撤销启动立即丢弃其待用凭据。
 
 WorkBuddy 受管窗口创建或恢复任务时，用本次启动的控制凭据向本机 `POST /v1/onex/workbuddy/session` 提交 `{native_id,source:{project,cwd}}`。Edge 校验签名发行对应的私有 profile 和记录来源后返回 `{model_token}`。令牌只属于本次启动的该原生任务，供任务自己的模型客户端使用。原厂窗口的模型列表来自合约授予且原厂允许的模型，自定义模型的新增、编辑及删除由受管策略禁用。

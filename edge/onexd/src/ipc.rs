@@ -1416,7 +1416,7 @@ async fn start_desktop(
     use std::process::Stdio;
 
     let crate::desktop_launch::Prepared { launch, workspace, runtime, claude_profile } =
-        match crate::desktop_launch::prepare(&request, engine_archive) {
+        match crate::desktop_launch::prepare(&request, &release.sha256, engine_archive) {
             Ok(ready) => ready,
             Err(error) => {
                 warn!(agent = request.agent, %error, "desktop profile rejected");
