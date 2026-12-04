@@ -17,20 +17,11 @@ pub(crate) struct Bundle {
     os: &'static str,
     arch: &'static str,
     qualified: bool,
-    workbuddy_model_policy: Option<WorkBuddyModelPolicy>,
     size: u64,
     sha256: &'static str,
     #[serde(flatten)]
     payload: DesktopPayload,
     pub(crate) runtime: Option<RuntimeBundle>,
-}
-
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
-struct WorkBuddyModelPolicy {
-    #[serde(default)]
-    builtin_models_disabled: bool,
-    #[serde(default)]
-    automatic_mode_disabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
@@ -82,14 +73,7 @@ impl Bundle {
     }
 
     fn runnable(&self) -> bool {
-        self.qualified
-            && match self.agent {
-                "claude-desktop" => self.runtime.is_some(),
-                "workbuddy" => self
-                    .workbuddy_model_policy
-                    .is_some_and(|p| p.builtin_models_disabled && p.automatic_mode_disabled),
-                _ => true,
-            }
+        self.qualified && (self.agent != "claude-desktop" || self.runtime.is_some())
     }
 
     fn builds() -> &'static [Bundle] {

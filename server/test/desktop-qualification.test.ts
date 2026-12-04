@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { allDesktopCapabilities, hasDesktopRuntime, isDesktopBuildQualified, qualifiedDesktopRelease } from '../src/agent-catalog';
+import { allDesktopCapabilities, hasDesktopRuntime, qualifiedDesktopRelease } from '../src/agent-catalog';
 import builds from '../src/desktop-qualifications.json';
 
 test('native runtime qualification follows the exact approved build', () => {
@@ -33,7 +33,7 @@ test('Codex Desktop GUI qualification and the Claude policy gate follow their re
   expect(qualifiedDesktopRelease(claude)).toBeFalse();
 });
 
-test('only the accepted Apple Silicon WorkBuddy 5.3.8 image is eligible', () => {
+test('the accepted Apple Silicon WorkBuddy 5.3.8 image retains its qualification', () => {
   const build = {
     agent: 'workbuddy', version: '5.3.8', os: 'darwin', arch: 'arm64', size: 437358016,
     sha256: '583ee29d9f037523200eb0d6b59f199119922b9a11101e8174ae1963a4ce4974',
@@ -44,24 +44,16 @@ test('only the accepted Apple Silicon WorkBuddy 5.3.8 image is eligible', () => 
   expect(qualifiedDesktopRelease({ ...build, sha256: 'f'.repeat(64) })).toBeFalse();
 });
 
-test('WorkBuddy requires both model policy checks even when the release is marked qualified', () => {
-  const candidate = builds.find(row => row.sha256 === 'f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639')!;
-  expect(qualifiedDesktopRelease(candidate)).toBeFalse();
-  expect(isDesktopBuildQualified({ ...candidate, qualified: true })).toBeFalse();
-  for (const workbuddy_model_policy of [undefined, {}, { automatic_mode_disabled: true },
-    { builtin_models_disabled: true }, { builtin_models_disabled: false, automatic_mode_disabled: true },
-    { builtin_models_disabled: true, automatic_mode_disabled: false }]) {
-    expect(isDesktopBuildQualified({ ...candidate, qualified: true, workbuddy_model_policy })).toBeFalse();
-  }
-  const policy = { builtin_models_disabled: true, automatic_mode_disabled: true };
-  expect(isDesktopBuildQualified({ ...candidate, qualified: false, workbuddy_model_policy: policy })).toBeFalse();
-  expect(isDesktopBuildQualified({ ...candidate, qualified: true, workbuddy_model_policy: policy })).toBeTrue();
-  expect(hasDesktopRuntime('workbuddy', 'win32', 'x64')).toBeFalse();
-  const windows = builds.find(row => row.agent === 'workbuddy' && row.os === 'win32')!;
-  for (const pending of [candidate, windows]) {
-    expect(qualifiedDesktopRelease(pending)).toBeFalse();
-    expect(allDesktopCapabilities.desktopReleaseSha256).not.toContain(pending.sha256);
-  }
+test('the metered WorkBuddy 5.11.3 Mac build requires an Edge advertising its digest', () => {
+  const release = { agent: 'workbuddy', version: '5.11.3', os: 'darwin', arch: 'arm64', size: 375366665,
+    sha256: 'f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639' };
+  expect(qualifiedDesktopRelease(release)).toBeTrue();
+  expect(allDesktopCapabilities.desktopReleaseSha256).toContain(release.sha256);
+  expect(builds.find(row => row.sha256 === release.sha256)?.legacy_hello).not.toBe(true);
+  expect(qualifiedDesktopRelease({ ...release, sha256: '0'.repeat(64) })).toBeFalse();
+  expect(qualifiedDesktopRelease({ ...release, os: 'win32', arch: 'x64' })).toBeFalse();
+  expect(qualifiedDesktopRelease({ agent: 'workbuddy', version: '5.3.8', os: 'win32', arch: 'x64', size: 407285928,
+    sha256: 'c111bc3f54a0e53fa04924313ae660125eebffafcd5ac7722da7c3c03402cb7a' })).toBeTrue();
 });
 
 test('staged native builds retain their exact vendor identity without granting runtime access', () => {

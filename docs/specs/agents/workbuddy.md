@@ -85,11 +85,11 @@ OneX 已为上述精确 DMG 增加候选适配，使用私有 profile 的自定�
 
 Mac 双任务测试为 `original_mac_workbuddy_native_prompt_roundtrip`，须提供只读挂载的官方 DMG 和应用路径（环境变量同签名测试），并以 `ONEX_WORKBUDDY_QA_ONEXD` 指定本机构建的 Hook 程序。先记录原有 `workbuddy://` 关联并在测试后恢复。需要交互登录时设置 `ONEX_WORKBUDDY_QA_MANUAL_START=1`，待登录完成并准备好发送任务，再创建测试输出中指定的 `start-tasks` 文件，随后开始每个任务的验收计时。在原厂窗口登录测试账号，选择测试模型，在两个独立任务内分别发送 `ONEX-QA-A` 和 `ONEX-QA-B`。测试核对两个不同 OneX 会话的用户消息、原厂回答及本地租约支出。本机另以真实 OneX Server、onexd、测试租户和回环假上游验证了两个原生任务。监察中分别显示各自的提问与回复，两个会话各有一笔 12 个输入、5 个输出 token 的请求，各结算 2 毫块。WorkBuddy 会把系统上下文与用户输入写入同一条原生记录，采集器只上报用户正文。[双任务回执](../../../tests/e2e/member-work/portability/workbuddy-5.11.3-observed.json)
 
-**模型限制未通过。** OneX 启动时在私有 `models.json` 的 `availableModels` 中只列入 `onex-qa`。登录后的原厂窗口可从 `onex-qa` 切换到内置 `Hy4 flash`，选择器确认切换成功。此项未向腾讯内置模型发送推理请求。运行后配置文件为只含自定义模型条目的数组，原厂模型仍在菜单中。5.11.3 维持 `qualified: false`，生产 macOS arm64 继续使用 5.3.8。
+**模型限制未通过。** OneX 启动时在私有 `models.json` 的 `availableModels` 中只列入 `onex-qa`。登录后的原厂窗口可从 `onex-qa` 切换到内置 `Hy4 flash`，选择器确认切换成功。此项未向腾讯内置模型发送推理请求。运行后配置文件为只含自定义模型条目的数组，原厂模型仍在菜单中。本轮产品裁决允许厂商模型与 OneX 合约模型并存。根据上面的双任务回执，这个精确的 Mac 安装包可启用。
 
 **普通账号的项目级配置也未通过。** 在同一签名构建的新隔离目录里，用户级配置只列 `onex-qa`，项目的 `.codebuddy/models.json` 只列另一个标记模型 `onex-project-qa`。从任务页通过「选择分组 → 选择本地文件夹」绑定测试目录，确认目录选择器显示 `workspace`。此时原厂模型菜单仍显示 `onex-qa`，项目模型条目未出现。依次选择「均衡」「极致」「Hy4 flash」「快速」并逐次读回选中值，最后切回 `onex-qa`。只读菜单探针另识别到 3 个可选自动档、16 个可选内置模型和 1 个可用模型配置入口。该项实验未发送推理请求。项目级优先级见腾讯的 CLI 文档，受测 Desktop 选择器未采用该配置。[模型配置的适用范围](https://www.workbuddy.cn/docs/cli/models) · [普通账号验收回执](../../../tests/e2e/member-work/portability/workbuddy-5.11.3-observed.json)
 
-在已登录的 macOS 原厂测试窗口展开模型菜单后，可运行 `swift tests/e2e/workbuddy/model-picker.swift <PID> <测试副本的绝对.app路径> onex-qa` 检查这一时刻可选的模型。正式验收还须核对新任务、恢复的旧任务、重启与定时任务的实际路由，确保厂商默认档及回退路径均无法调用合约以外的模型。腾讯企业版另提供按成员限定可用模型的策略，生效范围限于企业成员。[WorkBuddy 模型与回退行为](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) · [腾讯企业模型管理](https://cloud.tencent.com/document/product/1831/134418)
+在已登录的 macOS 原厂测试窗口展开模型菜单后，可运行 `swift tests/e2e/workbuddy/model-picker.swift <PID> <测试副本的绝对.app路径> onex-qa` 检查这一时刻可选的模型。该探针用于记录厂商菜单行为。OneX 的发行验收以原厂窗口使用合约模型、双任务回流和计量结果为准。原厂模型和自动档可能走腾讯自己的服务，用量由实际服务方记录。腾讯企业版另提供按成员限定可用模型的策略，生效范围限于企业成员。[WorkBuddy 模型与回退行为](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) · [腾讯企业模型管理](https://cloud.tencent.com/document/product/1831/134418)
 
 ## Windows x64 5.3.8 验收
 
@@ -99,4 +99,4 @@ Windows Edge 从 SHA-256 固定的 NSIS 提取原厂 EXE 和 ASAR，并在启动
 
 Windows SaaS 5.3.8 通过原厂自定义模型和命令 Hook 接入本机 Router。隔离窗口的实测中，原厂先用独立的会话 ID 发出 `conversation_topic` 标题请求，然后才用任务自己的会话 ID 发出主请求。提交 Hook 只提供原生会话，结束 Hook 的 `generation_id` 对应模型消息 ID。拒绝未登记的标题请求后，原厂窗口仍能显示主回复。
 
-Windows Edge 据提交 Hook 登记的私有会话和首笔模型请求所携带的轮次 ID 归属用量。标题请求、缺少登记的请求和旧轮次重放在转发前拒绝。Windows 5.3.8 曾登记为合格，现有回执缺少独立的内置模型和自动档禁用证据。本功能分支将该固定 NSIS 转为待验，Windows 发放与受管启动须重新取得两项证据。
+Windows Edge 据提交 Hook 登记的私有会话和首笔模型请求所携带的轮次 ID 归属用量。标题请求、缺少登记的请求和旧轮次重放在转发前拒绝。Windows 5.3.8 沿用已登记的精确 NSIS 资格。新版 Windows WorkBuddy 仍需独立完成合约模型、回流及结算实测。

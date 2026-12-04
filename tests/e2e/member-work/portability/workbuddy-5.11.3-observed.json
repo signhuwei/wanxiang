@@ -39,7 +39,8 @@
     2,
     2
   ],
-  "production_qualified": false,
+  "production_qualified": true,
+  "qualification_basis": "Managed launch and two independently attributed OneX model turns with reconciled usage. Built-in models and automatic modes may remain available; traffic routed directly to vendor services is outside OneX metering.",
   "model_policy": "With only onex-qa allowed at launch, the vendor picker accepted Hy4 flash and displayed it as selected. No inference request was sent to the built-in model. The private models.json had become an array containing only the onex-qa entry. Enterprise policy was not exercised.",
   "ordinary_account_picker": {
     "environment": "macOS arm64 signed vendor GUI, isolated ordinary account profile. A local QA folder was explicitly selected via the desktop folder picker. No prompt was sent during this experiment.",

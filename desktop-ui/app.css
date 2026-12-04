@@ -186,6 +186,7 @@ h1 { font-size: 20px; line-height: 1.25; letter-spacing: -.3px; font-weight: 680
 .agent-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 6px; overflow-wrap: anywhere }
 .agent-name strong { font-size: 13px; font-weight: 650 }
 .agent-version { color: var(--muted); font: 10px/1.4 var(--mono); overflow-wrap: anywhere }
+.agent-model-note { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.5 }
 .agent-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 3px }
 .agent-status { padding: 1px 4px; border-radius: 4px; color: var(--muted); font-size: 10px; line-height: 1.5 }
 .agent-status::before, .instance-count::before { width: 5px; height: 5px }

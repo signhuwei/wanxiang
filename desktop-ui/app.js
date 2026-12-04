@@ -445,6 +445,9 @@ function paintAgent(agent) {
     if (!waitingToLaunch) meta.append(reason)
   }
   identity.append(name,meta)
+  if (agent.id==='workbuddy') {
+    identity.append(styled('small','agent-model-note','OneX 仅计量经本机路由调用的合约模型。使用官方模型或自动档时，请在 WorkBuddy 查看用量。'))
+  }
   row.append(mark,identity)
 
   const actions=styled('div','agent-actions')

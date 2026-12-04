@@ -115,46 +115,18 @@ fn manifest_release(agent: &str, sha256: Option<&str>) -> anyhow::Result<AgentRe
 }
 
 #[test]
-fn workbuddy_requires_both_model_policy_checks_for_runtime_and_hello() {
-    use crate::desktop_bundle::{Bundle, WorkBuddyModelPolicy};
-    let pending = "f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639";
-    let build = *Bundle::builds().iter().find(|b| b.sha256 == pending).unwrap();
+fn workbuddy_advertises_the_exact_native_prompt_mac_build() {
+    use crate::desktop_bundle::Bundle;
+    let sha256 = "f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639";
     let mut release = fixture_release("workbuddy");
-    release.version = build.version.into();
-    release.os = build.os.into();
-    release.arch = build.arch.into();
-    release.size = build.size;
-    release.sha256 = pending.into();
+    release.version = "5.11.3".into();
+    release.size = 375_366_665;
+    release.sha256 = sha256.into();
+    assert!(Bundle::for_release(&release).is_some());
+    assert!(Bundle::supported_digests("darwin", "arm64").contains(&release.sha256));
+    assert!(!Bundle::supported_digests("win32", "x64").contains(&release.sha256));
+    release.sha256 = "0".repeat(64);
     assert!(Bundle::for_release(&release).is_none());
-    assert!(!Bundle::supported_digests("darwin", "arm64").contains(&release.sha256));
-
-    let mut promoted = build;
-    promoted.qualified = true;
-    assert!(!promoted.runnable());
-    promoted.workbuddy_model_policy = None;
-    assert!(!promoted.runnable());
-    for partial in [
-        json!({}),
-        json!({"builtin_models_disabled": true}),
-        json!({"automatic_mode_disabled": true}),
-        json!({"builtin_models_disabled": false, "automatic_mode_disabled": true}),
-        json!({"builtin_models_disabled": true, "automatic_mode_disabled": false}),
-    ] {
-        promoted.workbuddy_model_policy = Some(serde_json::from_value(partial).unwrap());
-        assert!(!promoted.runnable());
-    }
-    promoted.workbuddy_model_policy =
-        Some(WorkBuddyModelPolicy { builtin_models_disabled: true, automatic_mode_disabled: true });
-    assert!(promoted.runnable());
-    promoted.qualified = false;
-    assert!(!promoted.runnable());
-
-    for (os, arch, digest, expected) in [
-        ("darwin", "arm64", "583ee29d9f037523200eb0d6b59f199119922b9a11101e8174ae1963a4ce4974", true),
-        ("win32", "x64", "c111bc3f54a0e53fa04924313ae660125eebffafcd5ac7722da7c3c03402cb7a", false),
-    ] {
-        assert_eq!(Bundle::supported_digests(os, arch).iter().any(|value| value == digest), expected);
-    }
 }
 
 fn fixture_release(agent: &str) -> AgentRelease {
