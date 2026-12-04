@@ -16,6 +16,17 @@
 
 三种 CLI 的 Linux 可执行 MCP 限 x64，并需新版 Edge 握手。HTTP 搜索是 OneX Server 执行的计价服务。上轮 Linux ARM64 成员在虚拟机中读写真实文件，Agent 的 WS 事件由测试客户端产生。上轮 Mac 的两个来源会话是在洞天包签发前产生的，只有后续 Codex 委派记录证明任务材料进入了模型输入，模型使用回环上游。[发行目录](../../server/src/tool-targets.json) · [CLI 装配](../../edge/onexd/src/tools.rs) · [委派回执](../../tests/e2e/member-work/native-delegation-observed.json) · [Linux MCP 回执](../../tests/e2e/linux-mcp/observed.json) · [跨系统成员回执](../../tests/e2e/member-work/cave-linux/observed.json)
 
+## rc62 原厂升级验收（2026-12-04）
+
+Edge 构建提交为 `b4638a13c90477ce7b88d4e4d8261d98e8766a1d`。在 macOS arm64 上，Claude Code `2.1.336`、Codex CLI `0.174.0`、Kimi Code `2.9.0` 都从真实原生会话调用了 `cave_progress` 并通过会话内撤权复测。Codex 还完成了单次任务委派、共享摘录隔离、计量和交付签收。这组资格按平台和可执行文件 SHA-256 匹配。Windows 和 Linux 的安装、GUI 与洞天动作需用对应设备分别记录。[进度回执](../../tests/e2e/member-work/portability/progress-observed.json) · [Codex 委派回执](../../tests/e2e/member-work/native-delegation-0.174.0-observed.json)
+
+| 桌面候选 | 原厂包中实际核对的内容 | 启用前仍需验收 |
+| --- | --- | --- |
+| Claude Desktop `18.35363.0` | macOS 主程序身份为 `com.anthropic.claudefordesktop`，签名团队 `Q6L2SF6YDW`。包内发行清单指定 Code 引擎 `2.1.335`，已核对引擎归档 SHA-256 `b86f1352acdc2fe831f7b57c7d8cf95996dcf2e7dbdde70b618c116fb778c181` 及原厂签名 | 在配置受管策略的 Mac 打开原生 Code 界面，核对会话回流和账本，再登记该引擎资格 |
+| Codex Desktop `26.1123.101703`（build `33106`） | 新 Mac 包的内置 app-server 通过双会话、分支、冷恢复和四轮 thread/turn 身份核对 | 从 OneX 启动原厂 GUI，验证同一聊天恢复、真实事件和用量归属 |
+| WorkBuddy `5.11.3` | Mac 包通过签名及公证。应用标识从 `com.workbuddy.workbuddy` 变为 `com.tencent.workbuddy.mac`，启动会注册 `workbuddy://` | 使用独立图形用户和厂商测试身份，核对双任务模型限制、回流、结算，Windows x64 单独验收 |
+| DeepSeek Harness `0.2.2-rc.5` | 官网默认发布为 RC。Mac 包通过签名及公证，应用标识 `com.deepseek.dsh`，启动会注册 `dsh://` | 使用独立图形用户验证自配模型、原生会话恢复及两轮回流计量，Windows x64 单独验收 |
+
 ## 包作者可共用什么
 
 1. **指导与工具共用一份源。** Agent Plugins 1.0 用根目录 `plugin.json`、`skills/<name>/SKILL.md` 和可选的根 `mcp.json` 表达通用组件。Agent Skills 规定技能的名称、说明和资源目录。只具备技能发现能力的宿主也可以使用指导材料。可调用动作优先采用具名 MCP tool 和 JSON Schema 输入，按实测支持标明传输、协议修订和可用的 tools 操作。读取规则、发现工具、调用业务命令分别验收。[Agent Plugins 1.0](https://agent-plugins.org/specification) · [Agent Skills](https://agentskills.io/specification) · [MCP 工具](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
