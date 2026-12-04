@@ -80,7 +80,7 @@ async function signUpgrade(commit: string, staging: string, imageId: string, enc
 // Production runs Docker with the containerd image store. Its .Id is the OCI
 // manifest digest. Confirm the image tag, platform and revision in the archive
 // before binding that digest to a production signature on a machine without Docker.
-function archiveImageId(archive: string, commit: string) {
+export function archiveImageId(archive: string, commit: string) {
   function read(member: string, digest?: string) {
     const bytes = execFileSync('tar', ['-xOzf', archive, member], { maxBuffer: 1024 * 1024 });
     if (digest && 'sha256:' + createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('Image metadata checksum mismatch');
@@ -181,7 +181,7 @@ async function main() {
   }
 }
 
-main().catch(error => {
+if (import.meta.main) main().catch(error => {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
 });
