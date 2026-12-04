@@ -96,6 +96,22 @@ impl Bundle {
             .collect()
     }
 
+    pub(crate) fn legacy(new: &AgentRelease, digest: &str) -> Option<Self> {
+        Self::builds().iter().copied().find(|b|
+            b.agent == new.agent && b.os == new.os && b.arch == new.arch && b.sha256 == digest
+        )
+    }
+
+    // Used only for cheap status/selection. The installer verifies all signed files before launch.
+    pub(crate) fn has_expanded_entry(self, dir: &std::path::Path) -> bool {
+        let entry = match self.payload {
+            DesktopPayload::Apple(app) => dir.join(app.name).join(app.executable),
+            DesktopPayload::Windows { windows } => dir.join("app-win64").join(windows.executable),
+        };
+        dir.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && entry.symlink_metadata().is_ok_and(|meta| meta.is_file())
+    }
+
     fn candidate(release: &AgentRelease) -> Option<Self> {
         Self::builds().iter().copied().find(|build| {
             build.agent == release.agent
@@ -239,6 +255,28 @@ impl VendorBundle {
         }
         Ok(executable)
     }
+}
+
+pub(crate) fn clean_legacy(dir: &std::path::Path, new: &AgentRelease, digest: &str) -> Result<()> {
+    let Some(bundle) = Bundle::legacy(new, digest) else { return Ok(()) };
+    let extension = if new.os == "win32" { "exe" } else { "dmg" };
+    let archive = dir.join(format!("{}.{}", new.agent, extension));
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let app = dir.join(bundle.apple()?.name);
+        if bundle.verify(&app).is_ok() { std::fs::remove_dir_all(app)?; }
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(vendor) = bundle.windows_payload() {
+        let app = dir.join("app-win64");
+        if windows::verify_payload(&app, vendor).is_ok() { std::fs::remove_dir_all(app)?; }
+    }
+    if let Some(runtime) = bundle.runtime {
+        let engine = dir.join(format!("claude-code-{}.tar.zst", runtime.version));
+        if crate::managed_runtime::verify(&engine, runtime.bytes, runtime.digest).is_ok() { std::fs::remove_file(engine)?; }
+    }
+    if crate::managed_runtime::verify(&archive, bundle.size, digest).is_ok() { std::fs::remove_file(archive)?; }
+    Ok(())
 }
 
 pub(crate) async fn executable(release: &AgentRelease, image: PathBuf, server: Option<&str>) -> Result<PathBuf> {

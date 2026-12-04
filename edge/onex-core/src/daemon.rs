@@ -56,12 +56,29 @@ async fn exchange_line(
 /// Check the actual executable paths, including processes reparented to launchd.
 #[cfg(target_os = "macos")]
 pub fn macos_managed_processes_alive(devices_root: &Path) -> std::io::Result<bool> {
+    use std::ffi::OsStr;
+    use std::path::Component;
+
+    macos_process_under(devices_root, |relative| {
+        let mut parts = relative.components();
+        matches!(parts.next(), Some(Component::Normal(device))
+            if device.to_str().is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())))
+            && parts.next() == Some(Component::Normal(OsStr::new("agents")))
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_agent_processes_alive(agent_root: &Path) -> std::io::Result<bool> {
+    macos_process_under(agent_root, |_| true)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_under(root: &Path, matches: impl Fn(&Path) -> bool) -> std::io::Result<bool> {
     use std::ffi::{CStr, OsStr};
     use std::io::{self, ErrorKind};
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Component;
 
-    let devices_root = match devices_root.canonicalize() {
+    let root = match root.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
@@ -94,12 +111,7 @@ pub fn macos_managed_processes_alive(devices_root: &Path) -> std::io::Result<boo
         }
         let path = CStr::from_bytes_until_nul(&buffer).map_err(io::Error::other)?;
         let executable = Path::new(OsStr::from_bytes(path.to_bytes()));
-        let Ok(relative) = executable.strip_prefix(&devices_root) else { continue };
-        let mut parts = relative.components();
-        if let Some(Component::Normal(device)) = parts.next()
-            && device.to_str().is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            && parts.next() == Some(Component::Normal(OsStr::new("agents")))
-        {
+        if executable.strip_prefix(&root).is_ok_and(&matches) {
             return Ok(true);
         }
     }

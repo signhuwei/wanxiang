@@ -67,6 +67,21 @@ pub fn select<'a>(
         .expect("matched is non-empty"))
 }
 
+/// Keep an explicitly authorized installed release until the employee chooses Update.
+pub(crate) fn installed_authorized<'a>(home: &Path, releases: &'a [AgentRelease], target: &AgentRelease) -> Option<&'a AgentRelease> {
+    let root = home.join("agents").join(&target.agent);
+    let slot = root.join("installed");
+    let previous = root.join(crate::agent_install::PREVIOUS);
+    let active = if slot.exists() { Some(slot) } else if previous.exists() { Some(previous) } else { None };
+    releases.iter().filter(|r|
+        r.agent == target.agent && r.os == target.os && r.arch == target.arch && validate(r).is_ok()
+        && match &active {
+            Some(dir) => crate::agent_install::matches(dir, r),
+            None => cache_ready(home, r),
+        }
+    ).max_by(|a, b| compare_versions(&a.version, &b.version).then_with(|| a.id.cmp(&b.id)))
+}
+
 /// Server 下发记录本身的合法性：不是「能不能下载成功」，是「这条记录像不像是正常的发行记录」。
 /// 真正的内容完整性仍然只认重新算出来的 SHA-256（见 `verify`），这里只挡明显畸形的输入。
 fn validate(r: &AgentRelease) -> Result<(), ResolveError> {
@@ -148,9 +163,9 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     })
 }
 
-/// `<home>/agents/<agent>/releases/<sha256>/<binary name>`。按摘要分目录，换版本不覆盖旧缓存，
-/// 旧版本缓存留着也没关系（S1 不做清理）。
-fn cache_path(home: &Path, agent: &str, release: &AgentRelease) -> PathBuf {
+// A verified release is installed under one stable path. The digest directory is
+// used for resumable downloads and reuses packages from older Edge installations.
+pub(crate) fn cache_path(home: &Path, agent: &str, release: &AgentRelease) -> PathBuf {
     let name = if release.os == "win32" {
         format!("{agent}.exe")
     } else if Bundle::manages(agent) {
@@ -158,7 +173,13 @@ fn cache_path(home: &Path, agent: &str, release: &AgentRelease) -> PathBuf {
     } else {
         agent.to_string()
     };
-    home.join("agents").join(agent).join("releases").join(&release.sha256).join(name)
+    let root = home.join("agents").join(agent);
+    let installed = root.join("installed");
+    if crate::agent_install::matches(&installed, release) {
+        installed.join(name)
+    } else {
+        root.join("releases").join(&release.sha256).join(name)
+    }
 }
 
 /// 给 `onex status`/诊断用的只读检查：选中的版本是否已经缓存，不触发下载。只做便宜的检查
@@ -172,14 +193,13 @@ pub fn cached(home: &Path, releases: &[AgentRelease], agent: &str, os: &str, arc
 pub(crate) fn cache_ready(home: &Path, release: &AgentRelease) -> bool {
     let path = cache_path(home, &release.agent, release);
     let has_size = |path: &Path, size| path.symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() == size);
-    if !has_size(&path, release.size) {
-        return false;
-    }
+    let has_archive = has_size(&path, release.size);
     if !Bundle::manages(&release.agent) {
-        return true;
+        return has_archive;
     }
     Bundle::for_release(release).is_some_and(|bundle| {
-        bundle.runtime.is_none_or(|engine| has_size(&claude_engine_path(&path, engine), engine.bytes))
+        (has_archive || path.parent().is_some_and(|dir| bundle.has_expanded_entry(dir)))
+            && bundle.runtime.is_none_or(|engine| has_size(&claude_engine_path(&path, engine), engine.bytes))
     })
 }
 
@@ -273,7 +293,7 @@ async fn resolve_engine(
 }
 
 /// 重新计算整份文件的 SHA-256 和大小，和发行记录比对。
-fn verify(path: &Path, bytes: u64, digest: &str) -> Result<()> {
+pub(crate) fn verify(path: &Path, bytes: u64, digest: &str) -> Result<()> {
     let meta = std::fs::symlink_metadata(path).with_context(|| format!("stat {}", path.display()))?;
     if !meta.is_file() || meta.len() != bytes {
         bail!("cached artifact size mismatch: want {bytes} got {}", meta.len());

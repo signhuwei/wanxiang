@@ -16,6 +16,8 @@ Start `onexd` in one terminal and run `onex status` in another. Set the same abs
 
 Run `onex cave status` to see which Dongtian actions each assigned agent supports on this device. A configured skill is installed during managed launch. Delegated execution also requires authorization for that task. For the same fields in JSON, use `onex status`.
 
+Use `onex status` to check for an assigned Agent update and `onex update <agent>` to install it. Finish running Agent tasks before updating. The daemon verifies the new package and replaces the managed executable in its installation directory. The same account and workspace continue using their existing Agent profile and history.
+
 ## Build
 
 Run on the target x64 platform with Python 3.8+, Rust/Cargo and the native linker. From the repository root:

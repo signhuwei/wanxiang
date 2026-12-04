@@ -38,7 +38,7 @@ UI 是本地静态 HTML/ESM，不直连 Server、daemon socket 或上游。edge 
 
 本机有受管 Agent 获配洞天包时，Desktop 显示「工作」，CLI 可运行 `onex cave status`。每个宿主的 `cave_capabilities` 分别列出 `read_rules`、`call_tools`、`start_task`、`resume_session`、`append_session`。值 `configured` 表示已下发、将在受管启动时装配，`supported` 表示宿主实现了该动作、实际执行仍须派工授权，`unavailable` 表示未提供。旧 daemon 或未获配的宿主可以省略此字段。
 
-`phase`：`signed_out | choose_tenant | ready`。登录前 `user/tenant` 为 null，目录为空。选择态 `tenants:[{id,name}]`、`tenant:null`；包括单租户，用户确认后再进入。`ready` 目录仅含当前身份允许查看的 Agent。`connection: idle | connecting | connected | backoff`；短时失联不是注销。顶层 `version` 是 Desktop 的完整打包版本，所有阶段均返回，设置页展示。原生窗口启动时也会提供同一版本，Logo 下方无需等待 daemon 即可显示。`agents[].status: available | update_available | not_downloaded | downloading | verifying | starting | running | download_failed | policy_pending | failed`；`update_available` 在 S1 仅作提示，`actions:[]`，页面不提供启动或更新。失败可带中文 `message`。快照不含验证码、令牌、安装路径、Provider 密钥、对话内容或完整日志；`server_origin` 无用户信息/query/fragment。错误用契约码及可展示中文，桥不可将敏感原始异常转发给 UI。
+`phase`：`signed_out | choose_tenant | ready`。登录前 `user/tenant` 为 null，目录为空。选择态 `tenants:[{id,name}]`、`tenant:null`；包括单租户，用户确认后再进入。`ready` 目录仅含当前身份允许查看的 Agent。`connection: idle | connecting | connected | backoff`；短时失联不是注销。顶层 `version` 是 Desktop 的完整打包版本，所有阶段均返回，设置页展示。原生窗口启动时也会提供同一版本，Logo 下方无需等待 daemon 即可显示。`agents[].status: available | update_available | update_required | update_after_exit | not_downloaded | downloading | verifying | starting | running | download_failed | policy_pending | failed`；`update_available` 可同时提供 `launch` 和 `download`：启动沿用已安装且仍获准的 `installed_version`，更新才安装目标 `version`。`update_required` 表示旧版已失去授权，`update_after_exit` 表示等待当前 Agent 退出。失败可带中文 `message`。快照不含验证码、令牌、安装路径、Provider 密钥、对话内容或完整日志；`server_origin` 无用户信息/query/fragment。错误用契约码及可展示中文，桥不可将敏感原始异常转发给 UI。
 
 `recent_units` 是当前服务地址下最近成功用于密码登录的单位标识数组，按最近使用顺序返回，空数组可省略。原生 Desktop 本地最多保存 8 条单位标识，按服务地址和忽略大小写的标识去重。退出登录后仍可选择历史单位。历史只记录单位标识和对应服务地址，用户名和密码继续由用户输入。
 
@@ -75,7 +75,7 @@ macOS 覆盖安装和自动更新都会在 Desktop 启动后核对实际运行�
 | agent_not_allowed | 合约不允许该 Agent | model_not_allowed | 合约不允许该模型 |
 | rate_limited | 请求过快，请稍后重试 | upstream_error | 上游服务出错 |
 | tool_bundle_unavailable | 无法下载或校验受管工具制品，见底部诊断日志 | | |
-| agent_preparation_busy | 已有 Agent 正在准备，请稍后重试 | | |
+| agent_preparation_busy | 已有 Agent 正在准备，请稍后重试 | update_required | 当前安装版本已不在授权范围，请先更新 Agent |
 | update_unavailable | 当前更新已不可用，请稍后重试 | update_failed | Desktop 更新失败，请重试 |
 | reconnect_busy | 显示重连确认框 | reconnect_failed | 后台服务重连失败，请重试 |
 | internal | 服务内部错误 | 未知/缺失 | 操作失败，请稍后重试 |

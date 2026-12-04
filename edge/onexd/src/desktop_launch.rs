@@ -681,7 +681,7 @@ mod tests {
             deepseek_models: &[],
             tools: &[],
         };
-        let prepared = prepare(&request, "", None).unwrap();
+        let prepared = prepare(&request, "583ee29d9f037523200eb0d6b59f199119922b9a11101e8174ae1963a4ce4974", None).unwrap();
         let launch = &prepared.launch;
         assert_eq!(launch.args.last().map(String::as_str), Some("--no-proxy-server"));
         assert_eq!(
@@ -718,6 +718,11 @@ mod tests {
 
         let runtime = prepared.runtime.as_ref().unwrap().path().to_owned();
         assert_eq!(Path::new(&launch.env["TMPDIR"]), runtime);
+        let electron_profile = launch.env["WORKBUDDY_USER_DATA_DIR"].clone();
+        let transcript_path = Path::new("projects/qa-workspace/previous-task.jsonl");
+        let previous_turn = br#"{"type":"message","sessionId":"previous-task","role":"user","content":[{"type":"input_text","text":"resume this task"}]}"#;
+        std::fs::create_dir_all(config.join(transcript_path).parent().unwrap()).unwrap();
+        std::fs::write(config.join(transcript_path), previous_turn).unwrap();
         let mut vendor_settings = settings;
         vendor_settings["theme"] = json!("from-vendor");
         std::fs::write(config.join("settings.json"), serde_json::to_vec(&vendor_settings).unwrap()).unwrap();
@@ -744,6 +749,9 @@ mod tests {
         assert!(!runtime.exists());
 
         let native = prepare(&request, "f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639", None).unwrap();
+        assert_eq!(native.launch.env["WORKBUDDY_USER_DATA_DIR"], electron_profile);
+        assert_eq!(std::fs::read(native.launch.config_dir.join(transcript_path)).unwrap(), previous_turn);
+        assert_eq!(read_json(&native.launch.config_dir.join("settings.json"))["theme"], "from-vendor");
         assert!(!native.launch.env.contains_key("NODE_OPTIONS"));
         assert!(!native.launch.run_dir.join("workbuddy.cjs").exists());
         assert_eq!(read_json(&native.launch.run_dir.join("workbuddy-policy.json"))["nativePromptBilling"], true);

@@ -42,6 +42,7 @@ const USAGE: &str = "usage:
   onex login <邮箱或手机号> [--invite <邀请码>] [--tenant <租户>] [--server <地址>] [--name <设备名>]
   onex run <claude-code|codex|kimi-code|deepseek-desktop|workbuddy|codex-desktop|claude-desktop> [--model <模型>] [--managed]
   onex run codex --delegation <dlg_id> [--model <模型>]
+  onex update <agent>
   onex status
   onex cave status
   onex token <device_token>
@@ -63,6 +64,9 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some("login") => cmd_login(&args[1..]).await,
+        Some("update") if args.len() == 2 && AGENTS.iter().any(|(agent, _)| *agent == args[1]) => {
+            cmd_update(&args[1]).await
+        }
         Some("status") if args.len() == 1 => print_reply(call(&Request::Status).await?),
         Some("cave") if args.len() == 2 && args[1] == "status" => {
             let status = call(&Request::Status).await?;
@@ -92,7 +96,8 @@ fn cave_status(status: &Value) -> String {
     }
     let mut sections = Vec::new();
     for agent in status["managed_agents"].as_array().into_iter().flatten() {
-        let (Some(id), Some(version)) = (agent["id"].as_str(), agent["version"].as_str()) else { continue };
+        let version = agent["installed_version"].as_str().or_else(|| agent["version"].as_str());
+        let (Some(id), Some(version)) = (agent["id"].as_str(), version) else { continue };
         let Ok(caps) = serde_json::from_value::<CaveCapabilities>(agent["cave_capabilities"].clone()) else { continue };
         let mut lines = vec![format!("{id} · {version}")];
         for (label, capability) in [
@@ -464,6 +469,34 @@ async fn call(req: &Request) -> Result<Value> {
     let mut reply = String::new();
     BufReader::new(r).read_line(&mut reply).await?;
     serde_json::from_str(&reply).context("bad reply from onexd")
+}
+
+async fn cmd_update(agent: &str) -> Result<()> {
+    let before = call(&Request::Status).await?;
+    let offered = before["managed_agents"].as_array()
+        .and_then(|entries| entries.iter().find(|entry| entry["id"] == agent))
+        .and_then(|entry| entry["version"].as_str());
+    let accepted = call(&Request::Download { agent: agent.to_owned() }).await?;
+    if accepted["ok"] != true {
+        return print_reply(accepted);
+    }
+    let version = accepted["version"].as_str().or(offered).context("the daemon did not report the requested version")?;
+    tokio::time::timeout(Duration::from_secs(3600), async {
+        loop {
+            let status = call(&Request::Status).await?;
+            let row = status["managed_agents"].as_array()
+                .and_then(|entries| entries.iter().find(|entry| entry["id"] == agent))
+                .context("Agent is no longer available")?;
+            if row["version"] != version { bail!("Agent authorization changed during update"); }
+            match row["status"].as_str() {
+                Some("cached" | "running") => return print_reply(serde_json::json!({
+                    "ok": true, "agent": agent, "version": version,
+                })),
+                Some("preparing" | "downloading" | "verifying") => tokio::time::sleep(Duration::from_secs(1)).await,
+                _ => bail!("Agent update did not complete: {}", row["status"]),
+            }
+        }
+    }).await.context("timed out waiting for the Agent update")?
 }
 
 fn print_reply(v: Value) -> Result<()> {

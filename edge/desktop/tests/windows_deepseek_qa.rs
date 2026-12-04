@@ -39,8 +39,8 @@ async fn windows_workbench_downloads_and_launches_deepseek() -> anyhow::Result<(
     let devices = home.join("devices");
     if devices.is_dir() {
         for device in std::fs::read_dir(devices)? {
-            let cached = device?.path().join("agents").join(AGENT).join("releases");
-            anyhow::ensure!(!cached.exists(), "expected an empty DeepSeek release cache");
+            let root = device?.path().join("agents").join(AGENT);
+            anyhow::ensure!(!root.join("releases").exists() && !root.join("installed").exists(), "expected an uninstalled DeepSeek Agent");
         }
     }
     let file = std::env::var("ONEX_WINDOWS_DEEPSEEK_QA_CREDENTIALS")?;

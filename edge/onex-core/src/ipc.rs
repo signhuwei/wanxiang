@@ -254,6 +254,8 @@ pub struct Status {
 pub struct ManagedAgent {
     pub id: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
     /// `available`（已选型，未必已下载）、`cached`（本机已校验缓存）
     pub status: String,
     #[serde(default)]

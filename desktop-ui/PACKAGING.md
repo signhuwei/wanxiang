@@ -70,6 +70,6 @@
 | CSP 实效 | 在签收构建中检查最终文档策略与 WebView 控制台：本地 CSS/ESM 和 `desktop_call(state)` 正常，无 CSP 错误；受控测试的非允许源请求被拒绝。不可用放开 localhost 或整个脚本策略来修复。 |
 | 最小权限 | 检查生成的 capability 和注册表。用原生集成测试验证：本地 `main` 的 `state` 成功；未知命令、其他 WebView 的调用、未知 op/字段、非目录 Agent 均被拒，且无网络写入或进程启动。导航到外部页面/弹出窗口被取消。 |
 | WebView 零外部请求 | 用打包配置的验收构建，在 WebView Network 面板保留跨导航记录（macOS 用 Web Inspector），覆盖冷启动、发码、登录、选租户、启动、设置和登出。按发起方与 origin 核对：只应看到打包资源及本机 Tauri IPC，**外部请求数为 0**，包括 Server/上游、远程字体/图片、遥测、WS；即使被 CORS 拒绝的外发尝试也不算通过。分别记录原生层网络，不将原生登录流量计到 WebView。留脱敏的目标分类/计数和最终生效 CSP（含 Tauri 注入项，与 §1 比较），不留含请求体或令牌的 HAR。 |
-| 业务与边界 | 登录→选租户→启动→设置→注销；Desktop 版本可见，`update_available` 无操作；重开窗口不复活旧身份。只记录状态、版本、错误码，不记录验证码、令牌或请求体。浏览器 mock 通过不代替此项。 |
+| 业务与边界 | 登录→选租户→启动→设置→注销；Desktop 版本可见，可更新时分别验证继续启动获准旧版及更新至新版；重开窗口不复活旧身份。只记录状态、版本、错误码，不记录验证码、令牌或请求体。浏览器 mock 通过不代替此项。 |
 
 配置依据：Tauri 2 [Configuration](https://v2.tauri.app/reference/config/)、[Capabilities](https://v2.tauri.app/security/capabilities/)、[CSP](https://v2.tauri.app/security/csp/)。本次对照了本机 `tauri-utils 2.9.3`（`FrontendDist`、capability、权限生成）和 `tauri-build / tauri-codegen 2.6.3`（`AppManifest`、文件路径解析）；edge 锁定不同版本时以其 schema 和实际打包结果为准。

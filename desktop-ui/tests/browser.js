@@ -212,7 +212,16 @@ try{
           event:'issue_submit_failed',code:'issue_http_status',stage:'response',http_status:502})
         return {ok:false,error:{code:'upstream_error',message:'TEST-ONLY-RAW-ISSUE'}}
       }
-      if(request.op==='download') window.downloadRequested=request.agent_id
+      if(request.op==='download'){
+        if(window.claudeUpgrade){
+          window.upgradeAttempts=(window.upgradeAttempts||0)+1
+          await new Promise(resolve=>{window.finishUpgrade=resolve})
+          delete window.finishUpgrade
+          window.claudeUpgrade='download_failed'
+          return {ok:false,error:{code:'upstream_error'}}
+        }
+        window.downloadRequested=request.agent_id
+      }
       if(request.op==='open_cave_workspace') window.desktopCaveRequest=request
       if(request.op==='launch'){
         window.desktopLaunchRequests.push(request)
@@ -237,14 +246,14 @@ try{
       }
       const downloading=!!window.downloadRequested
       return {ok:true,state:{
-        version:'test',phase:'ready',tenant:{id:'ten_demo',name:'示例租户'},user:{name:'林晓'},connection:'connected',
+        version:'test',phase:'ready',tenant:{id:'ten_demo',name:'示例租户'},user:{name:'林晓'},connection:window.connection||'connected',
         settings:{server_origin:'https://example.invalid',hide_on_close:true},
         local_usage:{cost_milli:2125,model_duration_ms:2000,input_tokens:12,output_tokens:34},
         policy:{policy_revision:7,display:[{id:'lease.budget',title:'租约额度',kind:'money_milli',value:2125}]},
         desktop_update:window.desktopUpdate,
         notices:[{id:'pch_test',title:'能力配置已变更',at:'2026-11-21T05:44:00Z',policy_revision:7}],
         agents:[
-          {id:'claude-code',vendor:'Anthropic',name:'Claude Code',status:downloading?'downloading':'not_downloaded',
+          {id:'claude-code',vendor:'Anthropic',name:'Claude Code',status:window.claudeUpgrade||(downloading?'downloading':'not_downloaded'),
             actions:downloading?[]:['download'],progress:downloading?{downloaded_bytes:15,total_bytes:30}:null},
           {id:'codex',vendor:'OpenAI',name:'Codex',status:window.codexState||'running',runtime_kind:'cli',instance_count:2,
             cave_capabilities:window.codexCave,
@@ -259,6 +268,37 @@ try{
     }}}
   })
   await workbench.goto(server.url.href)
+  const claude=workbench.locator('.row').filter({hasText:'Claude Code'})
+  const claudeUpdate=claude.getByRole('button',{name:'更新',exact:true})
+  await workbench.evaluate(()=>{
+    window.claudeUpgrade='update_available'
+    window.connection='backoff'
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await claudeUpdate.focus()
+  await workbench.evaluate(()=>{
+    window.connection='connected'
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await workbench.getByRole('button',{name:/^已连接 ·/}).waitFor()
+  assert(await claudeUpdate.evaluate(el=>el===document.activeElement))
+  await claudeUpdate.dblclick()
+  assert.equal(await workbench.evaluate(()=>window.upgradeAttempts),1)
+  await workbench.evaluate(()=>window.finishUpgrade())
+  await workbench.getByRole('status').getByText('上游服务出错',{exact:true}).waitFor()
+  const retryUpgrade=claude.getByRole('button',{name:'重试下载',exact:true})
+  await retryUpgrade.waitFor()
+  assert(await retryUpgrade.evaluate(el=>el===document.activeElement))
+  await retryUpgrade.click()
+  await workbench.locator('#account-toggle').focus()
+  await workbench.evaluate(()=>window.finishUpgrade())
+  await workbench.waitForFunction(()=>!document.querySelector('#content').inert)
+  assert(await workbench.locator('#account-toggle').evaluate(el=>el===document.activeElement))
+  await workbench.evaluate(()=>{
+    delete window.claudeUpgrade
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await claude.getByRole('button',{name:'下载',exact:true}).waitFor()
   const deepseek=workbench.locator('.row').filter({hasText:'DeepSeek Harness'})
   const deepseekLaunch=deepseek.getByRole('button',{name:'启动',exact:true})
   await deepseekLaunch.waitFor()

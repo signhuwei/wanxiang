@@ -14,6 +14,7 @@ mod codex_launch;
 pub mod credentials;
 pub mod delegation;
 mod deepseek_presets;
+mod agent_install;
 mod desktop_bundle;
 mod desktop_launch;
 pub mod desktop_sessions;

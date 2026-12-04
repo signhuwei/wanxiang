@@ -141,7 +141,7 @@ fn payload_files(directory: &Path, prefix: &str, files: &mut Vec<(String, PathBu
     Ok(())
 }
 
-fn verify_payload(bundle: &Path, vendor: WindowsBundle) -> Result<()> {
+pub(super) fn verify_payload(bundle: &Path, vendor: WindowsBundle) -> Result<()> {
     let mut files = Vec::new();
     payload_files(bundle, "", &mut files)?;
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));

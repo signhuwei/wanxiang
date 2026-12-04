@@ -163,6 +163,21 @@ impl LaunchCtx {
         })
     }
 
+    fn can_replace_agent(&self, release: &onex_core::ws::AgentRelease) -> bool {
+        let root = self.home.join("agents").join(&release.agent);
+        if crate::agent_install::matches(&root.join("installed"), release) {
+            return true;
+        }
+        if self.running.lock().unwrap().values().any(|run| run.agent == release.agent) || self.has_previous_cli() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if root.exists() && !matches!(onex_core::daemon::macos_agent_processes_alive(&root), Ok(false)) {
+            return false;
+        }
+        true
+    }
+
     fn has_open_agents(&self) -> bool {
         if !self.running.lock().unwrap().is_empty() {
             return true;
@@ -670,6 +685,39 @@ fn preserve_logout_history(ipc: &Ipc, store: &dyn CredentialStore) -> Result<()>
     Ok(())
 }
 
+async fn install_agent(
+    ipc: &Ipc,
+    ctx: &LaunchCtx,
+    release: &onex_core::ws::AgentRelease,
+    access: Option<crate::managed_runtime::ArtifactAccess<'_>>,
+    preparation: &Preparing,
+) -> Result<PathBuf> {
+    let root = ctx.home.join("agents").join(&release.agent);
+    let lock = crate::agent_install::lock(&root)?;
+    crate::agent_install::recover(&root)?;
+    let still_allowed = || {
+        let pooled = ipc.state.pool_launch_config();
+        let config = ipc.state.config.read().unwrap();
+        let config = pooled.as_ref().unwrap_or(&config);
+        !config.policy_blocked && config.agents.contains(release)
+    };
+    let cached = crate::managed_runtime::cache_path(&ctx.home, &release.agent, release);
+    // Older Edges can retain the signed application after removing its installer.
+    // Keep that layout until a new version is chosen, including vendor logs next to the old application.
+    if !cached.try_exists()? && crate::desktop_bundle::Bundle::for_release(release).is_some()
+        && crate::managed_runtime::cache_ready(&ctx.home, release)
+    {
+        let program = crate::desktop_bundle::executable(release, cached, ipc.server_url.as_deref()).await?;
+        anyhow::ensure!(still_allowed(), "approved release changed during preparation");
+        return Ok(program);
+    }
+    let image = crate::managed_runtime::resolve_with_progress(
+        &ctx.home, &ctx.http, std::slice::from_ref(release), &release.agent, &release.os, &release.arch,
+        access, |progress| preparation.progress(progress),
+    ).await?;
+    crate::agent_install::activate(&root, release, image, ipc.server_url.as_deref(), lock, still_allowed).await
+}
+
 fn start_download(ipc: &Arc<Ipc>, agent: &str) -> Value {
     let Some(ctx) = ipc.launch.as_ref() else {
         return err("invalid", "这个 onexd 不支持下载 Agent");
@@ -682,7 +730,9 @@ fn start_download(ipc: &Arc<Ipc>, agent: &str) -> Value {
     }
     let (os, arch) = (onex_core::ipc::os_name(), onex_core::ipc::arch_name());
     let release = {
+        let pool = ipc.state.pool_launch_config();
         let cfg = ipc.state.config.read().unwrap();
+        let cfg = pool.as_ref().unwrap_or(&cfg);
         if cfg.policy_blocked {
             return err("agent_not_allowed", "设备策略尚未成功同步");
         }
@@ -697,8 +747,12 @@ fn start_download(ipc: &Arc<Ipc>, agent: &str) -> Value {
     let Some(preparation) = ctx.try_prepare(PreparationKind::Download, agent) else {
         return err("agent_preparation_busy", "已有下载任务，或同一 Agent 正在准备，请稍后重试");
     };
+    if !ctx.can_replace_agent(&release) {
+        return err("agents_running", "请先结束正在运行的 Agent，再更新");
+    }
     preparation.bind_release(&release.id);
     ctx.download_failed.lock().unwrap().remove(agent);
+    let version = release.version.clone();
     let ipc = ipc.clone();
     tokio::spawn(async move {
         let Some(ctx) = ipc.launch.as_ref() else { return };
@@ -708,16 +762,13 @@ fn start_download(ipc: &Arc<Ipc>, agent: &str) -> Value {
             .map(|origin| crate::managed_runtime::ArtifactAccess { origin, device_token: &token });
         let result = tokio::select! {
             _ = ipc.shutdown.cancelled() => return,
-            result = crate::managed_runtime::resolve_with_progress(
-                &ctx.home, &ctx.http, std::slice::from_ref(&release), &release.agent, os, arch, access,
-                |progress| preparation.progress(progress),
-            ) => result,
+            result = install_agent(&ipc, ctx, &release, access, &preparation) => result,
         };
         if result.is_err() {
             ctx.download_failed.lock().unwrap().insert(release.agent, release.id);
         }
     });
-    json!({"ok": true})
+    json!({"ok": true, "version": version})
 }
 
 async fn cave_progress(ipc: &Ipc, launch_id: &str, capability: &str, release: &str, cave: &str) -> Value {
@@ -953,7 +1004,17 @@ async fn launch(
             if cfg.agent_cache && !crate::managed_runtime::is_server_artifact(release) {
                 return err("agent_not_allowed", "当前发行没有可用的 Server 缓存地址");
             }
-            Some(release.clone())
+            let root = ctx.home.join("agents").join(agent);
+            let selected = if crate::agent_install::pending(&root, release) {
+                let Some(installed) = crate::managed_runtime::installed_authorized(&ctx.home, &cfg.agents, release) else {
+                    return err("update_required", "当前安装版本已不在授权范围，请先更新 Agent");
+                };
+                installed
+            } else { release };
+            if cfg.agent_cache && !crate::managed_runtime::is_server_artifact(selected) {
+                return err("agent_not_allowed", "当前发行没有可用的 Server 缓存地址");
+            }
+            Some(selected.clone())
         } else {
             None
         };
@@ -975,18 +1036,11 @@ async fn launch(
         .map(|(origin, device_token)| crate::managed_runtime::ArtifactAccess { origin, device_token });
     let (resolved_program, claude_engine) = if let Some(release) = &approved {
         preparation.bind_release(&release.id);
+        if !ctx.can_replace_agent(release) {
+            return err("agents_running", "请先结束正在运行的 Agent，再更新");
+        }
         let acquire = async {
-            let program = crate::managed_runtime::resolve_with_progress(
-                &ctx.home,
-                &ctx.http,
-                std::slice::from_ref(release),
-                agent,
-                os,
-                arch,
-                access,
-                |progress| preparation.progress(progress),
-            )
-            .await?;
+            let program = install_agent(ipc, ctx, release, access, &preparation).await?;
             let engine = if agent == "claude-desktop" {
                 Some(crate::managed_runtime::resolve_claude_engine(&ctx.home, release, access).await?)
             } else {
@@ -1036,17 +1090,6 @@ async fn launch(
             }
         }
     };
-    let resolved_program = if let Some(release) = approved.as_ref().filter(|_| desktop) {
-        match crate::desktop_bundle::executable(release, resolved_program, ipc.server_url.as_deref()).await {
-            Ok(entry) => entry,
-            Err(error) => {
-                warn!(agent, %error, "desktop bundle rejected");
-                return err("upstream_error", "无法校验或安装原厂桌面应用");
-            }
-        }
-    } else {
-        resolved_program
-    };
     let _identity = ipc.identity_transition.lock().await;
     if ipc.shutdown.is_cancelled()
         || device_token.is_none()
@@ -1079,7 +1122,7 @@ async fn launch(
             return err("agent_not_allowed", "该能力合约要求使用已批准的受管发行版本");
         }
         if let Some(release) = &approved
-            && crate::managed_runtime::select(&cfg.agents, agent, os, arch).ok() != Some(release)
+            && !cfg.agents.contains(release)
         {
             return err("agent_not_allowed", "受管发行已变化，请重试");
         }
@@ -1272,7 +1315,7 @@ async fn launch(
             let cfg = ipc.state.config.read().unwrap();
             let cfg = pool.as_ref().unwrap_or(&cfg);
             let release_unchanged = if let Some(release) = &approved {
-                crate::managed_runtime::select(&cfg.agents, agent, os, arch).ok() == Some(release)
+                cfg.agents.contains(release)
             } else {
                 !cfg.requires_managed_launch()
             };
@@ -1430,7 +1473,7 @@ async fn start_desktop(
         let (os, arch) = (onex_core::ipc::os_name(), onex_core::ipc::arch_name());
         if config.policy_blocked
             || config.balance_stopped()
-            || crate::managed_runtime::select(&config.agents, request.agent, os, arch).ok() != Some(release)
+            || !config.agents.contains(release)
             || !crate::tools::select(&config.tools, request.agent, os, arch).into_iter().eq(tool_releases.iter())
         {
             let _ = crate::launch::finish(&ctx.home, &launch.launch_id);
@@ -1684,7 +1727,12 @@ fn status(ipc: &Ipc) -> Status {
                 .iter()
                 .filter_map(|&agent| {
                     let release = crate::managed_runtime::select(&releases, agent, os, arch).ok()?;
-                    let is_cached = crate::managed_runtime::cache_ready(&ctx.home, release);
+                    let root = ctx.home.join("agents").join(agent);
+                    let pending = crate::agent_install::pending(&root, release);
+                    let active = pending.then(|| crate::managed_runtime::installed_authorized(&ctx.home, &releases, release)).flatten();
+                    let update = pending && active.is_none_or(|current| current.sha256 != release.sha256);
+                    let installed = active.filter(|current| current.sha256 != release.sha256);
+                    let is_cached = !update && crate::managed_runtime::cache_ready(&ctx.home, release);
                     let preparation = preparing
                         .for_agent(agent)
                         .filter(|state| state.release_id.as_deref().is_none_or(|id| id == release.id));
@@ -1702,10 +1750,16 @@ fn status(ipc: &Ipc) -> Status {
                             && !ipc.state.desktop_sessions.is_ready(&l.token)
                     }) {
                         "starting"
+                    } else if instance_count > 0 && update {
+                        "update_after_exit"
                     } else if instance_count > 0 {
                         "running"
                     } else if download_failed.get(agent) == Some(&release.id) && !is_cached {
                         "download_failed"
+                    } else if update && installed.is_some() {
+                        "update_available"
+                    } else if update {
+                        "update_required"
                     } else if is_cached {
                         "cached"
                     } else {
@@ -1714,12 +1768,14 @@ fn status(ipc: &Ipc) -> Status {
                     Some(ManagedAgent {
                         id: agent.into(),
                         version: release.version.clone(),
+                        installed_version: installed.map(|r| r.version.clone()),
                         status: stage.into(),
                         instance_count,
                         progress,
                         cave_capabilities: if logged_in && !policy_blocked && ipc.server_url.is_some()
-                            && (!agent_cache || crate::managed_runtime::is_server_artifact(release)) {
-                            crate::cave_capabilities::for_host(release, &tools)
+                            && (!update || installed.is_some())
+                            && (!agent_cache || crate::managed_runtime::is_server_artifact(installed.unwrap_or(release))) {
+                            crate::cave_capabilities::for_host(installed.unwrap_or(release), &tools)
                         } else {
                             None
                         },

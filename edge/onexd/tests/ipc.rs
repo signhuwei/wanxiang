@@ -295,7 +295,7 @@ async fn cached_agent_launches_while_another_agent_downloads() {
     // The download response is still gated. The unrelated launch can use its exact cached release.
     let running = client.call(&launch("claude-code")).await;
     assert_eq!(running["ok"], true, "{running}");
-    assert_eq!(running["program"], program.to_string_lossy().as_ref());
+    assert_eq!(running["program"], dir.path().join("agents/claude-code/installed").join(filename).to_string_lossy().as_ref());
     let status = client.call(r#"{"cmd":"status"}"#).await;
     assert_eq!(status_for(&status, "codex"), "downloading");
     assert_eq!(status_for(&status, "claude-code"), "running");
@@ -538,8 +538,8 @@ async fn logout_fails_without_clearing_state_when_keychain_delete_fails() {
 #[tokio::test]
 async fn launch_without_program_downloads_the_managed_release() {
     let body = b"#!/bin/sh\necho hi\n".to_vec();
+    use sha2::{Digest, Sha256};
     let sha256 = {
-        use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         h.update(&body);
         h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -551,6 +551,8 @@ async fn launch_without_program_downloads_the_managed_release() {
             move || async move { body }
         }),
     );
+    let next_body = b"#!/bin/sh\necho updated\n";
+    let app = app.route("/next", axum::routing::get(move || async { next_body.as_slice() }));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/claude", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -589,8 +591,8 @@ async fn launch_without_program_downloads_the_managed_release() {
     let l = c.call(&req).await;
     assert_eq!(l["ok"], true, "{l}");
     let program = l["program"].as_str().unwrap();
-    let expected_cache = dir.path().join("agents").join("claude-code").join("releases");
-    assert!(std::path::Path::new(program).starts_with(expected_cache), "{program}");
+    let expected_cache = dir.path().join("agents").join("claude-code").join("installed");
+    assert!(std::path::Path::new(program).starts_with(&expected_cache), "{program}");
     assert_eq!(std::fs::read(program).unwrap(), body);
 
     let second = c.call(&req).await;
@@ -637,6 +639,59 @@ async fn launch_without_program_downloads_the_managed_release() {
     .await
     .unwrap();
     assert_eq!(std::fs::read(program).unwrap(), body);
+
+    // A push offers the new build alongside the employee's current grant. A
+    // normal launch still uses the installed version. Explicit Update switches.
+    let previous = state.config.read().unwrap().agents[0].clone();
+    let mut next = previous.clone();
+    next.version = "2.1.312".into();
+    next.id = "rel_next".into();
+    next.sha256 = format!("{:x}", sha2::Sha256::digest(next_body));
+    next.size = next_body.len() as u64;
+    next.url = next.url.replace("/claude", "/next");
+    state.config.write().unwrap().agents.push(next.clone());
+    let status = c.call(r#"{"cmd":"status"}"#).await;
+    assert_eq!(status["managed_agents"][0]["status"], "update_available");
+    assert_eq!(status["managed_agents"][0]["installed_version"], previous.version.as_str());
+    let retained = c.call(&req).await;
+    assert_eq!(retained["ok"], true);
+    assert_eq!(std::fs::read(program).unwrap(), body);
+    let download = r#"{"cmd":"download","agent":"claude-code"}"#;
+    assert_eq!(c.call(download).await["error"]["code"], "agents_running");
+    assert_eq!(c.call(&json!({"cmd":"launch_done","launch_id":retained["launch_id"],"exit_code":0}).to_string()).await["ok"], true);
+
+    // A revoked old version is never used just because its executable still exists.
+    state.config.write().unwrap().agents = vec![next.clone()];
+    assert_eq!(c.call(&req).await["error"]["code"], "update_required");
+    state.config.write().unwrap().agents[0].url = previous.url.clone();
+    assert_eq!(c.call(download).await["ok"], true);
+    timeout(T, async {
+        while c.call(r#"{"cmd":"status"}"#).await["managed_agents"][0]["status"] != "download_failed" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(std::fs::read(program).unwrap(), body);
+    state.config.write().unwrap().agents[0] = next;
+    // rc64 left old verified archives in per-digest directories. Remove only
+    // known package bytes, keeping unrelated files, profiles and workspaces.
+    let root = expected_cache.parent().unwrap();
+    let legacy = root.join("releases").join(&previous.sha256);
+    std::fs::create_dir_all(&legacy).unwrap();
+    let legacy_program = legacy.join(std::path::Path::new(program).file_name().unwrap());
+    std::fs::write(&legacy_program, &body).unwrap();
+    std::fs::write(legacy.join("user-note.txt"), b"keep").unwrap();
+    assert_eq!(c.call(download).await["ok"], true);
+    timeout(T, async {
+        while c.call(r#"{"cmd":"status"}"#).await["managed_agents"][0]["status"] != "cached" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(std::fs::read(program).unwrap(), next_body);
+    assert!(!legacy_program.exists());
+    assert_eq!(std::fs::read(legacy.join("user-note.txt")).unwrap(), b"keep");
+    let updated = c.call(&req).await;
+    assert_eq!(updated["program"], l["program"]);
+    assert_eq!(c.call(&json!({"cmd":"launch_done","launch_id":updated["launch_id"],"exit_code":0}).to_string()).await["ok"], true);
 
     state.config.write().unwrap().agents.clear();
     assert_eq!(c.call(&req).await["error"]["code"], "agent_not_allowed");

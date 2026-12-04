@@ -20,10 +20,10 @@ Object.assign(messages,{cwd_required:'请选择可访问的工作目录',termina
   browser_unavailable:'无法打开系统浏览器，请检查默认浏览器设置',
   no_compatible_model:'没有可用于 Claude Desktop 的已授权模型路由',
   tool_bundle_unavailable:'无法下载或校验受管工具制品，见底部诊断日志',reconnect_failed:'后台服务重连失败，请重试',
-  agent_preparation_busy:'已有 Agent 正在准备，请稍后重试'})
+  agent_preparation_busy:'已有 Agent 正在准备，请稍后重试',update_required:'当前安装版本已不在授权范围，请先更新 Agent'})
 const errorText=code=>typeof code==='string' && Object.hasOwn(messages,code) ? messages[code] : '操作失败，请稍后重试'
-const labels={update_available:'有可用更新',available:'可启动',not_downloaded:'待下载',downloading:'下载中',verifying:'校验中',starting:'启动中',running:'运行中',failed:'启动失败',download_failed:'下载失败',policy_pending:'等待配置同步'}
-const agentTones={running:'good',available:'good',update_available:'attention',downloading:'attention',verifying:'attention',starting:'attention',policy_pending:'attention',failed:'error',download_failed:'error'}
+const labels={update_required:'需要更新',update_available:'有可用更新',update_after_exit:'当前任务结束后可更新',available:'可启动',not_downloaded:'待下载',downloading:'下载中',verifying:'校验中',starting:'启动中',running:'运行中',failed:'启动失败',download_failed:'下载失败',policy_pending:'等待配置同步'}
+const agentTones={running:'good',available:'good',update_required:'attention',update_available:'attention',update_after_exit:'attention',downloading:'attention',verifying:'attention',starting:'attention',policy_pending:'attention',failed:'error',download_failed:'error'}
 const launchBlockLabels={daemon_update_pending:'等待后台更新',launch_in_progress:'等待当前启动完成'}
 const agentMarks={claude:'C',codex:'›_',kimi:'K',deepseek:'D',workbuddy:'W'}
 const agentIcons={
@@ -49,9 +49,29 @@ function showNotice(text='',attention=false) {
   notice.dataset.tone=attention?'attention':'neutral'
   notice.textContent=text
 }
+// Workbench rows are redrawn when daemon state changes. Keep keyboard users on
+// the same account, Agent and action, including across a temporary download.
+function agentFocus() {
+  const active=document.activeElement, row=active?.closest('[data-agent-key]')
+  const action=active===row ? row?.dataset.returnAction : active?.dataset.agentAction
+  return row && action ? {key:row.dataset.agentKey,action} : null
+}
+function restoreAgentFocus(saved) {
+  if (!saved || document.activeElement!==document.body) return
+  const row=Array.from($('content').querySelectorAll('[data-agent-key]')).find(el=>el.dataset.agentKey===saved.key)
+  if (!row) return
+  const button=row.querySelector('[data-agent-action="'+saved.action+'"]:not(:disabled)')
+  if (!button) {
+    row.tabIndex=-1
+    row.dataset.returnAction=saved.action
+  }
+  const target=button||row
+  target.focus({preventScroll:true})
+}
 async function act(request,message=''){
   if(!call||busy)return
   if(pendingLaunch){showNotice('请等待当前 Agent 启动完成');return}
+  const savedFocus=request.op==='download'?agentFocus():null
   busy=true;serial++; const pane=$('content');pane.inert=true
   reconnecting=request.op==='reconnect'
   let confirmReconnect=false
@@ -70,6 +90,7 @@ async function act(request,message=''){
     showNotice(reconnecting?errorText('reconnect_failed'):'本机服务暂不可用，请稍后重试',true)
   }finally{
     pane.inert=false;busy=false
+    restoreAgentFocus(savedFocus)
     const wasReconnecting=reconnecting
     reconnecting=false
     paintAccount()
@@ -307,6 +328,7 @@ $('logout').onclick=()=>{
 }
 
 function paint(){
+  const savedFocus=agentFocus()
   if (!installedVersion) showVersion(state.version)
   paintUpdate()
   paintAccount()
@@ -330,6 +352,7 @@ function paint(){
     return
   }
   paintWorkbench(c)
+  if (!c.inert) restoreAgentFocus(savedFocus)
 }
 
 function canInstallUpdate(update) {
@@ -407,10 +430,11 @@ function paintUsage(content,usage) {
 
 function paintAgent(agent) {
   const row=styled('div','row')
+  row.dataset.agentKey=JSON.stringify([state.tenant?.id,state.user?.name,agent.id])
   const requested=pendingLaunch?.id===agent.id
   const starting=requested||agent.status==='starting'
   const launchBlock=Object.hasOwn(launchBlockLabels,agent.launch_blocked)?launchBlockLabels[agent.launch_blocked]:null
-  const canLaunch=agent.status!=='update_available'&&!launchBlock&&agent.actions?.includes('launch')
+  const canLaunch=!launchBlock&&agent.actions?.includes('launch')
   const family=agent.id.split('-')[0]
   const icon=Object.hasOwn(agentIcons,agent.id)?agentIcons[agent.id]:null
   const mark=icon?styled('img','agent-mark agent-icon'):
@@ -423,7 +447,7 @@ function paintAgent(agent) {
   mark.setAttribute('aria-hidden','true')
   const identity=styled('div','agent-copy'),name=styled('div','agent-name'),meta=styled('div','agent-meta')
   name.append(node('strong',agent.name))
-  if (agent.version) name.append(styled('small','agent-version',agent.version))
+  if (agent.version) name.append(styled('small','agent-version',agent.installed_version ? agent.installed_version+' → '+agent.version : agent.version))
   const waitingToLaunch=agent.status==='available'&&!canLaunch
   const statusLabel=waitingToLaunch?(launchBlock??'暂不可启动'):Object.hasOwn(labels,agent.status)?labels[agent.status]:'状态未知'
   const status=styled('span','agent-status',statusLabel)
@@ -452,12 +476,14 @@ function paintAgent(agent) {
 
   const actions=styled('div','agent-actions')
   if (agent.actions?.includes('download')) {
-    const download=button(agent.status==='download_failed'?'重试下载':'下载',()=>act({op:'download',agent_id:agent.id}))
+    const download=button(['update_available','update_required'].includes(agent.status)?'更新':agent.status==='download_failed'?'重试下载':'下载',()=>act({op:'download',agent_id:agent.id}))
+    download.dataset.agentAction='download'
     download.disabled=!!pendingLaunch
     actions.append(download)
   }
   if (canLaunch||launchBlock||starting) {
     const launch=button(starting?'启动中…':'启动',canLaunch?()=>launchAgent(agent):null)
+    launch.dataset.agentAction='launch'
     launch.classList.add('launch-button')
     launch.disabled=!!pendingLaunch||!!launchBlock||starting
     if (launchBlock) {
@@ -543,7 +569,7 @@ const caveActions={read_rules:'读取规则',call_tools:'查询洞天进度',sta
 const caveStates={configured:'已下发，启动时装配',supported:'宿主支持，执行需派工授权',unavailable:'未提供'}
 let caveHostsKey=''
 function paintCaveHosts(agents) {
-  const rows=agents.map(agent=>[agent.id, agent.name, agent.version, agent.cave_capabilities])
+  const rows=agents.map(agent=>[agent.id, agent.name, agent.installed_version ?? agent.version, agent.cave_capabilities])
   const key=JSON.stringify(rows)
   if (key===caveHostsKey) return
   caveHostsKey=key

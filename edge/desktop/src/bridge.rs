@@ -32,6 +32,7 @@ const KNOWN_CODES: &[&str] = &[
     "invalid",
     "history_unavailable",
     "agents_running",
+    "update_required",
     "seat_limit",
     "balance_exhausted",
     "lease_expired",
@@ -165,6 +166,8 @@ pub struct Agent {
     pub id: String,
     pub name: String,
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
     pub vendor: String,
     pub runtime_kind: String,
     pub instance_count: u64,
@@ -962,7 +965,7 @@ impl Bridge {
         }
         let reply = self.ipc_reply(&Request::Download { agent: agent_id }).await.map_err(|_| unavailable())?;
         if reply["ok"] != true {
-            return Err(agent_preparation_error(&reply["error"]).unwrap_or_else(unavailable));
+            return Err(native_launch_error(&reply["error"]));
         }
         self.state().await
     }
@@ -1102,12 +1105,16 @@ impl Bridge {
                     "preparing" | "downloading" => "downloading",
                     "verifying" => "verifying",
                     "download_failed" => "download_failed",
+                    "update_available" => "update_available",
+                    "update_required" => "update_required",
+                    "update_after_exit" => "update_after_exit",
                     "starting" => "starting",
                     "running" => "running",
                     "policy_pending" => "policy_pending",
                     _ => return None,
                 };
-                let launchable = status == "available" || (status == "running" && !launcher.gui);
+                let launchable = matches!(status, "available" | "update_available")
+                    || (status == "download_failed" && a["installed_version"].is_string()) || (status == "running" && !launcher.gui);
                 let launch_blocked = if !launchable {
                     None
                 } else if !can_launch {
@@ -1121,13 +1128,14 @@ impl Bridge {
                 if launchable && launch_blocked.is_none() {
                     actions.push("launch".into());
                 }
-                if has_policy && starting.is_none() && matches!(raw_status, "available" | "download_failed") {
+                if has_policy && starting.is_none() && matches!(raw_status, "available" | "update_required" | "update_available" | "download_failed") {
                     actions.push("download".into());
                 }
                 Some(Agent {
                     id: launcher.id.into(),
                     name: launcher.name.into(),
                     version,
+                    installed_version: a["installed_version"].as_str().map(str::to_owned),
                     vendor: launcher.vendor.into(),
                     runtime_kind: if launcher.gui { "gui" } else { "cli" }.into(),
                     instance_count: a["instance_count"].as_u64().unwrap_or_default(),
@@ -1693,6 +1701,21 @@ mod tests {
             assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("{id}\n{}\n", workspace.display()));
             assert!(!directory.path().exists());
         }
+    }
+
+    #[test]
+    fn employee_can_launch_authorized_installed_agent_or_choose_the_offered_update() {
+        let bridge = Bridge::new(PathBuf::new());
+        let inner = Inner { device_id: Some("dev_a".into()), ..Default::default() };
+        let mut status = json!({"logged_in": true, "ws": "connected", "device_id":"dev_a", "policy":{},
+            "managed_agents":[{"id":"workbuddy","version":"5.11.3","installed_version":"5.3.8","status":"update_available"}]});
+        let rows = bridge.ready_agents(Some(&status), &inner);
+        assert_eq!(rows[0].actions, ["launch","download"]);
+        assert_eq!(rows[0].installed_version.as_deref(), Some("5.3.8"));
+        status["managed_agents"][0]["status"] = json!("update_after_exit");
+        assert!(bridge.ready_agents(Some(&status), &inner)[0].actions.is_empty());
+        status["managed_agents"][0]["status"] = json!("update_required");
+        assert_eq!(bridge.ready_agents(Some(&status), &inner)[0].actions, ["download"]);
     }
 
     #[test]

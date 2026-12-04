@@ -337,6 +337,51 @@ fn original_workbuddy_container_and_apple_signature_match_manifest() -> anyhow::
     workbuddy_mac_qa_image().map(|_| ())
 }
 
+/// Reproduce the layout of a real upgraded Edge with an extracted app and no 5.3.8 installer.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+#[ignore = "requires a signed WorkBuddy 5.3.8 .app and an official 5.11.3 DMG"]
+async fn original_workbuddy_updates_an_extracted_legacy_install() -> anyhow::Result<()> {
+    use crate::{agent_install, managed_runtime};
+    use std::{fs, process::Command};
+
+    let old = manifest_release("workbuddy", Some("583ee29d9f037523200eb0d6b59f199119922b9a11101e8174ae1963a4ce4974"))?;
+    let latest = manifest_release("workbuddy", Some("f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639"))?;
+    let fixture = tempfile::tempdir()?;
+    let home = fixture.path();
+    let root = home.join("agents/workbuddy");
+    let profile = root.join("profiles/qa/workspace");
+    fs::create_dir_all(&profile)?;
+    fs::write(profile.join("history"), b"old task")?;
+    let old_dir = root.join("releases").join(&old.sha256);
+    fs::create_dir_all(&old_dir)?;
+    fs::write(old_dir.join("retained-log"), b"local log")?;
+    let app = old_dir.join("WorkBuddy.app");
+    anyhow::ensure!(Command::new("/bin/cp").arg("-cRp").arg(std::env::var_os("ONEX_WORKBUDDY_QA_LEGACY_APP").unwrap())
+        .arg(&app).status()?.success(), "could not clone legacy app into the isolated fixture");
+    assert!(agent_install::pending(&root, &latest));
+    let eligible = [old.clone(), latest.clone()];
+    assert_eq!(managed_runtime::installed_authorized(home, &eligible, &latest), Some(&old));
+    let old_entry = super::executable(&old, managed_runtime::cache_path(home, "workbuddy", &old), None).await?;
+    assert_eq!(old_entry, app.join("Contents/MacOS/Electron"));
+
+    let new_dir = root.join("releases").join(&latest.sha256);
+    fs::create_dir_all(&new_dir)?;
+    let image = new_dir.join("workbuddy.dmg");
+    fs::copy(std::env::var("ONEX_WORKBUDDY_QA_NEW_DMG")?, &image)?;
+    let verified = managed_runtime::resolve(home, &reqwest::Client::new(), &eligible, "workbuddy", "darwin", "arm64", None).await?;
+    assert_eq!(verified, image);
+    let entry = agent_install::activate(&root, &latest, verified, None, agent_install::lock(&root)?, || true).await?;
+    assert_eq!(entry, root.join("installed/WorkBuddy.app/Contents/MacOS/Electron"));
+    assert!(entry.is_file());
+    assert!(agent_install::matches(&root.join("installed"), &latest));
+    assert!(!app.exists() && !new_dir.exists());
+    assert_eq!(fs::read(old_dir.join("retained-log"))?, b"local log");
+    assert_eq!(fs::read(profile.join("history"))?, b"old task");
+    assert_eq!(managed_runtime::installed_authorized(home, &eligible, &latest), Some(&latest));
+    Ok(())
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn workbuddy_mac_qa_image() -> anyhow::Result<(AgentRelease, std::path::PathBuf)> {
     use sha2::{Digest, Sha256};
