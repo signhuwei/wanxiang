@@ -53,11 +53,11 @@ sha256:<image-id>
 | --- | --- |
 | `GET/POST /v1/platform/agent-releases` | 服务端分页与发行登记。管理页以 `status: disabled` 新建 |
 | `GET/PATCH /v1/platform/agent-releases/{id}` | 制品状态 `artifact_cached`、当前修订与可执行操作。修改来源或启用状态 |
-| `PUT /v1/platform/agent-releases/{id}/artifact` | 上传原始可执行文件或桌面安装包。单请求上限 256 MiB。使用 `application/gzip` 可上传单文件压缩制品，解压后 CLI 上限 512 MiB、桌面上限 768 MiB。桌面原始包可分段上传 |
-| `POST /v1/platform/agent-releases/{id}/pull` | 从登记且匹配厂商白名单的 HTTPS 地址拉取完整原始制品，拒绝重定向。缓存已就绪时重试返回原摘要 |
+| `PUT /v1/platform/agent-releases/{id}/artifact` | 上传原始可执行文件或桌面安装包。每个请求体的接收时限为 60 分钟，单请求上限 256 MiB。使用 `application/gzip` 可上传单文件压缩制品，解压后 CLI 上限 512 MiB、桌面上限 768 MiB。桌面原始包可分段上传 |
+| `POST /v1/platform/agent-releases/{id}/pull` | 从登记且匹配厂商白名单的 HTTPS 地址拉取完整原始制品，拉取时限 60 分钟，拒绝重定向。缓存已就绪时重试返回原摘要 |
 | `GET /v1/agent-artifacts/{sha256}` | 平台管理员核取仍启用的受管制品或暂存的桌面安装包 |
 | `GET /v1/edge/agent-artifacts/{id}` | 凭设备令牌取能力合约当前允许的制品 |
-| `PUT /v1/platform/agent-releases/{id}/runtime?revision=…` | 管理员上传与指定发行配套的原厂 Code 引擎。修订过期返回 409，摘要或大小不符返回 422 |
+| `PUT /v1/platform/agent-releases/{id}/runtime?revision=…` | 管理员上传与指定发行配套的原厂 Code 引擎，接收时限 60 分钟。修订过期返回 409，摘要或大小不符返回 422 |
 | `GET /v1/platform/agent-releases/{id}/runtime` | 管理员下载已缓存的配套引擎 |
 | `GET /v1/edge/agent-artifacts/{id}/runtime` | 凭设备令牌下载成员当前合约允许的发行所需的引擎 |
 

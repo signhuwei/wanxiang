@@ -97,7 +97,16 @@ test('only platform admins can queue signed immutable releases; state and reques
     expect((await call(download, token)).status).toBe(404);
     expect((await call(upload, token, 'PUT', new Blob(['not gzip'], { type: 'application/gzip' }))).status).toBe(422);
     const compressed = new Blob([gzipSync('approved bytes')], { type: 'application/gzip' });
-    expect((await call(upload, token, 'PUT', compressed)).status).toBe(200);
+    const agentReceiver = spyOn(artifactUpload, 'receiveArtifact');
+    try {
+      expect((await call(upload, token, 'PUT', compressed)).status).toBe(200);
+      expect(agentReceiver.mock.calls[0][4]).toBe(60 * 60_000);
+      agentReceiver.mockClear();
+      expect((await call(upload, token, 'PUT', new Blob(['approved bytes']))).status).toBe(200);
+      expect(agentReceiver.mock.calls[0][4]).toBe(60 * 60_000);
+    } finally {
+      agentReceiver.mockRestore();
+    }
     expect((await call(download)).status).toBe(401);
     const cachedArtifact = await call(download, token);
     expect(cachedArtifact.headers.get('content-length')).toBe('14');

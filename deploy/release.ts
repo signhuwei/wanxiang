@@ -176,7 +176,7 @@ async function stageEdge(api: Request, os: 'darwin' | 'windows', version: string
 }
 
 async function publishEdge(origin: string, version: string, commit: string, mac: string, macUpdate: string, linuxCli: string) {
-  if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Use the full Edge source commit');
+  if (!commitPattern.test(commit)) throw new Error('Use the full Edge source commit');
   const target = 'linux-x64';
   const header = await Bun.file(linuxCli).slice(0, 65536).text();
   if (!header.split(/\r?\n/).includes(`# OneX-CLI-v1 ${target} ${version} ${commit}`)) {
@@ -192,8 +192,20 @@ async function publishEdge(origin: string, version: string, commit: string, mac:
     artifact = draft.cli?.find((row: { target: string }) => row.target === target);
   }
   if (artifact?.sha256 !== expected.sha256 || artifact?.size !== expected.size) throw new Error('Linux CLI artifact mismatch');
+  return publishStagedEdge(api, draft);
+}
+
+async function publishWindows(origin: string, version: string, commit: string, installer: string, update: string) {
+  if (!commitPattern.test(commit)) throw new Error('Use the full Edge source commit');
+  if (update === '-') throw new Error('Provide the Windows .onex-update bundle');
+  const api = await connect(origin);
+  const draft = await stageEdge(api, 'windows', version, commit, installer, update);
+  return publishStagedEdge(api, draft);
+}
+
+function publishStagedEdge(api: Request, draft: { id: string; status: string; revision: number }) {
   if (draft.status === 'published') return draft;
-  return api(path + '/publish', 'POST', { revision: draft.revision }, `edge-publish-${draft.id}-${draft.revision}`);
+  return api(`/platform/desktop-releases/${draft.id}/publish`, 'POST', { revision: draft.revision }, `edge-publish-${draft.id}-${draft.revision}`);
 }
 
 try {
@@ -203,9 +215,10 @@ try {
   if (command === 'pack-server' && (args.length === 1 || args.length === 2)) result = await packServer(args[0], args[1]);
   else if (command === 'publish-server' && args.length === 3) result = await publishServer(args[0], args[1], args[2]);
   else if (command === 'publish-edge' && args.length === 6) result = await publishEdge(args[0], args[1], args[2], args[3], args[4], args[5]);
+  else if (command === 'publish-windows' && args.length === 5) result = await publishWindows(args[0], args[1], args[2], args[3], args[4]);
   else if (command === 'edge-update-public-key' && args.length === 0) result = createPublicKey(edgeUpdateSigningKey()).export({ format: 'jwk' }).x;
   else if (command === 'rollout' && args.length === 2) result = await waitForRollout(await connect(args[0]), args[1]);
-  else throw new Error('Usage: release.ts pack-server DIR [COMMIT] | publish-server URL MANIFEST ARCHIVE | publish-edge URL VERSION COMMIT MAC_PKG MAC_UPDATE_PKG_OR_DASH LINUX_SH | edge-update-public-key | rollout URL ID');
+  else throw new Error('Usage: release.ts pack-server DIR [COMMIT] | publish-server URL MANIFEST ARCHIVE | publish-edge URL VERSION COMMIT MAC_PKG MAC_UPDATE_PKG_OR_DASH LINUX_SH | publish-windows URL VERSION COMMIT WINDOWS_INSTALLER_EXE WINDOWS_UPDATE_BUNDLE | edge-update-public-key | rollout URL ID');
   console.log(JSON.stringify(result));
 } catch (error) {
   console.error(JSON.stringify({ status: 'failed', error: error instanceof Error ? error.message : 'release_failed' }));

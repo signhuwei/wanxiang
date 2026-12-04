@@ -1290,6 +1290,7 @@ export const openapi = {
       patch: write(object({ revision, url: text, status: text }, ['revision']), managed({ ...releases, ...releaseSupply }), 'update', true),
     },
     '/v1/platform/agent-releases/{id}/artifact': { put: { summary: '校验并缓存受管 Agent 制品',
+      description: '接收原始制品、单文件 gzip 或单个桌面分段的时限为 60 分钟。',
       security: bearer, parameters: [idPath, { name: 'part', in: 'query', schema: sequence },
         { name: 'revision', in: 'query', schema: revision }],
       requestBody: { required: true, content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } },

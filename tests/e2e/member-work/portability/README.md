@@ -4,7 +4,11 @@
 
 在 Apple Silicon Mac 配置 `ONEX_POC_DAEMON` 和对应的原厂可执行文件 `ONEX_POC_CLAUDE`、`ONEX_POC_CODEX` 或 `ONEX_POC_KIMI`。在仓库根目录执行 `bun --no-env-file tests/e2e/member-work/portability/progress.ts <agent>`，参数可选 `claude-code`、`codex`、`kimi-code`。
 
-每次运行单独创建测试租户并发布、签发同一份 Tooth。第一个原生会话登记本机目录，成员从正式 API 将目录绑定到评审洞天。第二个会话原生调用 `cave_progress`，回环上游收到工具返回的洞天标识、修订和本人任务计数。在同一会话两次调用之间撤销签发，第二次调用返回拒绝。无交互测试为 Claude 和 Codex 显式批准这一只读工具。已验四个原厂发行的 SHA-256 及各自回执见[进度验收结果](progress-observed.json)。
+每次运行单独创建测试租户并发布、签发同一份 Tooth。第一个原生会话登记本机目录，成员从正式 API 将目录绑定到评审洞天。第二个会话原生调用 `cave_progress`，回环上游收到工具返回的洞天标识、修订和本人任务计数。在同一会话两次调用之间撤销签发，第二次调用返回拒绝。无交互测试为 Claude 和 Codex 显式批准这一只读工具。已验原厂发行的 SHA-256 及各自回执见[进度验收结果](progress-observed.json)。
+
+2026-12-04 已用本地候选 onexd 对 macOS arm64 的 Claude Code 2.1.336、Codex 0.174.0 和 Kimi Code 2.9.0 分别复跑上述流程。候选构建在 rc61 源码基线 `1a69000` 上编入了这三份原厂可执行文件的精确摘要，三者都收到绑定工作空间的修订 2，撤权后下一次原生调用均被拒。对照运行中，含原 rc61 资格表的 onexd 启动 Kimi 2.9.0 完成了原生问答，宿主提供给模型的工具列表缺少 `cave_progress`。设备须升级至含新资格表的 Edge 才能为这些版本启用进度查询。
+
+同批还用真实 Codex 0.174.0 复跑了绑定目录委派。回环上游记录一次请求，另一成员读取原会话返回 404，账本记录 2 毫橡皮并完成 v1 签收。记录包含测试 daemon、CLI、宿主摘要及原生会话标识。[委派验收回执](../native-delegation-0.174.0-observed.json)
 
 ## Codex CLI 标准插件安装
 

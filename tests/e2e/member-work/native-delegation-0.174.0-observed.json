@@ -1,0 +1,59 @@
+{
+  "date": "2026-12-04 Asia/Shanghai",
+  "platform": "darwin/arm64",
+  "command": "bun --no-env-file tests/e2e/workspace-return.ts --create-cave --delegate",
+  "model": "loopback fake upstream",
+  "source_baseline": "1a69000ff3d071001ff96c08a19b71e95ff3580d",
+  "daemon_build": "local debug build with the three candidate qualification entries",
+  "daemon_sha256": "a625d883b0994af7b4b99feab8a0078e70d22d8e1c9940727af371f20eeb7ca6",
+  "cli_sha256": "225272ceb175c6345379e8d4ee6a3616db4b76f22412940bbf49f5ee3412ccbc",
+  "host_sha256": {
+    "claude-code": "5ff7d132ea6b4c7bed79e6d51d617585a7e3dd24b69bec55904fbed685e47772",
+    "codex": "5a636cfee64f3f39399a37ba9808fdeb737c6d90c5534dfa90deab7b8b9126c7"
+  },
+  "result": {
+    "daemon": "onexd 0.1.0-rc37",
+    "agents": [
+      {
+        "agent": "claude-code",
+        "version": "2.1.336"
+      },
+      {
+        "agent": "codex",
+        "version": "0.174.0"
+      }
+    ],
+    "workspaces": 1,
+    "nativeSessions": 2,
+    "tooth": "tool_01M8ZJYEA6CP316S5NF0YJSVT8",
+    "cave": "cav_01M8ZJYEAKM2HWTAHFM4JDEWRF",
+    "workspace": "wsp_22aa4fd52df2454d8b44334fa29a7ebd",
+    "sessions": [
+      {
+        "id": "3ea575cb-34d1-5a31-b507-95870e793ecd",
+        "agent": "codex"
+      },
+      {
+        "id": "0e0e06d7-550c-40da-86a0-8ddf9058c6e8",
+        "agent": "claude-code"
+      }
+    ],
+    "sourceSequence": 8,
+    "excerpt": "Review the sum of 12 and 18.",
+    "originalReadByOtherMember": 404,
+    "priorNativeSessionsRetained": true,
+    "nativeDelegation": {
+      "task": "task_01M8ZJYECAX8FEASYMCB95N2W8",
+      "delegation": "dlg_01M8ZJYECEG5RNYTAW5GC6JDWY",
+      "codexNativeSession": "d22dd315-d807-51d1-b2de-ff357f8aba42",
+      "observedUpstreamCalls": 1,
+      "stdinPlaceholderObserved": true,
+      "argvContainsMaterial": false,
+      "sharedExcerptOnly": true,
+      "otherMemberPathsAbsent": true,
+      "usedMilli": 2,
+      "acceptedVersion": 1,
+      "sha256": "5f1983dd799eb08c95c1efeb0e2b213c30f5711ae2c0f22b8dce1af4cca26eb5"
+    }
+  }
+}

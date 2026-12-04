@@ -18,6 +18,7 @@ import { readPolicyHot } from './policy-data';
 
 export const AGENT_ARTIFACT_UPLOAD_PATH = /^\/v1\/platform\/agent-releases\/[^/]+\/(?:artifact|runtime)$/;
 export const AGENT_ARTIFACT_DOWNLOAD_PATH = /^\/v1\/(?:agent-artifacts\/[^/]+|edge\/agent-artifacts\/[^/]+(?:\/runtime)?|platform\/agent-releases\/[^/]+\/runtime)$/;
+const AGENT_TRANSFER_TIMEOUT_MS = 60 * 60_000;
 
 export function agentArtifactRoutes(app: Hono, store: Store, opts: ManagementOptions) {
   const dir = join(opts.dataDir, 'agent-artifacts');
@@ -51,7 +52,7 @@ export function agentArtifactRoutes(app: Hono, store: Store, opts: ManagementOpt
     try {
       const artifact = unpack
         ? await receiveCompressed(input, compressed, temp, row.size, limit)
-        : await receiveArtifact(input, temp, limit, expected.size);
+        : await receiveArtifact(input, temp, limit, expected.size, source === 'multipart' ? undefined : AGENT_TRANSFER_TIMEOUT_MS);
       if (artifact.sha256 !== expected.sha256) invalid('artifact');
       const format = runtime ? 'tar.zst' : artifactFormat(row);
       const file = Bun.file(temp);
@@ -93,7 +94,7 @@ export function agentArtifactRoutes(app: Hono, store: Store, opts: ManagementOpt
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const paths = Array.from({ length: count }, (_, part) => join(directory, String(part)));
       const size = Math.min(DESKTOP_AGENT_PART_BYTES, row.size - index * DESKTOP_AGENT_PART_BYTES);
-      await receiveArtifact(c.req.raw, temp, size, size);
+      await receiveArtifact(c.req.raw, temp, size, size, AGENT_TRANSFER_TIMEOUT_MS);
       platformActor(store, c, opts.now());
       if (getRelease(row.id).revision !== row.revision) throw new ApiError('conflict');
       renameSync(temp, paths[index]!);
@@ -119,7 +120,7 @@ export function agentArtifactRoutes(app: Hono, store: Store, opts: ManagementOpt
     pulls.add(row.id);
     try {
       const response = await fetch(url, { redirect: 'error', headers: { 'accept-encoding': 'identity' },
-        signal: AbortSignal.timeout(120_000) }).catch(() => null);
+        signal: AbortSignal.timeout(AGENT_TRANSFER_TIMEOUT_MS) }).catch(() => null);
       if (response?.status !== 200) {
         void response?.body?.cancel().catch(() => {});
         throw new ApiError('conflict', { reason: 'source_unavailable' });
@@ -193,7 +194,7 @@ export function agentArtifactRoutes(app: Hono, store: Store, opts: ManagementOpt
 }
 
 async function receiveCompressed(request: Pick<Request, 'body' | 'headers'>, compressed: string, target: string, size: number, limit: number) {
-  await receiveArtifact(request, compressed, DESKTOP_ARTIFACT_MAX_BYTES);
+  await receiveArtifact(request, compressed, DESKTOP_ARTIFACT_MAX_BYTES, undefined, AGENT_TRANSFER_TIMEOUT_MS);
   const input = createReadStream(compressed);
   const output = createGunzip();
   input.on('error', error => output.destroy(error));

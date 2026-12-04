@@ -1,5 +1,15 @@
 # OneX 移交说明
 
+## 2026-12-04 洞天与 Agent 发行交接
+
+生产代码维护在 GitHub 的 `deploy/colima-release`。本批 Windows x64 构建及发布步骤、测试环境和公开制品验收见 [Windows 发布指南](deploy/windows/README.md)。macOS 与 Linux 同批发行方式见 [构建与发布](deploy/README.md#github-原生发布构建)。
+
+Apple Silicon 上对官方 Claude Code 2.1.336、Codex 0.174.0、Kimi Code 2.9.0 分别验证了原生会话查询洞天进度及撤权。Codex 另有任务委派、用量和交付签收回执。新 Edge 按原厂二进制摘要匹配这些动作，原 rc61 Edge 仍沿用其发布时的资格表。桌面 Agent 的 GUI、会话与计量另按各平台的精确制品验收。[进度回执](tests/e2e/member-work/portability/progress-observed.json) · [委派回执](tests/e2e/member-work/native-delegation-0.174.0-observed.json) · [桌面资格](server/src/desktop-qualifications.json)
+
+本轮生产目录还登记了四款官方桌面候选。Claude Desktop 为 `18.35363.0`，Codex Desktop 为 `26.1123.101703`，WorkBuddy 为 `5.11.3`。DeepSeek Harness 官网默认安装器为 `0.2.2-rc.5`，属于预发布。接手时按平台核对安装包摘要、原厂 GUI、会话回流和实际计量，达标后再启用对应发行。[Claude 桌面发行索引](https://downloads.claude.ai/releases/darwin/universal/RELEASES.json) · [Codex 桌面下载](https://persistent.oaistatic.com/codex-app-prod/Codex.dmg) · [WorkBuddy 更新接口](https://www.workbuddy.cn/v2/update?platform=workbuddy-darwin-arm64) · [DeepSeek 下载](https://www.deepseek.com/en/download/)
+
+向指定原会话追加消息、多人多 Agent 在洞天话题中自动接收消息，已分别列入后续开发与双机验收。[工作安排](docs/plan/workspace-return-infra.md#原会话追加与洞天群聊)
+
 > **2026-11-20 更新**：本文是 MVP 阶段的移交。之后的 Mac 内测、S2 第一批和第二批进展见 [S2 第二批移交](docs/handoff/s2-batch2.md)，MVP 和 S2 的运行记录见该移交。
 
 ## S3 开发进度（2026-11-21）

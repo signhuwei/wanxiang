@@ -224,6 +224,15 @@ test('a signed update is served only for its published release and leaves the no
   expect((await f.request(filename + '/update-download')).status).toBe(404);
 });
 
+function windowsBundle(desktop: Uint8Array, cli: Uint8Array, daemon: Uint8Array) {
+  const header = Buffer.alloc(32);
+  header.write('ONEXWUP1', 0, 'ascii');
+  header.writeBigUInt64LE(BigInt(desktop.length), 8);
+  header.writeBigUInt64LE(BigInt(cli.length), 16);
+  header.writeBigUInt64LE(BigInt(daemon.length), 24);
+  return Buffer.concat([header, desktop, cli, daemon]);
+}
+
 test('Windows publishes a signed Desktop, CLI and daemon bundle separately from the NSIS installer', async () => {
   const f = await fixture();
   const admin = await f.admin('windows-updates@example.test');
@@ -237,12 +246,7 @@ test('Windows publishes a signed Desktop, CLI and daemon bundle separately from 
   const desktop = peBytes(50, 0x8664);
   const cli = peBytes(60, 0x8664);
   const daemon = peBytes(70, 0x8664);
-  const header = Buffer.alloc(32);
-  header.write('ONEXWUP1', 0, 'ascii');
-  header.writeBigUInt64LE(BigInt(desktop.length), 8);
-  header.writeBigUInt64LE(BigInt(cli.length), 16);
-  header.writeBigUInt64LE(BigInt(daemon.length), 24);
-  const binary = Buffer.concat([header, desktop, cli, daemon]);
+  const binary = windowsBundle(desktop, cli, daemon);
   const entry = { ...release, id: draft.id, kind: 'windows-edge-bundle', size: binary.length,
     sha256: new Bun.CryptoHasher('sha256').update(binary).digest('hex') };
   const { privateKey } = generateKeyPairSync('ed25519');
@@ -255,7 +259,7 @@ test('Windows publishes a signed Desktop, CLI and daemon bundle separately from 
   wrongMagic[0] = wrongMagic[0]! | 0x80;
   const hugeMember = Buffer.from(binary);
   hugeMember.writeBigUInt64LE((1n << 64n) - 1n, 16);
-  const x86Cli = Buffer.concat([header, desktop, peBytes(60), daemon]);
+  const x86Cli = windowsBundle(desktop, peBytes(60), daemon);
   for (const malformed of [desktop, wrongMagic, hugeMember, x86Cli, binary.subarray(0, -1), Buffer.concat([binary, Buffer.alloc(1)])]) {
     expect((await upload(malformed)).status).toBe(422);
   }
@@ -268,6 +272,40 @@ test('Windows publishes a signed Desktop, CLI and daemon bundle separately from 
   expect(await (await f.request('/desktop-updates/windows/x64')).json()).toEqual({ ...entry, signature });
   expect(new Uint8Array(await (await f.request(path + '/update-download')).arrayBuffer())).toEqual(new Uint8Array(binary));
   expect(new Uint8Array(await (await f.request(path + '/download')).arrayBuffer())).toEqual(installer);
+});
+
+test('publish-windows signs the update, retries the same release, and rejects a conflicting commit', async () => {
+  const f = await fixture(false);
+  const admin = await f.admin('windows-cli@example.test');
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const tokenFile = join(f.dataDir, 'session.token');
+  const keyFile = join(f.dataDir, 'update.key');
+  const installer = join(f.dataDir, 'setup.exe');
+  const update = join(f.dataDir, 'edge.onex-update');
+  await Bun.write(tokenFile, admin.token);
+  await Bun.write(keyFile, privateKey.export({ format: 'pem', type: 'pkcs8' }));
+  await Bun.write(installer, peBytes());
+  await Bun.write(update, windowsBundle(peBytes(50, 0x8664), peBytes(60, 0x8664), peBytes(70, 0x8664)));
+  const version = '1.2.0-rc5';
+  async function publish(commit: string) {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, '../../deploy/release.ts'), 'publish-windows',
+      f.server.url.origin, version, commit, installer, update], {
+      env: { PATH: process.env.PATH, ONEX_RELEASE_TOKEN_FILE: tokenFile, ONEX_EDGE_UPDATE_PRIVATE_KEY: keyFile },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { exit, result: JSON.parse(exit === 0 ? out : err) };
+  }
+  const commit = 'a'.repeat(40);
+  const first = await publish(commit);
+  expect(first).toMatchObject({ exit: 0, result: { version, commit, status: 'published', os: 'windows', arch: 'x64' } });
+  const retry = await publish(commit);
+  expect(retry).toMatchObject({ exit: 0, result: { id: first.result.id, revision: first.result.revision } });
+  expect((await publish('b'.repeat(40))).exit).toBe(1);
+  const manifest = await (await f.request('/desktop-updates/windows/x64')).json() as Parameters<typeof desktopUpdateBytes>[0] & { signature: string };
+  expect(verify(null, desktopUpdateBytes(manifest), publicKey, Buffer.from(manifest.signature, 'base64url'))).toBe(true);
+  const cliReleases = await (await f.request('/cli-releases')).json() as { items: unknown[] };
+  expect(cliReleases.items).toHaveLength(0);
 });
 
 test('rejects a connection that is cut short of its declared Content-Length, leaving the draft untouched', async () => {
