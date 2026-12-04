@@ -1,0 +1,12 @@
+{
+  "tool": "cave_progress",
+  "description": "查询当前工作空间内指定洞天的配置修订与本人参与的任务状态计数。",
+  "transport": "stdio",
+  "runtime": "onexd",
+  "inputSchema": {
+    "type": "object",
+    "properties": { "cave_id": { "type": "string", "pattern": "^cav_[0-9A-HJKMNP-TV-Z]{26}$" } },
+    "required": ["cave_id"],
+    "additionalProperties": false
+  }
+}

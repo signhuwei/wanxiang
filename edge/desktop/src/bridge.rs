@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use onex_core::ipc::{ArtifactProgress, LocalUsage, Request, Status};
+use onex_core::ipc::{ArtifactProgress, CaveCapabilities, LocalUsage, Request, Status};
 use onex_core::ws::{PolicyDisplayItem, PolicyNotice, PolicySummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,6 +47,7 @@ const KNOWN_CODES: &[&str] = &[
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     State,
+    OpenCaveWorkspace {},
     Diagnostics,
     IssueList {
         cursor: Option<String>,
@@ -170,6 +171,8 @@ pub struct Agent {
     pub progress: Option<ArtifactProgress>,
     pub status: String,
     pub actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cave_capabilities: Option<CaveCapabilities>,
     #[serde(default)]
     pub workspace_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -357,6 +360,7 @@ impl Bridge {
             .map_err(|_| ErrorBody { code: "conflict".into(), message: "已有操作正在进行".into() })?;
         match op {
             Op::State => self.state().await,
+            Op::OpenCaveWorkspace {} => self.open_cave_workspace().await,
             Op::Diagnostics | Op::IssueList { .. } | Op::IssueSubmit { .. } | Op::IssueDetail { .. } |
             Op::IssueComment { .. } => Err(invalid("请使用诊断和反馈入口")),
             Op::SendCode { target } => self.send_code(target).await,
@@ -372,6 +376,29 @@ impl Bridge {
             }
             Op::Logout => self.logout().await,
         }
+    }
+
+    async fn open_cave_workspace(&self) -> Reply {
+        let state = self.state().await?;
+        if !state.agents.iter().any(|agent| agent.cave_capabilities.is_some()) {
+            return Err(forbidden());
+        }
+        let tenant = state.tenant.as_ref().ok_or_else(forbidden)?;
+        let url = cave_workspace_url(&state.settings.server_origin, &tenant.id).ok_or_else(unavailable)?;
+        #[cfg(target_os = "macos")]
+        let mut opener = tokio::process::Command::new("/usr/bin/open");
+        #[cfg(windows)]
+        let mut opener = {
+            let mut cmd = tokio::process::Command::new("rundll32.exe");
+            cmd.arg("url.dll,FileProtocolHandler");
+            cmd
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let mut opener = tokio::process::Command::new("xdg-open");
+        if !opener.arg(url.as_str()).status().await.is_ok_and(|exit| exit.success()) {
+            return Err(ErrorBody { code: "browser_unavailable".into(), message: "无法打开系统浏览器".into() });
+        }
+        Ok(state)
     }
 
     async fn state(&self) -> Reply {
@@ -1056,6 +1083,7 @@ impl Bridge {
     fn ready_agents(&self, status: Option<&Value>, inner: &Inner) -> Vec<Agent> {
         let starting = inner.launching.filter(|(_, until)| *until > Instant::now()).map(|(id, _)| id);
         let has_policy = status.is_some_and(|state| !state["policy"].is_null());
+        let policy_blocked = status.is_some_and(|state| state["policy_blocked"] == true);
         let can_launch = status.is_some_and(|state| self.daemon_can_launch(state));
         status
             .filter(|s| same_device(s, inner))
@@ -1106,6 +1134,9 @@ impl Bridge {
                     progress: serde_json::from_value(a["progress"].clone()).ok(),
                     status: status.into(),
                     actions,
+                    cave_capabilities: if policy_blocked { None } else {
+                        serde_json::from_value(a["cave_capabilities"].clone()).ok()
+                    },
                     workspace_pending: inner.selecting_workspace == Some(launcher.id),
                     launch_blocked,
                     message: None,
@@ -1320,6 +1351,15 @@ fn normalize_origin(raw: &str) -> Option<String> {
         return None;
     }
     Some(url.origin().ascii_serialization())
+}
+
+fn cave_workspace_url(origin: &str, tenant: &str) -> Option<reqwest::Url> {
+    if tenant.is_empty() || !tenant.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(&normalize_origin(origin)?).ok()?;
+    url.set_fragment(Some(&format!("/tenant/work?view=caves&tenant={tenant}")));
+    Some(url)
 }
 
 fn str_field(v: &Value, k: &str) -> Result<String, ErrorBody> {
@@ -1563,6 +1603,35 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn cave_workspace_is_bound_to_the_reported_device_and_tenant() {
+        let bridge = Bridge::new(PathBuf::new());
+        let inner = Inner { device_id: Some("dev_a".into()), ..Default::default() };
+        let mut status = json!({"logged_in":true,"device_id":"dev_a","ws":"connected","managed_agents":[
+            {"id":"codex","version":"1","status":"cached"}]});
+        assert!(bridge.ready_agents(Some(&status), &inner)[0].cave_capabilities.is_none());
+        status["managed_agents"][0]["cave_capabilities"] = json!({
+            "read_rules":"configured","call_tools":"unavailable","start_task":"supported",
+            "resume_session":"unavailable","append_session":"unavailable","private_path":"/private"
+        });
+        let agent = serde_json::to_value(&bridge.ready_agents(Some(&status), &inner)[0]).unwrap();
+        assert_eq!(agent["cave_capabilities"]["start_task"], "supported");
+        assert!(agent["cave_capabilities"].get("private_path").is_none());
+        status["managed_agents"][0]["cave_capabilities"]["start_task"] = json!("unknown");
+        assert!(bridge.ready_agents(Some(&status), &inner)[0].cave_capabilities.is_none());
+        status["managed_agents"][0]["cave_capabilities"]["start_task"] = json!("supported");
+        status["policy_blocked"] = json!(true);
+        assert!(bridge.ready_agents(Some(&status), &inner)[0].cave_capabilities.is_none());
+        status["device_id"] = json!("dev_b");
+        assert!(bridge.ready_agents(Some(&status), &inner).is_empty());
+
+        assert_eq!(cave_workspace_url("https://example.test", "ten_a").unwrap().as_str(),
+            "https://example.test/#/tenant/work?view=caves&tenant=ten_a");
+        assert!(cave_workspace_url("https://name@example.test", "ten_a").is_none());
+        assert!(cave_workspace_url("https://example.test", "ten_a&next=evil").is_none());
+        assert!(serde_json::from_value::<Op>(json!({"op":"open_cave_workspace","url":"https://example.test"})).is_err());
     }
 
     #[test]

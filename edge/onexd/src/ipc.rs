@@ -63,6 +63,7 @@ struct Running {
     session_id: String,
     token: String,
     search: Option<SearchAccess>,
+    progress: Option<crate::hosted_search::McpConfig>,
 }
 
 struct SearchAccess {
@@ -333,6 +334,9 @@ async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) 
         Request::Download { agent } => (start_download(ipc, &agent), false),
         Request::HostedSearch { launch_id, capability, release_id, query, limit, call_key } => {
             (hosted_search(ipc, &launch_id, &capability, &release_id, &query, limit, &call_key).await, false)
+        }
+        Request::CaveProgress { launch_id, capability, release_id, cave_id } => {
+            (cave_progress(ipc,&launch_id,&capability,&release_id,&cave_id).await, false)
         }
         Request::LaunchDone { launch_id, exit_code } => {
             let _identity = ipc.identity_transition.lock().await;
@@ -714,6 +718,51 @@ fn start_download(ipc: &Arc<Ipc>, agent: &str) -> Value {
         }
     });
     json!({"ok": true})
+}
+
+async fn cave_progress(ipc: &Ipc, launch_id: &str, capability: &str, release: &str, cave: &str) -> Value {
+    use subtle::ConstantTimeEq;
+    if !crate::cave_progress::valid_id(cave) {
+        return err("invalid", "洞天 ID 无效");
+    }
+    let (Some(ctx), Some(origin), Some(token)) = (&ipc.launch, &ipc.server_url, ipc.state.token.borrow().clone()) else {
+        return err("unauthenticated", "请连接 OneX 后重试");
+    };
+    let (agent, model_token, stop) = {
+        let running = ctx.running.lock().unwrap();
+        let Some(run) = running.get(launch_id).filter(|run| run.progress.as_ref().is_some_and(|grant|
+            grant.release_id == release && bool::from(grant.capability.as_bytes().ct_eq(capability.as_bytes())))) else {
+            return err("forbidden","当前受管启动没有洞天进度权限");
+        };
+        (run.agent.clone(),run.token.clone(),run.stop.clone())
+    };
+    {
+        let cfg = ipc.state.config.read().unwrap();
+        let selected = crate::tools::select(&cfg.tools,&agent,onex_core::ipc::os_name(),onex_core::ipc::arch_name());
+        if cfg.policy_blocked || !selected.iter().any(|r| r.id == release && crate::cave_progress::is_release(r)) {
+            return err("forbidden","洞天包授权已变化");
+        }
+    }
+    let session = ipc.state.launch_tokens.read().unwrap().get(&model_token).and_then(|binding| {
+        match &binding.first_native_session {
+            Some(first) => first.borrow().clone(),
+            None => Some(binding.session_id.clone()),
+        }
+    });
+    let Some(session) = session else { return err("not_found","原生会话尚未登记，请稍后查询") };
+    let result = tokio::select! {
+        biased;
+        _ = stop.cancelled() => return err("forbidden","受管启动已结束"),
+        _ = ipc.shutdown.cancelled() => return err("forbidden","设备连接已结束"),
+        response = crate::cave_progress::forward(&ctx.http,origin,&token,release,&session,cave) => response,
+    };
+    match result {
+        Ok((reqwest::StatusCode::OK, progress)) if progress["cave_id"] == cave && progress["revision"].is_u64() && progress["task_counts"].is_object() =>
+            json!({"ok":true,"progress":progress}),
+        Ok((reqwest::StatusCode::NOT_FOUND,_)) => err("not_found","当前会话对应的工作空间中找不到该洞天"),
+        Ok((reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::UNAUTHORIZED,_)) => err("forbidden","当前没有查询洞天的权限"),
+        _ => err("unavailable","OneX 服务当前无法返回洞天进度"),
+    }
 }
 
 async fn hosted_search(
@@ -1153,7 +1202,11 @@ async fn launch(
                 capability: &access.capability,
                 releases: &search_releases,
             });
-            if let Err(error) = crate::tools::apply(agent, &mut l, &installed_tools, search_config) {
+            let progress = tool_releases.iter().find(|r| crate::cave_progress::is_release(r)).map(|r| crate::hosted_search::McpConfig {
+                socket: socket.into(), launch_id: l.launch_id.clone(), release_id: r.id.clone(), name: r.name.clone(),
+                capability: crate::id::token(), mode: crate::hosted_search::McpMode::CaveProgress,
+            });
+            if let Err(error) = crate::tools::apply(agent, &mut l, &installed_tools, search_config, progress.as_ref()) {
                 let _ = crate::launch::finish(&ctx.home, &l.launch_id);
                 warn!(agent, %error, "could not prepare managed tools");
                 return err("invalid", "无法加载受管工具");
@@ -1295,6 +1348,7 @@ async fn launch(
                     session_id: l.session_id.clone(),
                     token: local_token,
                     search,
+                    progress,
                 },
             );
             *ipc.state.active_session.write().unwrap() = Some(l.session_id.clone());
@@ -1501,6 +1555,7 @@ async fn start_desktop(
             session_id: launch.session_id,
             token: token.clone(),
             search: None,
+            progress: None,
         },
     );
     let state = ipc.state.clone();
@@ -1592,7 +1647,8 @@ fn status(ipc: &Ipc) -> Status {
     let entry = |e: Option<(String, String, i64)>| {
         e.map(|(outcome, request_id, at)| json!({"outcome": outcome, "request_id": request_id, "at": format_ms(at)}))
     };
-    let (agent_cache, config_revision, capability_contract, releases, policy, notices, policy_blocked) = {
+    let logged_in = ipc.state.token.borrow().is_some();
+    let (agent_cache, config_revision, capability_contract, releases, tools, policy, notices, policy_blocked) = {
         let pool = ipc.state.pool_launch_config();
         let config = ipc.state.config.read().unwrap();
         let config = pool.as_ref().unwrap_or(&config);
@@ -1601,6 +1657,7 @@ fn status(ipc: &Ipc) -> Status {
             config.revision,
             config.capability_contract,
             config.agents.clone(),
+            config.tools.clone(),
             config.policy.as_ref().map(|policy| policy.summary.clone()),
             config.policy.as_ref().map(|policy| policy.notices.clone()).unwrap_or_default(),
             config.policy_blocked,
@@ -1651,6 +1708,12 @@ fn status(ipc: &Ipc) -> Status {
                         status: stage.into(),
                         instance_count,
                         progress,
+                        cave_capabilities: if logged_in && !policy_blocked && ipc.server_url.is_some()
+                            && (!agent_cache || crate::managed_runtime::is_server_artifact(release)) {
+                            crate::cave_capabilities::for_host(release, &tools)
+                        } else {
+                            None
+                        },
                     })
                 })
                 .collect::<Vec<_>>()
@@ -1668,7 +1731,7 @@ fn status(ipc: &Ipc) -> Status {
             "last_error": entry(up.last_error),
         }),
         version: crate::BUILD_VERSION.into(),
-        logged_in: ipc.state.token.borrow().is_some(),
+        logged_in,
         ws: conn.phase.as_str().into(),
         device_id: conn.device_id.or_else(|| ipc.state.expected_device_id.read().unwrap().clone()),
         config_revision,
@@ -1853,6 +1916,7 @@ mod upgrade_tests {
                     session_id: format!("session-{agent}"),
                     token: format!("token-{agent}"),
                     search: None,
+                    progress: None,
                 },
             );
             assert_eq!(request().await.unwrap()["error"]["code"], "agents_running");
@@ -2016,6 +2080,7 @@ mod hosted_search_tests {
                     releases: vec![release.into()],
                     sessions: HashMap::new(),
                 }),
+                progress: None,
             },
         );
         let shutdown = CancellationToken::new();
@@ -2042,6 +2107,7 @@ mod hosted_search_tests {
                 capability: "search-only".into(),
                 release_id: release.into(),
                 name: "approved".into(),
+                mode: crate::hosted_search::McpMode::Search,
             };
             crate::hosted_search::serve_stdio(&config, BufReader::new(reader), writer).await.unwrap();
         });

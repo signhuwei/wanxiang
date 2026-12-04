@@ -356,6 +356,82 @@ async fn start(
 }
 
 #[tokio::test]
+async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
+    use onex_core::ws::{AgentRelease, ToolRelease};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, mut client, _shutdown) = start(dir.path(), None).await;
+    let hosts = [("claude-code", "2.1.116"), ("codex", "0.164.0"), ("kimi-code", "2.3.0")];
+    let os = onex_core::ipc::os_name();
+    let arch = onex_core::ipc::arch_name();
+    let tool: ToolRelease = serde_json::from_value(json!({
+        "id": "tool_01H00000000000000000000001", "name": "onex-dongtian", "version": "1.0.0",
+        "kind": "skill", "agents": ["codex", "claude-code", "kimi-code"], "args": [],
+        "sha256": "8651153d70d8d3c1f0e94c50abc2b08f0245c9da8079ca2ff5c5ee45293e7072",
+        "size": 1024, "delivery": "selected"
+    })).unwrap();
+    {
+        let mut cfg = state.config.write().unwrap();
+        cfg.agent_cache = true;
+        cfg.tools.push(tool.clone());
+        cfg.agents = hosts.iter().map(|&(agent, version)| AgentRelease {
+            id: agent.into(), agent: agent.into(), version: version.into(), os: os.into(), arch: arch.into(),
+            url: format!("/v1/edge/agent-artifacts/{agent}"), sha256: "a".repeat(64), size: 1024,
+        }).collect();
+    }
+    let status_cmd = r#"{"cmd":"status"}"#;
+    let caps = |status: &Value, host: &str| {
+        let row = status["managed_agents"].as_array().unwrap().iter().find(|row| row["id"] == host).unwrap();
+        row.get("cave_capabilities").cloned()
+    };
+    let hidden = |status: &Value| hosts.iter().all(|(agent, _)| caps(status, agent).is_none());
+    assert!(hidden(&client.call(status_cmd).await));
+    assert_eq!(client.call(r#"{"cmd":"login","token":"test-device"}"#).await["ok"], true);
+    let status = client.call(status_cmd).await;
+    let mut expected = json!({"read_rules":"configured", "call_tools":"unavailable", "start_task":"unavailable",
+        "resume_session":"unavailable", "append_session":"unavailable"});
+    assert_eq!(caps(&status, "claude-code"), Some(expected.clone()));
+    assert!(caps(&status, "kimi-code").is_none()); // 1.0.0 did not qualify Kimi.
+    if (os, arch) == ("darwin", "arm64") {
+        expected["start_task"] = json!("supported");
+    }
+    assert_eq!(caps(&status, "codex"), Some(expected));
+    {
+        let mut cfg = state.config.write().unwrap();
+        cfg.agents[1].version = "0.100.0".into();
+        cfg.tools[0].version = "1.0.1".into();
+        cfg.tools[0].agents = vec!["kimi-code".into(), "codex".into()];
+    }
+    let status = client.call(status_cmd).await;
+    assert_eq!(caps(&status, "codex").unwrap()["start_task"], "unavailable");
+    assert_eq!(caps(&status, "kimi-code").unwrap()["read_rules"], "configured");
+    assert!(caps(&status, "claude-code").is_none());
+    state.config.write().unwrap().policy_blocked = true;
+    assert!(hidden(&client.call(status_cmd).await));
+    {
+        let mut cfg = state.config.write().unwrap();
+        cfg.policy_blocked = false;
+        cfg.tools[0].sha256 = "b".repeat(64);
+    }
+    assert!(hidden(&client.call(status_cmd).await)); // Matching names never establish identity.
+    state.config.write().unwrap().tools = vec![ToolRelease { kind: "mcp".into(), ..tool.clone() }];
+    assert!(hidden(&client.call(status_cmd).await));
+    let mut progress: Value = serde_json::from_str(include_str!("../../../server/src/dongtian/progress-release.json")).unwrap();
+    progress["id"] = json!(tool.id);
+    progress["size"] = json!(1024);
+    state.config.write().unwrap().tools = vec![serde_json::from_value(progress).unwrap()];
+    let status = client.call(status_cmd).await;
+    for (host, _) in hosts {
+        let actions = caps(&status, host).unwrap();
+        assert_eq!(actions["call_tools"], "configured", "{host}");
+        assert_eq!(actions["resume_session"], "unavailable", "{host}");
+        assert_eq!(actions["append_session"], "unavailable", "{host}");
+    }
+    state.config.write().unwrap().tools.clear();
+    assert!(hidden(&client.call(status_cmd).await));
+}
+
+#[tokio::test]
 async fn login_persists_identity_and_rejects_conflicting_device_until_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn CredentialStore> = Arc::new(FakeCredentials::default());

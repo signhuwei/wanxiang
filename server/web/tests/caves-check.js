@@ -47,18 +47,23 @@ try {
   await seedEdge(author, 'darwin', privateText + '。' + shared)
   await seedEdge(reader, 'linux', '执行人私有')
   browser = await chromium.launch({ channel:'chrome', args:['--disable-gpu', '--no-proxy-server'] })
-  async function signIn(member) {
+  async function signIn(member, fromDesktop = false) {
     const context = await browser.newContext({ baseURL: service.server.url.href })
     const page = await context.newPage()
     page.on('pageerror', error => errors.push(error.message))
     page.setDefaultTimeout(7000)
-    await page.goto('/')
-    await page.getByPlaceholder('单位代码/全称').fill(tenantId)
+    const destination = '/#/tenant/work?view=caves&tenant=' + tenantId
+    await page.goto(fromDesktop ? destination : '/')
+    if (fromDesktop) assert.equal(await page.getByPlaceholder('单位代码/全称').inputValue(), tenantId)
+    else await page.getByPlaceholder('单位代码/全称').fill(tenantId)
     await page.getByPlaceholder('用户名').fill(member.username)
     await page.getByPlaceholder('密码').fill(member.password)
     await button(page, '登录').click()
-    await page.getByRole('link', {name:'我的工作',exact:true}).click()
-    await page.waitForURL('**/#/tenant/work')
+    if (fromDesktop) await page.waitForURL(service.server.url.origin + destination)
+    else {
+      await page.getByRole('link', {name:'我的工作',exact:true}).click()
+      await page.waitForURL('**/#/tenant/work')
+    }
     return page
   }
   const issuer = await signIn(author)
@@ -68,6 +73,12 @@ try {
   await post('auth/code', { target: owner })
   const platform = await post('auth/login', { target: owner, kind:'web', code:codes.get(owner) })
   await enableCavePackage(service, tenantId, platform.token)
+  const desktopMember = await signIn(reader, true)
+  await button(desktopMember, '创建洞天').waitFor()
+  await desktopMember.goto('/#/tenant/work?view=caves&tenant=ten_other')
+  await desktopMember.getByRole('heading',{name:'请登录 Desktop 所在租户'}).waitFor()
+  assert.equal(await button(desktopMember, '创建洞天').count(),0)
+  await desktopMember.context().close()
   await issuer.reload()
   await button(issuer, '洞天').click()
   await button(issuer, '创建洞天').click()

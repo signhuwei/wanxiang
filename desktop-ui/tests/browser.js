@@ -46,7 +46,10 @@ try{
   await mockDiagnostics.waitFor({state:'hidden'})
   assert(await tasksPanel.evaluate(panel=>!panel.hidden))
   await p.locator('main').waitFor()
-  assert.equal((await tasksPanel.innerText()).trim(),'')
+  await tasksPanel.getByRole('heading',{name:'洞天',exact:true}).waitFor()
+  await tasksPanel.getByText('已下发，启动时装配',{exact:true}).waitFor()
+  assert.equal(await tasksPanel.locator('dt').count(),5)
+  assert.equal(await tasksPanel.getByText('示例预览 Agent',{exact:false}).count(),0)
   assert.equal(await tasksTab.getAttribute('aria-selected'),'true')
   assert.equal(await update.isVisible(),false)
   await mockStatus.click()
@@ -210,6 +213,7 @@ try{
         return {ok:false,error:{code:'upstream_error',message:'TEST-ONLY-RAW-ISSUE'}}
       }
       if(request.op==='download') window.downloadRequested=request.agent_id
+      if(request.op==='open_cave_workspace') window.desktopCaveRequest=request
       if(request.op==='launch'){
         window.desktopLaunchRequests.push(request)
         const result=await new Promise(resolve=>{window.finishDesktopLaunch=resolve})
@@ -243,6 +247,7 @@ try{
           {id:'claude-code',vendor:'Anthropic',name:'Claude Code',status:downloading?'downloading':'not_downloaded',
             actions:downloading?[]:['download'],progress:downloading?{downloaded_bytes:15,total_bytes:30}:null},
           {id:'codex',vendor:'OpenAI',name:'Codex',status:window.codexState||'running',runtime_kind:'cli',instance_count:2,
+            cave_capabilities:window.codexCave,
             workspace_pending:window.codexChoosing||false,
             actions:window.desktopDaemonUpgrading?[]:['launch'],
             launch_blocked:window.desktopDaemonUpgrading?'daemon_update_pending':null},
@@ -257,6 +262,24 @@ try{
   const deepseek=workbench.locator('.row').filter({hasText:'DeepSeek Harness'})
   const deepseekLaunch=deepseek.getByRole('button',{name:'启动',exact:true})
   await deepseekLaunch.waitFor()
+  const caveTab=workbench.getByRole('tab',{name:'工作',exact:true})
+  assert.equal(await caveTab.count(),0)
+  await workbench.evaluate(()=>{
+    window.codexCave={read_rules:'configured',call_tools:'unavailable',start_task:'supported',
+      resume_session:'unavailable',append_session:'unavailable'}
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await caveTab.click()
+  await workbench.locator('#tasks-panel').getByText('宿主支持，执行需派工授权',{exact:true}).waitFor()
+  await workbench.getByRole('button',{name:'在浏览器打开洞天'}).click()
+  assert.deepEqual(await workbench.evaluate(()=>window.desktopCaveRequest),{op:'open_cave_workspace'})
+  await workbench.evaluate(()=>{
+    delete window.codexCave
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await caveTab.waitFor({state:'hidden'})
+  assert.equal(await workbench.locator('#cave-hosts').innerText(),'')
+  assert.equal(await workbench.getByRole('tab',{name:'启动',exact:true}).getAttribute('aria-selected'),'true')
   assert.match(await workbench.locator('#messages-summary').innerText(),/消息\s*1\s*未读/)
   assert.equal(await workbench.locator('#notice').innerText(),'')
   assert(await deepseekLaunch.isDisabled())

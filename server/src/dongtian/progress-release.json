@@ -1,0 +1,8 @@
+{
+  "name": "onex-dongtian",
+  "version": "1.1.0",
+  "kind": "skill",
+  "agents": ["claude-code", "codex", "kimi-code"],
+  "delivery": "selected",
+  "sha256": "57f97364fc66ac1f156cce3a968036783046e696142d8340315dc9cefe96c671"
+}

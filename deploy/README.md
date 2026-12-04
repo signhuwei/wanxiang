@@ -118,4 +118,30 @@ bun deploy/release.ts publish-edge https://onex.example 1.2.3 FULL_GIT_SHA /secu
 
 如无 Desktop 自动更新包，更新包参数传 `-`。Desktop 使用 `/download`，Linux CLI 使用 `/cli-download`。
 
+### GitHub 原生发布构建
+
+将待验收提交推到 `build/onex-<SemVer>` 分支可启动 [发布构建](../.github/workflows/onex-release-build.yml)。例如在签名机上运行以下命令，`sha` 为本批次完整提交。版本取自分支名，所有作业 checkout 同一个 push 事件的 SHA。
+
+```sh
+git push https://github.com/signhuwei/wanxiang.git "$sha:refs/heads/build/onex-$version"
+gh run list --repo signhuwei/wanxiang --branch "build/onex-$version" --commit "$sha"
+gh run watch --repo signhuwei/wanxiang "$run_id" --exit-status
+gh run download --repo signhuwei/wanxiang "$run_id" --dir "$artifacts"
+for target in server-linux-arm64 macos-arm64 linux-x64; do
+  (cd "$artifacts/$target-$sha" && shasum -a 256 -c SHA256SUMS) || exit 1
+done
+```
+
+Ubuntu ARM64 产出经健康检查的 Server 镜像，Ubuntu 22.04 x64 产出经过安装和后台启动测试的 CLI。macOS ARM64 执行仓库回归，另行构建 Desktop、CLI 和 daemon。Desktop 使用 `deploy/mac/production-update.pub` 中经在产更新签名核对的 Ed25519 公钥。Mac 制品含与 rc60 同方式的内部安装包，以及 `mac-signing-inputs.tar.gz`。如需 Apple Developer ID 签名和公证，在有相应钥匙串的 Mac 解开该归档后运行 `deploy/mac/package.sh`，传入 `OneX Desktop.app`、`onex`、`onexd`、公网 origin、输出路径、`--preserve-daemon --release`。
+
+签名机在本批次 checkout 下将已核验的 Server 镜像密封成 Colima 发布包。命令从 OCI 归档重算镜像清单和配置的摘要，核对目标平台和 Git revision 后加密、签名。签名机需要 Bun、`tar` 和 `age`。
+
+```sh
+export ONEX_RELEASE_RECIPIENT="$(awk '/^age1/{print}' "$HOME/.config/onex/release/server-release-recipient.pub")"
+export ONEX_RELEASE_PRIVATE_KEY="$HOME/.config/onex/release/server-releases.ed25519.key"
+bun --no-env-file deploy/compose/pack.ts seal "$artifacts" "$sha" "$artifacts/server-linux-arm64-$sha/server.tar.gz"
+```
+
+用上方 `publish-server` 将 `upgrade-$sha/manifest.json` 与 `upgrade-$sha/server.tar.gz.age` 交付，等待健康接口返回该 SHA，再运行 `publish-edge`。该命令使用签名机上的 Edge 更新私钥生成同步发行的 Desktop 更新签名。
+
 主机日志可按任务 ID 查 `journalctl -u onex-release-worker.service`。业务库备份在 OneX 的 `backups/`。如果候选迁移使上一版无法启动，按备份恢复流程评估恢复时间点。发布制品密钥与 macOS 签名公证独立。

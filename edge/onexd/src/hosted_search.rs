@@ -1,4 +1,4 @@
-//! A first-party stdio MCP transport for searches authorized and settled by OneX Server.
+//! Stdio transport for first-party OneX tools with launch-scoped authorization.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,13 @@ pub(crate) struct McpConfig {
     pub capability: String,
     pub release_id: String,
     pub name: String,
+    #[serde(default)]
+    pub mode: McpMode,
 }
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all="snake_case")]
+pub(crate) enum McpMode { #[default] Search, CaveProgress }
 
 pub(crate) fn valid_tools(tools: &[SearchTool]) -> bool {
     let mut ids = HashSet::new();
@@ -59,8 +65,6 @@ pub(crate) fn input_valid(query: &str, limit: u8) -> bool {
 }
 
 async fn ipc_search(config: &McpConfig, query: &str, limit: u8, call_key: String) -> Result<Value> {
-    let stream = onex_core::transport::connect(&config.socket).await?;
-    let (reader, mut writer) = stream.into_split();
     let command = Request::HostedSearch {
         launch_id: config.launch_id.clone(),
         capability: config.capability.clone(),
@@ -69,16 +73,22 @@ async fn ipc_search(config: &McpConfig, query: &str, limit: u8, call_key: String
         limit,
         call_key,
     };
+    ipc_call(config,command).await
+}
+
+pub(crate) async fn ipc_call(config: &McpConfig, command: Request) -> Result<Value> {
+    let stream = onex_core::transport::connect(&config.socket).await?;
+    let (reader, mut writer) = stream.into_split();
     let mut request = serde_json::to_vec(&command)?;
     request.push(b'\n');
     writer.write_all(&request).await?;
     let mut reply = Vec::new();
     BufReader::new(reader).take(MAX_REPLY as u64 + 1).read_until(b'\n', &mut reply).await?;
-    ensure!(reply.ends_with(b"\n") && reply.len() <= MAX_REPLY, "invalid hosted search reply");
+    ensure!(reply.ends_with(b"\n") && reply.len() <= MAX_REPLY, "invalid managed tool reply");
     Ok(serde_json::from_slice(&reply)?)
 }
 
-fn tool_error(text: &str) -> Value {
+pub(crate) fn tool_error(text: &str) -> Value {
     json!({"isError":true,"content":[{"type":"text","text":text}]})
 }
 
@@ -147,9 +157,11 @@ pub(crate) async fn serve_stdio(
                             .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | PROTOCOL))
                             .unwrap_or(PROTOCOL);
                         json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                            "serverInfo":{"name":"OneX Hosted Search","version":env!("CARGO_PKG_VERSION")}})
+                            "serverInfo":{"name":match config.mode {McpMode::Search => "OneX Hosted Search", McpMode::CaveProgress => "OneX Dongtian"},"version":env!("CARGO_PKG_VERSION")}})
                     }
                     Some("ping") => json!({}),
+                    Some("tools/list") if config.mode == McpMode::CaveProgress => crate::cave_progress::tools(),
+                    Some("tools/call") if config.mode == McpMode::CaveProgress => crate::cave_progress::call(config,&request["params"]).await,
                     Some("tools/list") => json!({"tools":[{"name":"search",
                         "description":format!("通过 OneX 使用受管搜索服务 {}。成功的搜索按次扣费。", config.name),
                         "inputSchema":{"type":"object","properties":{

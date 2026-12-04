@@ -127,6 +127,12 @@ h1 { font-size: 20px; line-height: 1.25; letter-spacing: -.3px; font-weight: 680
 .agent-status[data-tone="error"] { color: var(--red); background: var(--red-light) }
 [data-tone="error"]::before { background: var(--red) }
 .section-title { margin-bottom: 7px; font-size: 12px; font-weight: 650; color: var(--muted) }
+.cave-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px }
+.cave-host { padding: 12px }
+.cave-host + .cave-host { border-top: 1px solid var(--divider) }
+.cave-host h3 { font-size: 14px; margin-bottom: 8px }
+.cave-host dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 12px }
+.cave-host dt { color: var(--muted) }
 
 .usage-panel { margin-bottom: 12px }
 .workbench-totals {

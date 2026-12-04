@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import { cavePackageAccess, requireCavePackage } from './cave-package';
+import { caveProgressRoute } from './cave-progress';
 import { hash, iso } from './credentials';
 import { caveTemplates } from './dongtian/tooth';
 import { enumField, expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
@@ -149,6 +150,7 @@ function invite(sql: Transaction, id: string, user: string, target: string, at: 
 }
 
 export function caveRoutes(app: Hono, store: Store, opts: ManagementOptions) {
+  caveProgressRoute(app,store,opts);
   const base = '/v1/caves';
   const access = cavePackageAccess(store,opts);
   app.use(base,access);

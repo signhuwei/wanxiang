@@ -17,6 +17,7 @@ let state,busy=false,last='',serial=0,pendingLaunch,reconnecting=false
 const seenNotices=new Set()
 const messages={unauthenticated:'登录凭据无效或已过期',forbidden:'没有权限执行此操作',not_found:'对象不存在',conflict:'状态已变化，请刷新后重试',device_already_logged_in:'本机 OneX 已登录。请用同一租户和账号登录，或先用 OneX 命令行退出。',agents_running:'请先关闭已启动的 OneX Agent',history_unavailable:'暂时无法恢复当前账号的本机会话',invalid:'请检查输入内容',seat_limit:'租户人数已达合约上限',balance_exhausted:'橡皮余额不足',lease_expired:'额度租约已过期',agent_not_allowed:'合约不允许该 Agent',model_not_allowed:'合约不允许该模型',rate_limited:'请求过快，请稍后重试',upstream_error:'上游服务出错',update_unavailable:'当前更新已不可用，请稍后重试',update_failed:'Desktop 更新失败，请重试',internal:'服务内部错误'}
 Object.assign(messages,{cwd_required:'请选择可访问的工作目录',terminal_unavailable:'无法启动系统终端，请检查 OneX CLI 安装或查看诊断日志',
+  browser_unavailable:'无法打开系统浏览器，请检查默认浏览器设置',
   no_compatible_model:'没有可用于 Claude Desktop 的已授权模型路由',
   tool_bundle_unavailable:'无法下载或校验受管工具制品，见底部诊断日志',reconnect_failed:'后台服务重连失败，请重试',
   agent_preparation_busy:'已有 Agent 正在准备，请稍后重试'})
@@ -535,25 +536,65 @@ function renderMessages() {
 
 const workspaceTabs=['workspace','tasks']
 let selectedWorkspace='workspace'
+const caveActions={read_rules:'读取规则',call_tools:'调用洞天工具',start_task:'启动委派任务',resume_session:'恢复原会话',append_session:'向原会话追加消息'}
+const caveStates={configured:'已下发，启动时装配',supported:'宿主支持，执行需派工授权',unavailable:'未提供'}
+let caveHostsKey=''
+function paintCaveHosts(agents) {
+  const rows=agents.map(agent=>[agent.id, agent.name, agent.version, agent.cave_capabilities])
+  const key=JSON.stringify(rows)
+  if (key===caveHostsKey) return
+  caveHostsKey=key
+  const hosts=$('cave-hosts')
+  const entries=new Map([...hosts.children].map(entry=>[entry.dataset.id, entry]))
+  for (const [index,[id,name,version,capabilities]] of rows.entries()) {
+    const entry=entries.get(id)??styled('section','cave-host')
+    entries.delete(id)
+    entry.dataset.id=id
+    const contentKey=JSON.stringify([name,version,capabilities])
+    if (entry.dataset.snapshot!==contentKey) {
+      entry.dataset.snapshot=contentKey
+      const details=node('dl')
+      for (const [action,label] of Object.entries(caveActions)) {
+        const value=capabilities[action]
+        details.append(node('dt',label), node('dd',Object.hasOwn(caveStates,value)?caveStates[value]:caveStates.unavailable))
+      }
+      entry.replaceChildren(node('h3',[name,version].filter(Boolean).join(' · ')),details)
+    }
+    if (hosts.children[index]!==entry) hosts.insertBefore(entry,hosts.children[index]??null)
+  }
+  for (const entry of entries.values()) entry.remove()
+}
 function paintWorkspaceTabs() {
-  $('workspace-tabs').hidden=state?.phase!=='ready'
+  const ready=state?.phase==='ready'
+  const agents=ready?state.agents.filter(agent=>agent.cave_capabilities):[]
+  const tasksTab=$('tasks-tab')
+  const returnFocus=!agents.length&&(document.activeElement===tasksTab||$('tasks-panel').contains(document.activeElement))
+  $('workspace-tabs').hidden=!ready
+  tasksTab.hidden=!agents.length
+  $('open-cave-workspace').disabled=demo
+  if (!agents.length) selectedWorkspace='workspace'
+  paintCaveHosts(agents)
   for (const name of workspaceTabs) {
     const tab=$(name+'-tab'),selected=selectedWorkspace===name
     tab.setAttribute('aria-selected',String(selected))
     tab.tabIndex=selected?0:-1
     $(name+'-panel').hidden=!selected
   }
+  if (returnFocus&&ready) $('workspace-tab').focus()
 }
 function selectWorkspace(name) {
+  if ($(name+'-tab').hidden) return
   selectedWorkspace=name
   setDiagnosticsOpen(false)
   paintWorkspaceTabs()
   $(name+'-tab').focus()
 }
 for (const name of workspaceTabs) $(name+'-tab').onclick=()=>selectWorkspace(name)
+$('open-cave-workspace').onclick=()=>act({op:'open_cave_workspace'})
 $('workspace-tabs').onkeydown=event=>{
-  const sibling=workspaceTabs.find(name=>name!==selectedWorkspace)
-  const target=({ArrowLeft:sibling,ArrowRight:sibling,Home:'workspace',End:'tasks'})[event.key]
+  const visible=workspaceTabs.filter(name=>!$(name+'-tab').hidden)
+  const sibling=visible.find(name=>name!==selectedWorkspace)??selectedWorkspace
+  const target=({ArrowLeft:sibling,ArrowRight:sibling,Home:visible[0],End:visible.at(-1)})[event.key]
   if(!target)return
   event.preventDefault()
   selectWorkspace(target)

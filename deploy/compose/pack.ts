@@ -1,4 +1,5 @@
 import { createHash, createPrivateKey } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { createReadStream, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { commitPattern, DOCKER_RELEASE_FORMAT, DOCKER_RELEASE_PLATFORM, MAX_RELEASE_BYTES, signManifest } from '../../server/src/release-package';
@@ -60,23 +61,45 @@ async function saveImages(images: string[], destination: string, recipient?: str
   if ((await Promise.all(tasks)).some(status => status !== 0)) throw new Error('Could not export Docker images');
 }
 
-async function packUpgrade(commit: string, directory: string, staging: string) {
+async function signUpgrade(commit: string, staging: string, imageId: string, encrypt: (path: string, recipient: string) => Promise<void>) {
   const recipient = setting('ONEX_RELEASE_RECIPIENT');
   if (!/^age1[0-9a-z]+$/.test(recipient)) throw new Error('ONEX_RELEASE_RECIPIENT must be an age public recipient');
   const key = createPrivateKey(readFileSync(setting('ONEX_RELEASE_PRIVATE_KEY')));
   if (key.asymmetricKeyType !== 'ed25519') throw new Error('Expected an Ed25519 release signing key');
-  const image = serverImage(commit);
-  await build(directory, 'server', image, commit);
-  const imageId = await capture(['docker', 'image', 'inspect', '--format', '{{.Id}}', image]);
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('Missing Docker image ID');
   const encrypted = join(staging, 'server.tar.gz.age');
-  await saveImages([image], encrypted, recipient);
+  await encrypt(encrypted, recipient);
   const artifact = await digest(encrypted);
   if (artifact.size > MAX_RELEASE_BYTES) throw new Error(`Encrypted image exceeds ${MAX_RELEASE_BYTES} bytes`);
   const manifest = signManifest(key, {
     commit, ...artifact, format: DOCKER_RELEASE_FORMAT, platform: DOCKER_RELEASE_PLATFORM, image_id: imageId,
   });
   writeFileSync(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+}
+
+// Production runs Docker with the containerd image store. Its .Id is the OCI
+// manifest digest. Confirm the image tag, platform and revision in the archive
+// before binding that digest to a production signature on a machine without Docker.
+function archiveImageId(archive: string, commit: string) {
+  function read(member: string, digest?: string) {
+    const bytes = execFileSync('tar', ['-xOzf', archive, member], { maxBuffer: 1024 * 1024 });
+    if (digest && 'sha256:' + createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('Image metadata checksum mismatch');
+    return JSON.parse(bytes.toString('utf8'));
+  }
+  function blob(digest: string) {
+    if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid OCI digest');
+    return read('blobs/sha256/' + digest.slice(7), digest);
+  }
+  const index = read('index.json');
+  const descriptor = index.manifests?.[0];
+  if (index.manifests?.length !== 1 || descriptor?.annotations?.['org.opencontainers.image.ref.name'] !== commit) {
+    throw new Error('Unexpected OCI release tag');
+  }
+  const config = blob(blob(descriptor.digest).config.digest);
+  if (config.os + '/' + config.architecture !== DOCKER_RELEASE_PLATFORM || config.config?.Labels?.['org.opencontainers.image.revision'] !== commit) {
+    throw new Error('Unexpected image platform or source revision');
+  }
+  return descriptor.digest as string;
 }
 
 function publicOrigin() {
@@ -116,15 +139,15 @@ async function packBootstrap(commit: string, directory: string, staging: string)
 }
 
 async function main() {
-  const [mode, output, revision = 'HEAD', ...rest] = process.argv.slice(2);
-  if ((mode !== 'bootstrap' && mode !== 'upgrade') || !output || rest.length) {
-    throw new Error('Usage: bun deploy/compose/pack.ts <bootstrap|upgrade> OUTPUT_DIR [COMMIT]');
+  const [mode, output, revision = 'HEAD', archive, ...rest] = process.argv.slice(2);
+  if (!['bootstrap', 'upgrade', 'candidate', 'seal'].includes(mode) || !output || rest.length || Boolean(archive) !== (mode === 'seal')) {
+    throw new Error('Usage: bun deploy/compose/pack.ts <bootstrap|upgrade|candidate> OUTPUT_DIR [COMMIT] | seal OUTPUT_DIR COMMIT SERVER_TAR_GZ');
   }
   const pinnedBun = readFileSync(join(root, 'deploy/bun-version'), 'utf8').trim();
   if (Bun.version !== pinnedBun) throw new Error(`Run with Bun ${pinnedBun}`);
   const commit = await capture(['git', 'rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`]);
   if (!commitPattern.test(commit)) throw new Error('Invalid Git commit');
-  const destination = join(resolve(output), `${mode}-${commit}`);
+  const destination = join(resolve(output), `${mode === 'seal' ? 'upgrade' : mode}-${commit}`);
   mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
   if (existsSync(destination)) throw new Error(`Release already exists. Reuse the existing artifact at ${destination}`);
   const scratch = mkdtempSync(join(dirname(destination), '.onex-image-build.'));
@@ -133,9 +156,24 @@ async function main() {
   mkdirSync(directory);
   mkdirSync(staging, { mode: 0o700 });
   try {
-    await extractCommit(commit, directory);
-    if (mode === 'bootstrap') await packBootstrap(commit, directory, staging);
-    else await packUpgrade(commit, directory, staging);
+    if (mode === 'seal') {
+      const path = resolve(archive!);
+      const imageId = archiveImageId(path, commit);
+      await signUpgrade(commit, staging, imageId, (out, recipient) => run(['age', '-r', recipient, '-o', out, path]));
+    } else {
+      await extractCommit(commit, directory);
+      if (mode === 'bootstrap') await packBootstrap(commit, directory, staging);
+      else {
+        const image = serverImage(commit);
+        await build(directory, 'server', image, commit);
+        const id = await capture(['docker', 'image', 'inspect', '--format', '{{.Id}}', image]);
+        if (mode === 'candidate') {
+          const archive = join(staging, 'server.tar.gz');
+          await saveImages([image], archive);
+          if (archiveImageId(archive, commit) !== id) throw new Error('Build with the containerd image store and a single-platform manifest');
+        } else await signUpgrade(commit, staging, id, (out, recipient) => saveImages([image], out, recipient));
+      }
+    }
     renameSync(staging, destination);
     console.log(JSON.stringify({ commit, bundle: destination }));
   } finally {

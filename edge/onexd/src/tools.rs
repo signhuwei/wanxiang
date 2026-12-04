@@ -470,8 +470,9 @@ pub(crate) fn apply(
     launch: &mut crate::launch::Launch,
     bundles: &[Bundle],
     search: Option<SearchLaunch<'_>>,
+    progress: Option<&crate::hosted_search::McpConfig>,
 ) -> Result<()> {
-    if bundles.is_empty() && search.is_none() {
+    if bundles.is_empty() && search.is_none() && progress.is_none() {
         return Ok(());
     }
     let root = launch.run_dir.join("managed-tools");
@@ -485,6 +486,12 @@ pub(crate) fn apply(
         _ => root.join("skills"),
     };
     let mut servers = install(bundles, &root, &skills)?;
+    if let Some(progress) = progress {
+        let config = root.join("onex_dongtian.json");
+        crate::launch::write_private(&config, &serde_json::to_vec(progress)?)?;
+        servers.push(Mcp { name: "onex_dongtian".into(), command: std::env::current_exe()?,
+            args: vec!["tooth-mcp-stdio".into(), path_text(&config)?.into()] });
+    }
     if let Some(search) = search {
         let program = std::env::current_exe().context("找不到 OneX 搜索工具执行程序")?;
         for release in search.releases {
@@ -497,6 +504,7 @@ pub(crate) fn apply(
                 release_id: release.id.clone(),
                 name: release.name.clone(),
                 capability: search.capability.to_owned(),
+                mode: crate::hosted_search::McpMode::Search,
             };
             crate::launch::write_private(&config, &serde_json::to_vec(&payload)?)?;
             servers.push(Mcp {
@@ -780,7 +788,7 @@ mod tests {
             client_env: &BTreeMap::new(),
         })
         .unwrap();
-        apply("claude-code", &mut launch, &[bundle], None).unwrap();
+        apply("claude-code", &mut launch, &[bundle], None, None).unwrap();
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(launch.run_dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!(settings["model"], "managed");
@@ -832,6 +840,7 @@ mod tests {
                 &mut launch,
                 &tools,
                 Some(SearchLaunch { releases: &hosted, capability: "search-only", socket: &socket }),
+                None,
             )
             .unwrap();
             let arg = |flag: &str| launch.args.windows(2).find(|pair| pair[0] == flag).unwrap()[1].clone();

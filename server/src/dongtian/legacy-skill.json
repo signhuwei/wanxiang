@@ -1,0 +1,9 @@
+{
+  "name": "onex-dongtian",
+  "kind": "skill",
+  "sha256": "8651153d70d8d3c1f0e94c50abc2b08f0245c9da8079ca2ff5c5ee45293e7072",
+  "releases": {
+    "1.0.0": ["claude-code", "codex"],
+    "1.0.1": ["claude-code", "codex", "kimi-code"]
+  }
+}

@@ -50,7 +50,7 @@ async fn main() -> Result<()> {
         #[cfg(not(target_os = "macos"))]
         anyhow::bail!("deepseek-pdf-text requires macOS");
     }
-    if operation.as_deref() == Some(std::ffi::OsStr::new("tool-search-stdio")) {
+    if matches!(operation.as_deref().and_then(|s| s.to_str()), Some("tool-search-stdio" | "tooth-mcp-stdio")) {
         let config = args.next().map(PathBuf::from).context("missing hosted search configuration")?;
         anyhow::ensure!(args.next().is_none(), "unexpected hosted search arguments");
         return onexd::hosted_search::stdio(&config).await;

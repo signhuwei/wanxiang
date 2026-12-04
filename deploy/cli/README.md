@@ -14,6 +14,8 @@ Installed binaries live under `~/.onex-cli/versions/<version>`. The destination 
 
 Start `onexd` in one terminal and run `onex status` in another. Set the same absolute `ONEX_HOME` in both terminals to keep data and IPC separate from Desktop or another daemon. Set `ONEX_SERVER` to the server's `wss://…/v1/edge/ws` endpoint before starting `onexd`, then log in with `onex login --server https://… --tenant TENANT --username USER`. Stop the local daemon with `onex shutdown`. On Linux, credentials are memory-only and login is needed again after a daemon restart.
 
+Run `onex cave status` to see which Dongtian actions each assigned agent supports on this device. A configured skill is installed during managed launch. Delegated execution also requires authorization for that task. For the same fields in JSON, use `onex status`.
+
 ## Build
 
 Run on the target x64 platform with Python 3.8+, Rust/Cargo and the native linker. From the repository root:

@@ -143,6 +143,12 @@ pub enum Request {
         limit: u8,
         call_key: String,
     },
+    CaveProgress {
+        launch_id: String,
+        capability: String,
+        release_id: String,
+        cave_id: String,
+    },
     /// Upgrade the daemon only after active launches, artifact work and inference have finished.
     /// A rejected request leaves the process and its children untouched.
     ShutdownWhenIdle {
@@ -254,6 +260,25 @@ pub struct ManagedAgent {
     pub instance_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ArtifactProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cave_capabilities: Option<CaveCapabilities>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaveActionStatus {
+    Unavailable,
+    Configured,
+    Supported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaveCapabilities {
+    pub read_rules: CaveActionStatus,
+    pub call_tools: CaveActionStatus,
+    pub start_task: CaveActionStatus,
+    pub resume_session: CaveActionStatus,
+    pub append_session: CaveActionStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

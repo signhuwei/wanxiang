@@ -1,0 +1,42 @@
+import type { Hono } from 'hono';
+import { ApiError, field, json } from './api';
+import { deviceActor } from './device-actor';
+import { progressArtifactSha, progressTool } from './dongtian/tooth';
+import type { ManagementOptions } from './management';
+import { readPolicyHot } from './policy-data';
+import { strictObject } from './routing-http';
+import type { Store } from './store';
+import { hasToolArtifact } from './tool-releases';
+
+export function caveProgressRoute(app: Hono, store: Store, opts: ManagementOptions) {
+  app.post('/v1/edge/cave-progress', async c => {
+    const body = strictObject(await json(c),'body',['session_id','release_id','cave_id']);
+    const sessionId = field(body.session_id,'session_id');
+    const releaseId = field(body.release_id,'release_id');
+    const caveId = field(body.cave_id,'cave_id');
+    const {tenant,device,user} = deviceActor(store,c,opts.now());
+    const db = store.tenant(tenant);
+    const session = db.get<{agent:string; workspace_id:string|null}>(`SELECT agent,workspace_id FROM agent_sessions
+      WHERE id=? AND device_id=? AND user_id=? AND ended_at IS NULL`, [sessionId,device,user]);
+    if (!session?.workspace_id) throw new ApiError('not_found');
+    const policy = readPolicyHot(db,user);
+    if (!policy || !JSON.parse(policy.tool_release_ids_json).includes(releaseId)
+      || !JSON.parse(policy.allowed_agents_json).includes(session.agent)
+      || !progressTool.agents.includes(session.agent)) throw new ApiError('forbidden');
+    const release = store.system.get<{sha256:string;size:number}>(`SELECT sha256,size FROM tool_releases
+      WHERE id=? AND kind=? AND name=? AND version=? AND sha256=? AND status='published' AND delivery=?
+        AND ? IN (SELECT value FROM json_each(agents_json))`,
+    [releaseId,progressTool.kind,progressTool.name,progressTool.version,progressArtifactSha,progressTool.delivery,session.agent]);
+    if (!release || !hasToolArtifact(store,opts.dataDir,release)) throw new ApiError('forbidden');
+    const cave = db.get<{revision:number}>(`SELECT c.revision FROM caves c
+      JOIN cave_members m ON m.cave_id=c.id
+      JOIN cave_workspace_bindings b ON b.user_id=m.user_id AND b.cave_id=c.id
+      WHERE c.id=? AND m.user_id=? AND m.status IN ('member','creator') AND b.device_id=? AND b.workspace_id=?`,
+    [caveId,user,device,session.workspace_id]);
+    if (!cave) throw new ApiError('not_found');
+    const counts = db.all<{status:string;count:number}>(`SELECT status,count(*) AS count FROM member_tasks
+      WHERE cave_id=? AND (issuer_id=? OR assignee_id=?) GROUP BY status`, [caveId,user,user]);
+    c.header('Cache-Control','no-store');
+    return c.json({cave_id:caveId, revision:cave.revision, task_counts:Object.fromEntries(counts.map(r=>[r.status,r.count]))});
+  });
+}

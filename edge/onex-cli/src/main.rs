@@ -5,6 +5,7 @@
 //! onex run <claude-code|codex|kimi-code|deepseek-desktop|workbuddy|codex-desktop|claude-desktop> [--model <模型>] [--managed]   在当前目录启动指定 Agent
 //!   受管 Agent 由 onexd 按 Server 下发的发行目录选型、下载、校验、缓存后启动
 //! onex status
+//! onex cave status             查看本机各受管 Agent 的洞天能力与装配状态
 //! onex token <device_token>    调试用：直接交给 onexd 一个已有的 device_token，不落 Keychain
 //! onex logout    注销并让 onexd 退出；重新拉起后用新身份登录
 //! onex shutdown
@@ -21,7 +22,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use onex_core::ipc::{Request, SOCKET_NAME};
+use onex_core::ipc::{CaveActionStatus, CaveCapabilities, Request, SOCKET_NAME};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -42,6 +43,7 @@ const USAGE: &str = "usage:
   onex run <claude-code|codex|kimi-code|deepseek-desktop|workbuddy|codex-desktop|claude-desktop> [--model <模型>] [--managed]
   onex run codex --delegation <dlg_id> [--model <模型>]
   onex status
+  onex cave status
   onex token <device_token>
   onex logout
   onex shutdown
@@ -62,6 +64,14 @@ async fn main() -> Result<()> {
         }
         Some("login") => cmd_login(&args[1..]).await,
         Some("status") if args.len() == 1 => print_reply(call(&Request::Status).await?),
+        Some("cave") if args.len() == 2 && args[1] == "status" => {
+            let status = call(&Request::Status).await?;
+            if status["ok"] != true {
+                return print_reply(status);
+            }
+            println!("{}", cave_status(&status));
+            Ok(())
+        }
         Some("token") if args.len() == 2 => {
             print_reply(call(&Request::Login { token: args[1].clone(), server: None, device_id: None }).await?)
         }
@@ -71,6 +81,37 @@ async fn main() -> Result<()> {
         Some("run") if args.len() >= 2 => cmd_run(&args[1], &args[2..]).await,
         _ => bail!("{USAGE}"),
     }
+}
+
+fn cave_status(status: &Value) -> String {
+    if status["logged_in"] != true {
+        return "请先用 onex login 登录本机设备。".into();
+    }
+    if status["policy_blocked"] == true {
+        return "等待设备策略同步。".into();
+    }
+    let mut sections = Vec::new();
+    for agent in status["managed_agents"].as_array().into_iter().flatten() {
+        let (Some(id), Some(version)) = (agent["id"].as_str(), agent["version"].as_str()) else { continue };
+        let Ok(caps) = serde_json::from_value::<CaveCapabilities>(agent["cave_capabilities"].clone()) else { continue };
+        let mut lines = vec![format!("{id} · {version}")];
+        for (label, capability) in [
+            ("读取规则", caps.read_rules), ("调用洞天工具", caps.call_tools), ("启动委派任务", caps.start_task),
+            ("恢复原会话", caps.resume_session), ("向原会话追加消息", caps.append_session),
+        ] {
+            let value = match capability {
+                CaveActionStatus::Unavailable => "未提供",
+                CaveActionStatus::Configured => "已下发，启动时装配",
+                CaveActionStatus::Supported => "宿主支持，执行需派工授权",
+            };
+            lines.push(format!("  {label}  {value}"));
+        }
+        sections.push(lines.join("\n"));
+    }
+    if sections.is_empty() {
+        return "本机尚无洞天能力报告。请确认 Edge 版本，以及租户为本设备分配的 Agent 和能力包。".into();
+    }
+    sections.join("\n\n")
 }
 
 async fn cmd_shutdown_when_idle(pid: Option<&str>) -> Result<()> {
@@ -452,6 +493,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn cave_status_reports_only_assigned_hosts_and_handles_old_daemons() {
+        let mut status = serde_json::json!({"logged_in":true,"managed_agents":[
+            {"id":"codex","version":"0.164","cave_capabilities":{
+                "read_rules":"configured","call_tools":"unavailable","start_task":"supported",
+                "resume_session":"unavailable","append_session":"unavailable"}},
+            {"id":"workbuddy","version":"5"}]});
+        let report = cave_status(&status);
+        assert!(report.contains("codex · 0.164"));
+        assert!(report.contains("读取规则  已下发，启动时装配"));
+        assert!(report.contains("启动委派任务  宿主支持，执行需派工授权"));
+        assert!(!report.contains("workbuddy"));
+        status["policy_blocked"] = true.into();
+        assert_eq!(cave_status(&status), "等待设备策略同步。");
+        let old = serde_json::json!({"logged_in":true,"managed_agents":[{"id":"codex","version":"0.164"}]});
+        assert!(cave_status(&old).contains("尚无洞天能力报告"));
+    }
 
     #[test]
     fn each_known_agent_resolves_its_path_binary_name() {

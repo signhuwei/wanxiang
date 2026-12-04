@@ -320,6 +320,11 @@ function route() {
   openLoginTokenForm = null
   const hash = location.hash || '#/'
   const [pageHash, parameters] = hash.split('?')
+  const params = new URLSearchParams(parameters)
+  const caveTenant = (pageHash === '#/tenant/work' && params.get('view') === 'caves' ||
+    pageHash === '#/login' && params.get('next') === 'caves') ? params.get('tenant') : null
+  const caveDestination = caveTenant && '#/tenant/work?' + new URLSearchParams({view:'caves', tenant:caveTenant})
+  const caveLogin = caveTenant && '#/login?' + new URLSearchParams({next:'caves', tenant:caveTenant})
   app.textContent = ''
   renderTop(pageHash, lifecycle.signal)
   const ws = el('div', 'workspace')
@@ -342,7 +347,7 @@ function route() {
 
   if (pageHash === '#/login') {
     if (session) {
-      location.replace(defaultHash())
+      location.replace(caveDestination || defaultHash())
       return
     }
     const signal = lifecycle.signal
@@ -350,7 +355,7 @@ function route() {
     openLoginTokenForm = renderLogin(ws, {
       api,
       mockOn,
-      tenantPrefill: new URLSearchParams(parameters).get('tenant'),
+      tenantPrefill: params.get('tenant'),
       signal,
       setPendingToken: t => { pendingToken = t },
       onSession: s => {
@@ -358,14 +363,26 @@ function route() {
         session = s
         pendingToken = null
         sessionStore.save(s)
-        location.hash = defaultHash()
+        location.hash = caveDestination || defaultHash()
       }
     })
     return
   }
 
   if (!session) {
-    location.replace('#/login')
+    location.replace(caveLogin || '#/login')
+    return
+  }
+
+  if (caveTenant && session.tenant?.id !== caveTenant) {
+    const panel = el('div', 'login-panel')
+    panel.append(el('h1', null, '请登录 Desktop 所在租户'), el('p', 'muted',
+      '浏览器当前使用其他身份。登录目标租户后即可打开该租户的洞天。'))
+    const login = el('button', 'primary', '切换登录')
+    login.type = 'button'
+    login.onclick = () => signOut(caveLogin)
+    panel.append(login)
+    ws.append(panel)
     return
   }
 

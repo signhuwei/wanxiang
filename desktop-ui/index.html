@@ -19,7 +19,7 @@
     </div>
     <div class="workspace-tabs" id="workspace-tabs" role="tablist" aria-label="客户端页面" hidden>
       <button type="button" id="workspace-tab" role="tab" aria-selected="true" aria-controls="workspace-panel">启动</button>
-      <button type="button" id="tasks-tab" role="tab" aria-selected="false" aria-controls="tasks-panel" tabindex="-1">工作</button>
+      <button type="button" id="tasks-tab" role="tab" aria-selected="false" aria-controls="tasks-panel" tabindex="-1" hidden>工作</button>
     </div>
   </header>
   <div class="notice-slot"><p id="notice" role="status" aria-live="polite"></p></div>
@@ -28,7 +28,11 @@
       <div class="page-heading" id="page-heading"><h1 id="title">正在连接本机服务</h1></div>
       <div id="content"></div>
     </section>
-    <section id="tasks-panel" role="tabpanel" aria-labelledby="tasks-tab" tabindex="0" hidden></section>
+    <section id="tasks-panel" role="tabpanel" aria-labelledby="tasks-tab" tabindex="0" hidden>
+      <div class="cave-heading"><h1>洞天</h1><button type="button" id="open-cave-workspace">在浏览器打开洞天</button></div>
+      <h2 class="section-title">本机 Agent 能力</h2>
+      <div id="cave-hosts" class="agent-catalog"></div>
+    </section>
   </main>
   <footer class="diagnostics-footer" id="diagnostics-footer" hidden>
     <section class="diagnostics-body" id="diagnostics" aria-label="诊断信息" hidden>
