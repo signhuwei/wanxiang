@@ -319,6 +319,11 @@ async fn deepseek_accepts_images_on_verified_native_anthropic_routes() -> anyhow
 #[test]
 #[ignore = "requires the original local WorkBuddy DMG and the app mounted from it"]
 fn original_workbuddy_container_and_apple_signature_match_manifest() -> anyhow::Result<()> {
+    workbuddy_mac_qa_image().map(|_| ())
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn workbuddy_mac_qa_image() -> anyhow::Result<(AgentRelease, std::path::PathBuf)> {
     use sha2::{Digest, Sha256};
     let mut image = std::fs::File::open(std::env::var("ONEX_WORKBUDDY_QA_DMG")?)?;
     let mut hash = Sha256::new();
@@ -327,8 +332,8 @@ fn original_workbuddy_container_and_apple_signature_match_manifest() -> anyhow::
     let release = manifest_release("workbuddy", Some(&digest))?;
     anyhow::ensure!(bytes == release.size, "WorkBuddy container size differs from its manifest");
     let bundle = super::Bundle::candidate(&release).unwrap();
-    bundle.verify(Path::new(&std::env::var("ONEX_WORKBUDDY_QA_BUNDLE")?))?;
-    Ok(())
+    let entry = bundle.verify(Path::new(&std::env::var("ONEX_WORKBUDDY_QA_BUNDLE")?))?;
+    Ok((release, entry))
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1023,12 +1028,7 @@ async fn stop_original_windows_desktop(child: &mut tokio::process::Child) -> any
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "opens original WorkBuddy Windows GUI; set ONEX_WORKBUDDY_QA_INSTALLER and use a test WorkBuddy login"]
 async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Result<()> {
-    use crate::{
-        desktop_bundle::{Bundle, windows},
-        windows_desktop_job::DesktopJob,
-        windows_dsh_protocol::{Protocol, ProtocolGuard},
-        workbuddy_capture::Capture,
-    };
+    use crate::desktop_bundle::{Bundle, windows};
     use anyhow::{Context, ensure};
     use sha2::{Digest, Sha256};
 
@@ -1064,8 +1064,36 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
     release.sha256 = candidate.sha256.into();
     release.size = candidate.size;
     let payload = candidate.windows_payload().context("missing Windows payload")?;
-    let (state, addr, mut usage) = router_fixture(&release, None).await?;
+    let (state, addr, usage) = router_fixture(&release, None).await?;
     let entry = windows::install(&archive, &release.sha256, payload, &format!("http://{addr}"))?;
+    workbuddy_native_window_roundtrip(root, release, entry, state, addr, usage).await
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires official WorkBuddy DMG, test account, isolated GUI and saved workbuddy:// association"]
+async fn original_mac_workbuddy_native_prompt_roundtrip() -> anyhow::Result<()> {
+    let (release, entry) = workbuddy_mac_qa_image()?;
+    anyhow::ensure!(matches!(crate::workbuddy_turns::ModelBinding::desktop(&release.sha256),
+        crate::workbuddy_turns::ModelBinding::NativePrompt), "requires native prompt release");
+    let root = tempfile::Builder::new().prefix("onex-wb-qa-").tempdir_in("/private/tmp")?;
+    let (state, addr, usage) = router_fixture(&release, None).await?;
+    workbuddy_native_window_roundtrip(root, release, entry, state, addr, usage).await
+}
+
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(windows, target_arch = "x86_64")))]
+async fn workbuddy_native_window_roundtrip(
+    root: tempfile::TempDir,
+    release: AgentRelease,
+    entry: std::path::PathBuf,
+    state: Arc<State>,
+    addr: String,
+    mut usage: tokio::sync::mpsc::UnboundedReceiver<crate::router::UsageRecord>,
+) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use crate::workbuddy_capture::Capture;
+    #[cfg(windows)]
+    use crate::{windows_desktop_job::DesktopJob, windows_dsh_protocol::{Protocol, ProtocolGuard}};
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let token = crate::id::token();
@@ -1115,7 +1143,9 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
         request.model,
         crate::workbuddy_turns::ModelBinding::NativePrompt,
     ));
+    #[cfg(windows)]
     let mut protocol = ProtocolGuard::acquire(Protocol::WorkBuddy, &launch.program)?;
+    #[cfg(windows)]
     let job = DesktopJob::new()?;
     let stderr = root.path().join("workbuddy-stderr.log");
     let mut child = tokio::process::Command::new(&launch.program)
@@ -1128,6 +1158,7 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
         .stderr(std::fs::File::create(&stderr)?)
         .kill_on_drop(true)
         .spawn()?;
+    #[cfg(windows)]
     job.attach(&child)?;
     println!("WorkBuddy QA window process={}; root={}", child.id().unwrap(), root.path().display());
     let stop = tokio_util::sync::CancellationToken::new();
@@ -1135,9 +1166,10 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
     let result = async {
         println!("Use the WorkBuddy test account and submit ONEX-QA-A and ONEX-QA-B in two tasks.");
         let mut sessions = std::collections::BTreeSet::new();
+        let mut message_sessions = std::collections::BTreeSet::new();
         let mut total = 0;
         for prompt in ["ONEX-QA-A", "ONEX-QA-B"] {
-            tokio::time::timeout(Duration::from_secs(240), async {
+            let sid = tokio::time::timeout(Duration::from_secs(240), async {
                 loop {
                     while let Ok(record) = usage.try_recv() {
                         ensure!(record.cost_milli == 7, "unexpected WorkBuddy charge");
@@ -1167,6 +1199,7 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
             })
             .await
             .with_context(|| format!("timed out waiting for native prompt {prompt}, reply, and usage"))??;
+            ensure!(message_sessions.insert(sid), "WorkBuddy attached both prompts to one task");
             println!("WorkBuddy captured and metered {prompt}.");
         }
         ensure!(state.desktop_sessions.is_ready(&token), "WorkBuddy never registered a verified Hook");
@@ -1178,8 +1211,21 @@ async fn original_windows_workbuddy_window_and_model_roundtrip() -> anyhow::Resu
         Ok::<_, anyhow::Error>(())
     }
     .await;
+    #[cfg(windows)]
     let stopped = job.stop().await;
+    #[cfg(windows)]
     protocol.restore()?;
+    #[cfg(target_os = "macos")]
+    let stopped = async {
+        if let Some(pid) = child.id() {
+            // Let the original GUI shut down its vendor daemon and flush its private profile.
+            let _ = tokio::process::Command::new("/bin/kill").args(["-TERM", &pid.to_string()]).status().await?;
+            if tokio::time::timeout(Duration::from_secs(10), child.wait()).await.is_err() {
+                child.kill().await?;
+            }
+        }
+        Ok::<_, std::io::Error>(())
+    }.await;
     stop.cancel();
     capture_task.await?;
     state.desktop_sessions.stop(&token);

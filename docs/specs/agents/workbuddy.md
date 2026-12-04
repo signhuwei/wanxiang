@@ -77,6 +77,14 @@ v2 沿用 S3 的 JSONL 可见消息筛选规则。设备端回归覆盖按原生
 
 新版原厂启动时会清理旧 WorkBuddy 的 macOS 深链注册。本次在启动前记录了 `workbuddy://` 的 Bundle ID 和应用路径，关闭测试窗口并卸载镜像后重新登记原 OneX 5.3.8 副本，复核两项均已恢复。
 
+### 5.11.3 公开接口适配进展
+
+2026-12-04 腾讯 macOS arm64 默认更新源返回 `5.11.3.43806934`，腾讯更新日志另列 `5.12.2` 为灰度版。灰度包需按独立摘要复验。[默认更新源](https://www.workbuddy.cn/v2/update?platform=workbuddy-darwin-arm64) · [更新日志](https://www.workbuddy.cn/docs/workbuddy/Changelog)
+
+OneX 已为上述精确 DMG 增加候选适配，使用私有 profile 的自定义模型配置与原厂 `UserPromptSubmit`、`Stop` 命令 Hook，按原生会话及请求标识核对用量。原厂窗口通过 OneX 构造的启动配置运行，主进程日志出现 `[MainBootstrap] daemon ready`。模型配置使用独立的本机路由凭据。5.3.8 继续使用原有适配。[腾讯模型配置](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model) · [腾讯 Hook 文档](https://www.workbuddy.cn/docs/cli/hooks)
+
+Mac 双任务测试为 `original_mac_workbuddy_native_prompt_roundtrip`，须提供只读挂载的官方 DMG 和应用路径（环境变量同签名测试），并以 `ONEX_WORKBUDDY_QA_ONEXD` 指定本机构建的 Hook 程序。先记录原有 `workbuddy://` 关联并在测试后恢复。在原厂窗口登录测试账号，选择测试模型，在两个独立任务内分别发送 `ONEX-QA-A` 和 `ONEX-QA-B`。测试核对两个不同 OneX 会话的用户消息、原厂回答及本地租约支出。生产放行另需验证企业策略能锁定合约模型，及两个任务分别进入测试租户的 Server 账本。
+
 ## Windows x64 5.3.8 验收
 
 Windows Edge 从 SHA-256 固定的 NSIS 提取原厂 EXE 和 ASAR，并在启动前核对解包目录摘要。受管窗口使用私有 Windows 用户目录和独立的本地模型凭据。Server 仅向声明 WorkBuddy Windows 能力且获得有效合约的 x64 Edge 下发合格发行。

@@ -152,5 +152,19 @@
       "size": 137375653,
       "sha256": "b86f1352acdc2fe831f7b57c7d8cf95996dcf2e7dbdde70b618c116fb778c181"
     }
+  },
+  {
+    "agent": "workbuddy",
+    "version": "5.11.3",
+    "os": "darwin",
+    "arch": "arm64",
+    "size": 375366665,
+    "sha256": "f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639",
+    "name": "WorkBuddy.app",
+    "executable": "Contents/MacOS/Electron",
+    "identifier": "com.tencent.workbuddy.mac",
+    "team": "FN2V63AD2J",
+    "cdhash": "02e7205f7fdabd1b030694c8aedf3408cf49e39b",
+    "qualified": false
   }
 ]

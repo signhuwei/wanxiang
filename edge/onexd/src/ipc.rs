@@ -1484,7 +1484,7 @@ async fn start_desktop(
     if let Some(bearer) = request.model_bearer
         && !ipc.state.workbuddy_turns.start(
             request.token, bearer, request.owner, &release.id, request.model,
-            crate::workbuddy_turns::ModelBinding::desktop(),
+            crate::workbuddy_turns::ModelBinding::desktop(&release.sha256),
         )
     {
         let _ = crate::launch::finish(&ctx.home, &launch.launch_id);

@@ -197,7 +197,11 @@ pub(crate) fn prepare(
                     );
                     app
                 };
-                let api_key = if cfg!(windows) { model_bearer } else { "${ONEX_WORKBUDDY_SESSION_MODEL_TOKEN}" };
+                let native_prompt = matches!(
+                    crate::workbuddy_turns::ModelBinding::desktop(release_sha256),
+                    crate::workbuddy_turns::ModelBinding::NativePrompt
+                );
+                let api_key = if native_prompt { model_bearer } else { "${ONEX_WORKBUDDY_SESSION_MODEL_TOKEN}" };
                 let mut choices = vec![request.model];
                 for name in request.model_choices {
                     if !choices.contains(&name.as_str()) { choices.push(name.as_str()); }
@@ -221,7 +225,7 @@ pub(crate) fn prepare(
                 launch::write_private(&credential, request.token.as_bytes())?;
                 let policy_json = json!({
                         "origin":origin, "workspace":workspace, "config":path_text(&config)?, "model":request.model,
-                        "models":choices, "nativePromptBilling":cfg!(windows),
+                        "models":choices, "nativePromptBilling":native_prompt,
                         "privateHome":path_text(&home.canonicalize()?)?, "credential":path_text(&credential)?,
                         "skills":path_text(&tools.skills)?, "mcp":path_text(&mcp)?
                 });
@@ -263,7 +267,7 @@ pub(crate) fn prepare(
                 env.insert("WORKBUDDY_USER_DATA_DIR".into(), path_text(&data)?);
                 env.insert("WORKBUDDY_CLI_PREWARM_POOL_SIZE".into(), "0".into());
                 #[cfg(not(windows))]
-                {
+                if !native_prompt {
                     env.insert("ONEX_WORKBUDDY_POLICY".into(), path_text(&policy)?);
                     let adapter = run.join("workbuddy.cjs");
                     launch::write_private(&adapter, include_bytes!("desktop_adapters/workbuddy.cjs"))?;
@@ -738,6 +742,15 @@ mod tests {
         assert_ne!(next.runtime.as_ref().unwrap().path(), runtime);
         drop(prepared);
         assert!(!runtime.exists());
+
+        let native = prepare(&request, "f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639", None).unwrap();
+        assert!(!native.launch.env.contains_key("NODE_OPTIONS"));
+        assert!(!native.launch.run_dir.join("workbuddy.cjs").exists());
+        assert_eq!(read_json(&native.launch.run_dir.join("workbuddy-policy.json"))["nativePromptBilling"], true);
+        let native_models = read_json(&native.launch.config_dir.join("models.json"));
+        assert_eq!(native_models["models"][0]["apiKey"], request.model_bearer.unwrap());
+        assert_eq!(native_models["availableModels"], json!([request.model]));
+        assert!(!native_models.to_string().contains(request.token));
 
         let override_file = workspace.join(".codebuddy/models.json");
         launch::private_dir(override_file.parent().unwrap()).unwrap();

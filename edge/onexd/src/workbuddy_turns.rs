@@ -94,8 +94,13 @@ pub(crate) enum ModelBinding {
 }
 
 impl ModelBinding {
-    pub(crate) fn desktop() -> Self {
-        if cfg!(windows) { Self::NativePrompt } else { Self::Sidecar }
+    pub(crate) fn desktop(release_sha256: &str) -> Self {
+        // The 5.11.3 Apple Silicon client uses the native prompt hook and custom model configuration.
+        if cfg!(windows) || release_sha256 == "f3b99997b0aebfe22af4f8c0070b37946b9f839b51cf9510eb6a97c9e45aa639" {
+            Self::NativePrompt
+        } else {
+            Self::Sidecar
+        }
     }
 }
 
