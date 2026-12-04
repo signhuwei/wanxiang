@@ -1,0 +1,26 @@
+{
+  "date": "2026-12-04",
+  "platform": "darwin/arm64",
+  "command": "bun --no-env-file tests/e2e/member-work/portability/progress.ts <agent>",
+  "environment": "isolated OneX Server, member, onexd, native CLI and loopback model",
+  "tooth": { "version": "1.1.0", "sha256": "57f97364fc66ac1f156cce3a968036783046e696142d8340315dc9cefe96c671" },
+  "tool": "mcp__onex_dongtian__cave_progress",
+  "runs": [
+    {
+      "agent": "claude-code", "version": "2.1.116", "sha256": "4ecfb5b5c30585d0a3d5b5ef802a39804ddc33a63012ee0d4aee4d4e3db46eb4",
+      "bound_workspace_revision": 2, "task_counts": {}, "revoked_running_call_denied": true
+    },
+    {
+      "agent": "claude-code", "version": "2.1.311", "sha256": "85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161",
+      "bound_workspace_revision": 2, "task_counts": {}, "revoked_running_call_denied": true
+    },
+    {
+      "agent": "codex", "version": "0.164.0", "sha256": "d8990e3ee7acfbc26f91265b12a1a83f0fee40d0e0f8f1f40a37d4ec21f499cf",
+      "bound_workspace_revision": 2, "task_counts": {}, "revoked_running_call_denied": true
+    },
+    {
+      "agent": "kimi-code", "version": "2.3.0", "sha256": "33eb2b6201ec4864daba89f57e4913126b483fdbe22d70411691ef7dbfca190d",
+      "bound_workspace_revision": 2, "task_counts": {}, "revoked_running_call_denied": true
+    }
+  ]
+}

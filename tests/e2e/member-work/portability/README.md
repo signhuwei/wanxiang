@@ -1,5 +1,11 @@
 # 洞天技能在原生 Agent 中的验收
 
+## 1.1.0 受管原生会话中的洞天进度查询
+
+在 Apple Silicon Mac 配置 `ONEX_POC_DAEMON` 和对应的原厂可执行文件 `ONEX_POC_CLAUDE`、`ONEX_POC_CODEX` 或 `ONEX_POC_KIMI`。在仓库根目录执行 `bun --no-env-file tests/e2e/member-work/portability/progress.ts <agent>`，参数可选 `claude-code`、`codex`、`kimi-code`。
+
+每次运行单独创建测试租户并发布、签发同一份 Tooth。第一个原生会话登记本机目录，成员从正式 API 将目录绑定到评审洞天。第二个会话原生调用 `cave_progress`，回环上游收到工具返回的洞天标识、修订和本人任务计数。在同一会话两次调用之间撤销签发，第二次调用返回拒绝。无交互测试为 Claude 和 Codex 显式批准这一只读工具。已验四个原厂发行的 SHA-256 及各自回执见[进度验收结果](progress-observed.json)。
+
 ## Codex CLI 标准插件安装
 
 从仓库根目录运行 `ONEX_POC_CODEX=/absolute/path/to/codex python3 tests/e2e/member-work/portability/codex-plugin.py`。脚本在独立用户目录中创建本地市场，用原生 CLI 安装标准插件 1.0.0，经 app-server 查技能名称和启用状态，卸载后重新查询。该用例覆盖独立插件消费，无需 OneX 租户或模型。[Codex 结果及官方 schema 校验](codex-plugin-observed.json)
@@ -28,4 +34,15 @@ bun --no-env-file tests/e2e/member-work/portability/kimi.ts
 
 OpenCode 和 Hermes 的试验从相同的 [MCP 声明](mcp.json) 和 [只读工具](../../linux-mcp/probe.py) 生成各自的临时宿主配置。再装入同一份洞天技能和独立观察插件，核对原厂工具返回、hook 和移除效果。OpenCode 使用回环模型，Hermes 直接调用宿主工具分发器。两条链均在 OneX 正式纳管之外。[OpenCode 脚本](opencode.ts) · [OpenCode 回执](opencode-observed.json) · [Hermes 脚本](hermes.py) · [Hermes 回执](hermes-observed.json)
 
-WorkBuddy 本机安装与合格版本不符，DeepSeek Harness Desktop 当次缺少固定版安装包。具体版本、探测方法和未验证项列在[桌面回执](desktop-observed.json)。
+早期 WorkBuddy 5.3.3 与 DeepSeek 适配器检查见[桌面回执](desktop-observed.json)。后续在本机 Edge 缓存找到 WorkBuddy 5.3.8 与 Claude Desktop 6.28899.6，均通过 macOS 严格签名校验。Claude 的 DMG 和引擎 2.1.330 符合固定摘要。两者的原厂 GUI 仍待验证洞天技能和业务工具。Codex Desktop 的本机版本为 26.1123.92249，目标版本为 26.1117.41037。
+
+## DeepSeek Harness Desktop 的技能和 stdio MCP
+
+在 Apple Silicon Mac 运行以下命令。脚本只读挂载固定版 DMG，校验完整摘要、原厂签名和签名团队，在临时用户目录启动原厂窗口。Cordis 观察插件为真实工作区创建会话，从原厂目录发现洞天，按该会话的默认预设读取完整技能正文，再经原生工具服务调用只读 stdio MCP。移除两个组件后重新启动，使用同一个临时用户目录核查两项都已消失。
+
+```sh
+ONEX_DEEPSEEK_QA_DMG=/absolute/path/to/deepseek-0.2.1-rc.3.dmg \
+python3 tests/e2e/member-work/portability/deepseek.py
+```
+
+这一实验使用与 OpenCode 和 Hermes 相同的独立 Python 探针。后续生产验收需从成员的受管 GUI 会话通过正式洞天进度 MCP 取得绑定工作区的修订，并在撤权后验证存活进程的新请求被拒绝。[原厂 GUI 回执](deepseek-observed.json) · [Harness 技能服务](https://deepseek-harness.github.io/deepseek-harness/en/reference/subsystems/skills) · [Harness 工具服务](https://deepseek-harness.github.io/deepseek-harness/en/reference/subsystems/tools)

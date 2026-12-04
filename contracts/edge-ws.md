@@ -58,7 +58,7 @@ onexd 的本机 `status` 应答可以在 `managed_agents[]` 中返回 `cave_capa
 | 字段 | 动作与状态含义 |
 | --- | --- |
 | `read_rules` | `configured` 表示本次策略为普通受管启动配置了第一方洞天技能。1.0.0 允许 Claude Code、Codex，1.0.1 增加 Kimi Code。 |
-| `call_tools` | `configured` 表示本次策略为普通启动配置了 1.1.0 提供的洞天进度 MCP。每次读取仍须有符合成员和工作空间范围的授权。 |
+| `call_tools` | `configured` 表示 1.1.0 的洞天进度 MCP 已为该普通启动配置。onexd 核对宿主平台、架构、版本和原厂可执行制品摘要。每次读取须有符合成员和工作空间范围的授权。 |
 | `start_task` | `supported` 表示此宿主版本与平台在原生新会话上已完成受管委派验收。本轮已有 macOS arm64 的 Codex 0.164.0 回执。启动时仍须验证任务、设备、工作目录、模型和预算。 |
 | `resume_session`、`append_session` | 分别表示 OneX 恢复指定原生会话，以及向指定活动会话追加输入的能力。 |
 

@@ -96,7 +96,7 @@ fn cave_status(status: &Value) -> String {
         let Ok(caps) = serde_json::from_value::<CaveCapabilities>(agent["cave_capabilities"].clone()) else { continue };
         let mut lines = vec![format!("{id} · {version}")];
         for (label, capability) in [
-            ("读取规则", caps.read_rules), ("调用洞天工具", caps.call_tools), ("启动委派任务", caps.start_task),
+            ("读取规则", caps.read_rules), ("查询洞天进度", caps.call_tools), ("启动委派任务", caps.start_task),
             ("恢复原会话", caps.resume_session), ("向原会话追加消息", caps.append_session),
         ] {
             let value = match capability {

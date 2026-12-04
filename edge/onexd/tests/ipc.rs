@@ -362,6 +362,7 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
     let dir = tempfile::tempdir().unwrap();
     let (state, mut client, _shutdown) = start(dir.path(), None).await;
     let hosts = [("claude-code", "2.1.116"), ("codex", "0.164.0"), ("kimi-code", "2.3.0")];
+    let qualified: Vec<Value> = serde_json::from_str(include_str!("../src/cave_qualifications.json")).unwrap();
     let os = onex_core::ipc::os_name();
     let arch = onex_core::ipc::arch_name();
     let tool: ToolRelease = serde_json::from_value(json!({
@@ -376,7 +377,9 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
         cfg.tools.push(tool.clone());
         cfg.agents = hosts.iter().map(|&(agent, version)| AgentRelease {
             id: agent.into(), agent: agent.into(), version: version.into(), os: os.into(), arch: arch.into(),
-            url: format!("/v1/edge/agent-artifacts/{agent}"), sha256: "a".repeat(64), size: 1024,
+            url: format!("/v1/edge/agent-artifacts/{agent}"),
+            sha256: qualified.iter().find(|row| row["agent"] == agent).unwrap()["sha256"].as_str().unwrap().into(),
+            size: 1024,
         }).collect();
     }
     let status_cmd = r#"{"cmd":"status"}"#;
@@ -423,10 +426,15 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
     let status = client.call(status_cmd).await;
     for (host, _) in hosts {
         let actions = caps(&status, host).unwrap();
-        assert_eq!(actions["call_tools"], "configured", "{host}");
+        let qualified = (os, arch) == ("darwin", "arm64") && host != "codex"; // Codex was downgraded above.
+        assert_eq!(actions["call_tools"], if qualified { "configured" } else { "unavailable" }, "{host}");
         assert_eq!(actions["resume_session"], "unavailable", "{host}");
         assert_eq!(actions["append_session"], "unavailable", "{host}");
     }
+    state.config.write().unwrap().agents[0].sha256 = "a".repeat(64);
+    let changed = caps(&client.call(status_cmd).await, "claude-code").unwrap();
+    assert_eq!(changed["read_rules"], "configured");
+    assert_eq!(changed["call_tools"], "unavailable");
     state.config.write().unwrap().tools.clear();
     assert!(hidden(&client.call(status_cmd).await));
 }

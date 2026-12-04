@@ -1128,6 +1128,11 @@ export const openapi = {
     '/v1/caves/{id}/workspaces': {post:write(object({workspace_id:workspaceId}),caveDetail,'update',true)},
     '/v1/caves/{id}/template': {post:write(object({template:caveTemplate,revision}),caveDetail,'update',true)},
     '/v1/cave-creation-rule': {get:detailOf(caveRule,false),post:write(object({revision,enabled:boolean}),caveRule,'update')},
+    '/v1/edge/cave-progress': {post: {summary:'查询当前受管会话所在工作空间的洞天进度',
+      security:[{DeviceToken:[]}], requestBody:requestBody({...object({release_id:toolId,session_id:text,cave_id:caveId}),additionalProperties:false}),
+      responses:{...status,404:error('会话未登记或该工作空间未绑定到可见洞天'),
+        200:response('洞天配置修订及本人参与的任务数量',object({cave_id:caveId,revision,
+          task_counts:{...object({assigned:sequence,working:sequence,submitted:sequence,accepted:sequence},[]),additionalProperties:false}}))}}},
     '/v1/member-tasks': {
       get: listOf(memberTaskSummary, [caveFilter,{ name: 'box', in: 'query', schema: { ...text, enum: ['inbox', 'sent'] } }]),
       post: write(object({ assignee_id: text, title: memberTaskTitle, description: memberTaskDescription,cave_id:caveId },

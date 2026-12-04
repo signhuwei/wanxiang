@@ -754,14 +754,22 @@ async fn cave_progress(ipc: &Ipc, launch_id: &str, capability: &str, release: &s
         biased;
         _ = stop.cancelled() => return err("forbidden","受管启动已结束"),
         _ = ipc.shutdown.cancelled() => return err("forbidden","设备连接已结束"),
-        response = crate::cave_progress::forward(&ctx.http,origin,&token,release,&session,cave) => response,
+        response = crate::cave_progress::forward(origin,&token,release,&session,cave) => response,
     };
     match result {
         Ok((reqwest::StatusCode::OK, progress)) if progress["cave_id"] == cave && progress["revision"].is_u64() && progress["task_counts"].is_object() =>
             json!({"ok":true,"progress":progress}),
         Ok((reqwest::StatusCode::NOT_FOUND,_)) => err("not_found","当前会话对应的工作空间中找不到该洞天"),
         Ok((reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::UNAUTHORIZED,_)) => err("forbidden","当前没有查询洞天的权限"),
-        _ => err("unavailable","OneX 服务当前无法返回洞天进度"),
+        Ok((status, _)) => {
+            warn!(http_status = status.as_u16(), "unexpected cave progress response");
+            err("unavailable", "OneX 服务当前无法返回洞天进度")
+        }
+        Err(error) => {
+            let stage = if error.is::<reqwest::Error>() { "transport" } else { "response" };
+            warn!(stage, "cave progress request failed");
+            err("unavailable", "OneX 服务当前无法返回洞天进度")
+        }
     }
 }
 
@@ -1202,7 +1210,8 @@ async fn launch(
                 capability: &access.capability,
                 releases: &search_releases,
             });
-            let progress = tool_releases.iter().find(|r| crate::cave_progress::is_release(r)).map(|r| crate::hosted_search::McpConfig {
+            let progress_host = approved.as_ref().and_then(crate::cave_capabilities::qualification).is_some_and(|host| host.progress);
+            let progress = tool_releases.iter().find(|r| progress_host && crate::cave_progress::is_release(r)).map(|r| crate::hosted_search::McpConfig {
                 socket: socket.into(), launch_id: l.launch_id.clone(), release_id: r.id.clone(), name: r.name.clone(),
                 capability: crate::id::token(), mode: crate::hosted_search::McpMode::CaveProgress,
             });

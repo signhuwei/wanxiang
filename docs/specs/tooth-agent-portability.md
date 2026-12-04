@@ -9,7 +9,7 @@
 | Claude Code CLI | skill、stdio MCP、macOS hook、HTTP 搜索 | 2.1.116 在 Mac 产生私人来源会话。本轮在隔离租户签发 1.0.1 后，原生斜杠命令将洞天技能正文送入模型请求。撤权后的新启动移除了该插件。早期 P13 实验还通过洞天 MCP 派发过复核。 |
 | Codex CLI | skill、stdio MCP、HTTP 搜索 | 0.164.0 在 Mac 完成受管委派、用量回传与签收。本轮另用原生插件市场安装标准包，通过 `skills/list` 查到已启用技能，卸载后消失。Ubuntu x64 有独立的真实 Tooth MCP 发现、调用和撤权记录。 |
 | Kimi Code CLI | skill、stdio MCP、HTTP 搜索 | 2.3.0 在 Mac 的 1.0.0 对照中未获得洞天技能。显式签发 1.0.1 后，原生 Kimi 发现技能并通过自己的 Skill 工具加载完整正文。撤权后新启动不再收到该技能。 |
-| DeepSeek Harness Desktop | skill、stdio MCP | 目录覆盖 macOS arm64 与 Windows x64，须匹配原厂发行和设备声明。上轮未以该 GUI 验洞天。 |
+| DeepSeek Harness Desktop | skill、stdio MCP | macOS arm64 固定原厂 GUI 已发现并读出洞天技能，从宿主调用独立 stdio MCP。移除后新启动同时撤去两项。Windows 和受管洞天进度需单独验收。[回执](../../tests/e2e/member-work/portability/deepseek-observed.json) |
 | WorkBuddy | skill、stdio MCP、macOS hook | 本目录限 macOS arm64。另有原厂 GUI 基础纳管证据。 |
 | Codex Desktop | skill、stdio MCP | 本目录限 macOS arm64。CLI 的委派回执不能作为桌面版的回执。 |
 | Claude Desktop | skill、stdio MCP、macOS hook | 本目录限 macOS arm64。桌面原生工具发现和洞天操作需要独立回执。 |
@@ -30,7 +30,7 @@
 
 | 原厂宿主 | 把技能和工具交给宿主 | hook、插件与会话控制 | OneX 当前能承诺什么 |
 | --- | --- | --- | --- |
-| DeepSeek Harness Desktop | 受管适配器准备私有技能目录，并将 stdio MCP 转成原生 client 配置。 | Harness 开发接口有 Cordis 插件与拦截点。OneX 对这个桌面宿主公布 skill、MCP。原生 Desktop、Harness 引擎与单独的 CLI 各自需要版本证据。 | 已有 macOS arm64、Windows x64 的目标约束。仓库有固定 Mac 原厂 GUI 列出合成技能的用例，未取得本版洞天四类组件的 GUI 回执。[Harness 配置](https://deepseek-harness.github.io/deepseek-harness/en/reference/config-catalog) · [原生插件 API](https://deepseek-harness.github.io/deepseek-harness/en/reference/cookbook/extension-cookbook) |
+| DeepSeek Harness Desktop | 受管适配器准备私有技能目录，并将 stdio MCP 转成原生 client 配置。 | Harness 开发接口有 Cordis 插件与拦截点。OneX 对这个桌面宿主公布 skill、MCP。原生 Desktop、Harness 引擎与单独的 CLI 各自需要版本证据。 | 固定版 Mac GUI 的真实会话目录已列出洞天，原生技能服务读取正文后比对摘要，原生工具服务调用 stdio 取得随机挑战值。生产验收仍需关联成员、设备、工作区和撤权。[GUI 回执](../../tests/e2e/member-work/portability/deepseek-observed.json) · [Harness 配置](https://deepseek-harness.github.io/deepseek-harness/en/reference/config-catalog) · [原生插件 API](https://deepseek-harness.github.io/deepseek-harness/en/reference/cookbook/extension-cookbook) |
 | WorkBuddy Desktop | OneX macOS arm64 适配器可装配技能、stdio MCP 和 PostToolUse。 | 厂商插件可包含 Skill、MCP、Hook 等，宿主版本和生命周期影响加载。OneX 目录中没有通用 WorkBuddy 原生插件发行种类。 | 既有资格为 5.3.8。本机 5.3.3 安装未通过严格签名校验，其内置引擎在空配置和技能配置下均只完成 ACP 初始化，新会话请求超时。此项没有取得技能发现回执。[原厂桌面插件](https://www.workbuddy.cn/docs/workbuddy/Plugins) · [OneX 宿主目录](../../server/src/tool-targets.json) |
 | OpenCode 1.19.6 | macOS arm64 的原厂 CLI 从隔离目录发现同一技能，原生 skill 工具读出正文，并通过 stdio MCP 实际调用 `identify(nonce)`。 | 在装有原厂对应版本插件 SDK 的环境中，JS 插件实际收到了读技能和调用 MCP 各自的 before/after。用原生 SID 续接后能读回工具结果。 | 被测版本加载技能还依赖 ripgrep。OneX 尚未登记该受管宿主。[原生回执](../../tests/e2e/member-work/portability/opencode-observed.json) · [技能](https://opencode.ai/v1/docs/skills/) · [MCP](https://opencode.ai/v1/docs/mcp-servers/) · [插件](https://opencode.ai/v1/docs/plugins/) |
 | NousResearch Hermes Agent 0.11.0 | 原厂客户端在私有 profile 的 skills 目录加载相同正文，通过自己的 MCP 工具注册表实际调用同一 `identify(nonce)`。 | 该版原生插件列表未识别整个标准包。拆出技能并登记 `mcp_servers` 后可用。另装 `plugin.yaml` 声明的 Python 插件后，工具分发器实际触发了一次 `post_tool_call`。厂商新文档另列 Agent Plugins 1.0 支持子集。 | 已证原生组件可用及新进程移除效果。OneX 尚未登记该受管宿主。更换 Hermes 版本后可重新验证整包直装。[原生回执](../../tests/e2e/member-work/portability/hermes-observed.json) · [官方插件规范](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins) |
@@ -55,6 +55,8 @@ OpenCode 和 Hermes 的正式纳管还需要 onexd 宿主适配器。次序是�
 MCP 的协议修订、传输和授权分别记录。工具发现成功后须做一次带输入的调用，并核验返回值与来源身份。支持某个版本的 stdio 无从证明远端传输、另一修订或全部 MCP 能力也可用。[MCP 传输](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports) · [协议版本](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) · [MCP Registry 包描述](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/server-json/generic-server-json.md) · [MCPB](https://blog.modelcontextprotocol.io/posts/2025-11-20-adopting-mcpb/)
 
 ## 并行验收
+
+洞天 1.1.0 的进度查询已接入正式成员数据。Edge 在受管启动时核对宿主发行的系统、架构、版本与摘要，使用同一份 Tooth 工具描述装配本机 stdio MCP。每次调用由 Server 核对当期签发、会话归属和洞天工作空间绑定，返回配置修订及本人参与的任务状态计数。Desktop 的“工作”和 `onex cave status` 可按宿主查看已配置的动作。“已配置”表示下次受管启动会装配，实际请求还要取得上述业务授权。[HTTP 接口](../../contracts/http-api.md) · [原厂宿主资格记录](../../edge/onexd/src/cave_qualifications.json)
 
 - **三个 CLI**使用同一份技能原文和同一项只读 MCP 业务操作。逐个验证平台签发、受管安装、原生发现、查询同一洞天的预期修订、撤权后的新调用与重新启动。对可执行任务的宿主另验结果、用量和签收。记录 Agent 版本、系统、制品摘要、调用及回执。
 - **四个桌面宿主**各从已取得资格的原厂 GUI 版本进入，分别验证技能发现、工具调用与权限提示。只有明确支持 hook 的组合才测 hook，Windows 单列。对只支持读取或手动进入的端，按已通过的动作展示。

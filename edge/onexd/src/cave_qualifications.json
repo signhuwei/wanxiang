@@ -1,0 +1,22 @@
+[
+  {
+    "agent": "claude-code", "version": "2.1.116", "os": "darwin", "arch": "arm64",
+    "sha256": "4ecfb5b5c30585d0a3d5b5ef802a39804ddc33a63012ee0d4aee4d4e3db46eb4",
+    "progress": true, "delegation": false
+  },
+  {
+    "agent": "claude-code", "version": "2.1.311", "os": "darwin", "arch": "arm64",
+    "sha256": "85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161",
+    "progress": true, "delegation": false
+  },
+  {
+    "agent": "codex", "version": "0.164.0", "os": "darwin", "arch": "arm64",
+    "sha256": "d8990e3ee7acfbc26f91265b12a1a83f0fee40d0e0f8f1f40a37d4ec21f499cf",
+    "progress": true, "delegation": true
+  },
+  {
+    "agent": "kimi-code", "version": "2.3.0", "os": "darwin", "arch": "arm64",
+    "sha256": "33eb2b6201ec4864daba89f57e4913126b483fdbe22d70411691ef7dbfca190d",
+    "progress": true, "delegation": false
+  }
+]

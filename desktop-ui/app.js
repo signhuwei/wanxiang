@@ -536,7 +536,7 @@ function renderMessages() {
 
 const workspaceTabs=['workspace','tasks']
 let selectedWorkspace='workspace'
-const caveActions={read_rules:'读取规则',call_tools:'调用洞天工具',start_task:'启动委派任务',resume_session:'恢复原会话',append_session:'向原会话追加消息'}
+const caveActions={read_rules:'读取规则',call_tools:'查询洞天进度',start_task:'启动委派任务',resume_session:'恢复原会话',append_session:'向原会话追加消息'}
 const caveStates={configured:'已下发，启动时装配',supported:'宿主支持，执行需派工授权',unavailable:'未提供'}
 let caveHostsKey=''
 function paintCaveHosts(agents) {

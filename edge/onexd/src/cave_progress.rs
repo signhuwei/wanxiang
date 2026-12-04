@@ -27,12 +27,15 @@ pub(crate) fn tools() -> Value {
     json!({"tools":[{"name":DESCRIPTOR["tool"],"description":DESCRIPTOR["description"],"inputSchema":DESCRIPTOR["inputSchema"]}]})
 }
 
-pub(crate) async fn forward(client: &reqwest::Client, origin: &str, token: &str, release: &str, session: &str, cave: &str)
+pub(crate) async fn forward(origin: &str, token: &str, release: &str, session: &str, cave: &str)
     -> anyhow::Result<(reqwest::StatusCode, Value)> {
+    // Device control operations use the configured OneX origin directly.
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
     let mut reply = client.post(format!("{origin}/v1/edge/cave-progress")).bearer_auth(token)
         .timeout(std::time::Duration::from_secs(8))
         .json(&json!({"session_id":session,"release_id":release,"cave_id":cave})).send().await?;
     let status = reply.status();
+    if !status.is_success() { return Ok((status, Value::Null)); }
     let mut body = Vec::new();
     while let Some(chunk) = reply.chunk().await? {
         anyhow::ensure!(body.len() + chunk.len() <= 16 * 1024, "oversized cave progress response");

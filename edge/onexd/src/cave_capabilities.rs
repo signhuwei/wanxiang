@@ -1,9 +1,28 @@
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use onex_core::ipc::{CaveActionStatus, CaveCapabilities};
 use onex_core::ws::{AgentRelease, ToolRelease};
 use serde::Deserialize;
+
+#[derive(Deserialize)]
+pub(crate) struct Qualification {
+    agent: String,
+    version: String,
+    os: String,
+    arch: String,
+    sha256: String,
+    pub(crate) progress: bool,
+    delegation: bool,
+}
+
+pub(crate) fn qualification(host: &AgentRelease) -> Option<&'static Qualification> {
+    static HOSTS: LazyLock<Vec<Qualification>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("cave_qualifications.json")).expect("native Dongtian host qualifications")
+    });
+    HOSTS.iter().find(|row| row.agent == host.agent && row.version == host.version && row.os == host.os
+        && row.arch == host.arch && row.sha256.eq_ignore_ascii_case(&host.sha256))
+}
 
 #[derive(Deserialize)]
 struct LegacySkill {
@@ -40,14 +59,11 @@ pub(crate) fn for_host(host: &AgentRelease, tools: &[ToolRelease]) -> Option<Cav
     }
     // The native turn identity and final answer were verified together for this release.
     // Older Codex executables may lack the metadata needed to charge and accept a task.
-    let qualified_delegation = matches!(
-        (host.agent.as_str(), host.version.as_str(), host.os.as_str(), host.arch.as_str()),
-        ("codex", "0.164.0", "darwin", "arm64")
-    );
+    let host_actions = qualification(host);
     Some(CaveCapabilities {
         read_rules: Configured,
-        call_tools: if progress { Configured } else { Unavailable },
-        start_task: if qualified_delegation { Supported } else { Unavailable },
+        call_tools: if progress && host_actions.is_some_and(|host| host.progress) { Configured } else { Unavailable },
+        start_task: if host_actions.is_some_and(|host| host.delegation) { Supported } else { Unavailable },
         resume_session: Unavailable,
         append_session: Unavailable,
     })

@@ -152,6 +152,8 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 | POST `/caves/:id/template` | 创建者提交 `{template,revision}` 并按返回的修订继续操作。沿用洞天 ID、成员、材料和已有任务。评审模板开放新的双人任务，讨论及个人模板可继续查阅或完成已有任务。 |
 | GET、POST `/cave-creation-rule` | 本人可读或以 `{enabled,revision}` 设置“签收独立任务时创建私人评审洞天”。默认关闭。签收事务核对当期包授权，生效时记录规则修订、来源任务和新洞天。原任务保持其参与者范围。 |
 
+1.1.0 在原有规则基础上增加 `cave-progress.json`，声明只读工具 `cave_progress`。用 `bun server/src/dongtian/tooth.ts --with-progress --release-metadata` 生成发行登记信息，用 `bun server/src/dongtian/tooth.ts --with-progress` 生成制品。管理员在合约中选择这次发行后，Edge 会为通过实测的宿主版本装配 stdio 工具。已有 1.0.x 签发继续使用原有内容。
+
 受管会话的 `POST /v1/edge/cave-progress` 使用设备凭据，输入为 `{release_id,session_id,cave_id}`。Server 逐次核对活动设备、会话所有者、宿主、当期签发的 1.1.0 进度组件，以及该成员已加入的洞天与该会话工作空间的绑定。成功返回 `{cave_id,revision,task_counts}`。修订为洞天配置修订，任务数量按当前成员参与的任务状态实时统计。凭据无效返回 401，撤权返回 403，会话未就绪、未加入或当前位置无绑定返回 404。响应没有会话正文、任务标题和路径。
 
 成员显式分享摘录时，`source` 为 `{session_id,seq,excerpt}`。Server 核对本人会话、当期 `session.share`、原始消息已确认且未过期、摘录是其中连续原文，最长 2048 字符。系统注入和工具结果不能充当来源。共享的是独立保存的摘录，其读取逐次审计。留存期与原会话独立。

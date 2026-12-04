@@ -1,0 +1,22 @@
+{
+  "observed_on": "2026-12-04",
+  "platform": "darwin/arm64",
+  "scope": "Original signed GUI, isolated native profile, shared read-only stdio probe, no production entitlement or model turn",
+  "host": "deepseek-desktop",
+  "version": "0.2.1-rc.3",
+  "image_sha256": "0c2217c2c9110d0b5104af8eb4df55f214239405d079d0a83e30080ce1cbd1e1",
+  "skill_body_sha256": "8795a34052a47bf6183c1beb963e820c823ab33e1eab943f12f587ddab3886d6",
+  "probe_sha256": "cbc047e934e034b98a8ebd7209b3f8f28146b09ddf03f8416bcbd888c8edc863",
+  "included": {
+    "listed": true,
+    "read": true,
+    "tool": "mcp__onexport__identify",
+    "matched": true
+  },
+  "removed": {
+    "listed": false,
+    "read": false,
+    "tool": null,
+    "matched": false
+  }
+}
