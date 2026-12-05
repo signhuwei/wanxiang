@@ -1787,6 +1787,9 @@ fn status(ipc: &Ipc) -> Status {
         })
         .unwrap_or_default();
     Status {
+        lntn_enabled: logged_in && !policy_blocked
+            && policy.as_ref().is_some_and(|p| p.lntn_granted == Some(true))
+            && onex_core::lntn::is_initialized(),
         agent_cache,
         ws_last_error: conn.last_error.as_ref().map(|(r, _)| r.clone()),
         ws_last_error_at: conn.last_error.as_ref().map(|(_, at)| format_ms(*at)),

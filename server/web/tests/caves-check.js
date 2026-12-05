@@ -8,7 +8,7 @@ import { createServer } from '../../src/server.ts'
 import { MemoryPresence } from '../../src/presence.ts'
 import { seedTenant } from '../../src/seed.ts'
 import { seedWorkMember } from '../../test/member-work-fixture.ts'
-import { enableCavePackage } from '../../test/cave-package-fixture.ts'
+import { enableCavePackage, enableLntnPackage } from '../../test/cave-package-fixture.ts'
 import { connectDeviceSocket } from '../../test/routing-ws-fixture.ts'
 
 const dir = await mkdtemp(join(tmpdir(), 'onex-caves-browser-')), codes = new Map(), errors = []
@@ -42,10 +42,11 @@ try {
         { seq:2, session_id, kind:'user_message', at, payload:{ content:text } }
       ] })
       assert.equal((await edge.nextOf('events_ack')).ack_seq, 2)
+      return { device, session_id }
     } finally { edge.close() }
   }
   await seedEdge(author, 'darwin', privateText + '。' + shared)
-  await seedEdge(reader, 'linux', '执行人私有')
+  const linux = await seedEdge(reader, 'linux', '执行人私有')
   browser = await chromium.launch({ channel:'chrome', args:['--disable-gpu', '--no-proxy-server'] })
   async function signIn(member, fromDesktop = false) {
     const context = await browser.newContext({ baseURL: service.server.url.href })
@@ -67,12 +68,12 @@ try {
     return page
   }
   const issuer = await signIn(author)
-  await button(issuer, '派发任务').waitFor()
   await issuer.waitForLoadState('networkidle')
+  assert.equal(await button(issuer, '派发任务').count(), 0)
   assert.equal(await button(issuer, '洞天').count(), 0)
   await post('auth/code', { target: owner })
   const platform = await post('auth/login', { target: owner, kind:'web', code:codes.get(owner) })
-  await enableCavePackage(service, tenantId, platform.token)
+  await enableLntnPackage(service, tenantId, platform.token)
   const desktopMember = await signIn(reader, true)
   await button(desktopMember, '创建洞天').waitFor()
   await desktopMember.goto('/#/tenant/work?view=caves&tenant=ten_other')
@@ -119,6 +120,7 @@ try {
   await worker.getByRole('row', {name:/本周评审/}).click()
   await button(worker, '接受邀请').waitFor()
   assert.equal(await pane(worker).getByText(shared).count(), 0)
+  assert.equal(await button(worker, '读取跨端消息').count(), 0)
   await button(worker, '接受邀请').click()
   await pane(worker).getByText(shared, {exact:true}).waitFor()
   assert.equal(await pane(worker).getByText(privateText).count(), 0)
@@ -128,8 +130,38 @@ try {
   assert.match(await workspaces.innerText(), /review-linux/)
   assert.doesNotMatch(await workspaces.innerText(), /review-darwin/)
   await workspaces.selectOption({index:1})
+  const bindingReply = worker.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/workspaces'))
   await button(worker, '绑定执行位置').click()
+  const boundCave = await (await bindingReply).json()
   await pane(worker).locator('li').filter({hasText:'review-linux'}).waitFor()
+
+  const socket = connectDeviceSocket(service.server.url.href.replace(/^http:/, 'ws:') + 'v1/edge/ws', linux.device.device_token)
+  try {
+    await socket.hello({os:'linux', arch:'x64'})
+    const at = new Date().toISOString(), session_id = linux.session_id
+    const messages = Array.from({length:21}, (_, i) => ({
+      seq:4+i, session_id, kind:'user_message', at, payload:{content:'设备留言 ' + (i+1)}
+    }))
+    socket.send({type:'events', id:crypto.randomUUID(), batch:[
+      {seq:3, session_id, kind:'session_resume', at, payload:{workspace:{root_hash:'b'.repeat(64), work_id:boundCave.id}}},
+      ...messages
+    ]})
+    assert.equal((await socket.nextOf('events_ack')).ack_seq, 24)
+  } finally { socket.close() }
+  const reads = () => service.store.tenant(tenantId).get(
+    "SELECT count(*) AS n FROM audit WHERE target=? AND action='observe.work.events.read'", [boundCave.id]).n
+  assert.equal(reads(), 0)
+  await button(worker, '读取跨端消息').click()
+  await pane(worker).getByText('设备留言 20', {exact:true}).waitFor()
+  assert.equal(await pane(worker).getByText('设备留言 21', {exact:true}).count(), 0)
+  assert.equal(reads(), 1)
+  await button(worker, '读取下一页消息').click()
+  await pane(worker).getByText('设备留言 21', {exact:true}).waitFor()
+  assert.equal(reads(), 2)
+  await button(issuer, '读取跨端消息').click()
+  await pane(issuer).getByText('暂无可读消息', {exact:true}).waitFor()
+  assert.equal(await pane(issuer).getByText('设备留言 1', {exact:true}).count(), 0)
+  assert.equal(reads(), 3)
   await button(issuer, '任务与交付').click()
   await button(issuer, '派发任务').click()
   await issuer.getByLabel('接收人', {exact:true}).selectOption(reader.id)
@@ -220,6 +252,11 @@ try {
   await button(issuer, '创建洞天').waitFor()
   assert.equal(await button(issuer, '继续待确认的创建').count(), 0)
   assert.equal(await issuer.getByText('只属于甲的私人计划').count(), 0)
+  // Legacy-only recipients retain the original detail view and cannot read this feed.
+  await enableCavePackage(service, tenantId, platform.token)
+  await issuer.getByRole('row', {name:/本周评审/}).click()
+  await pane(issuer).getByText(shared, {exact:true}).waitFor()
+  assert.equal(await button(issuer, '读取跨端消息').count(), 0)
   assert.deepEqual(errors, [])
   console.log('Signed Tooth, excerpts, stable retries, invitations, workspace binding, receipts, rules, empty web creation and offline draft privacy passed.')
 } finally {

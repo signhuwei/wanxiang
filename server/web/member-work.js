@@ -28,7 +28,7 @@ function input(tag, name, limit) {
   return node
 }
 
-export function recipientPicker(host, api, signal, { caveId, label = '接收人' } = {}) {
+export function recipientPicker(host, api, signal, { caveId, label = '接收人', dispatch = false } = {}) {
   const search = el('input')
   search.type = 'search'
   const select = el('select')
@@ -57,10 +57,15 @@ export function recipientPicker(host, api, signal, { caveId, label = '接收人'
     search.setAttribute('aria-busy', 'true')
     try {
       const page = await api.get(base + '/recipients', {
-        params: { cave_id: caveId, q: search.value.trim(), cursor: append ? cursor : null, limit: 30 }, signal: local
+        params: { cave_id: caveId, purpose:dispatch ? 'dispatch' : null, q: search.value.trim(), cursor: append ? cursor : null, limit: 30 }, signal: local
       })
       if (local.aborted) return
-      for (const member of page.items) select.add(new Option(member.name + ' · ' + member.id, member.id))
+      for (const member of page.items) {
+        const eligible = !dispatch || member.actions.includes('receive_task')
+        const option = new Option(member.name + ' · ' + member.id + (eligible ? '' : '（未获灵通接单资格）'), member.id)
+        option.disabled = !eligible
+        select.add(option)
+      }
       cursor = page.next_cursor
       select.disabled = select.options.length === 1
       message.textContent = select.disabled ? '没有符合条件的成员' : ''
@@ -92,11 +97,13 @@ function createTask(pane, api, signal, onSaved, caveId) {
   const fields = el('div', 'form-grid')
   const notice = el('p', 'notice error')
   notice.setAttribute('role', 'alert')
-  const recipient = recipientPicker(fields, api, signal, { caveId })
+  const recipient = recipientPicker(fields, api, signal, { caveId, dispatch:true })
   const title = input('input', 'title', 160)
   const description = input('textarea', 'description', 4096)
   fields.append(inputField('标题', title, true), inputField('任务说明', description, true))
-  pane.body.append(notice, fields)
+  const scope = el('p', 'muted')
+  scope.textContent = '接收人会看到这里填写的标题和任务说明。任务仅对你和接收人可见。'
+  pane.body.append(notice, fields, scope)
   const send = writeTask(api, signal)
   const submit = button('派发任务', async () => {
     if (!recipient.value || !title.value.trim()) {

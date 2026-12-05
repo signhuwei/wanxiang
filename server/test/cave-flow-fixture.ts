@@ -8,7 +8,7 @@ import { seedTenant } from '../src/seed';
 import { createServer } from '../src/server';
 import { seedWorkMember } from './member-work-fixture';
 import { openLinuxGuest } from '../../tests/e2e/member-work/cave-linux/client';
-import { enableCavePackage } from './cave-package-fixture';
+import { enableCavePackage, enableLntnPackage } from './cave-package-fixture';
 import { connectDeviceSocket } from './routing-ws-fixture';
 
 // Real Server, authenticated device WS and browser HTTP endpoints. Agent events are synthetic.
@@ -74,10 +74,10 @@ export async function caveFlowFixture() {
   try {
     const owner='cave-owner@example.test';
     const {tenantId} = await seedTenant(service.store,{target:owner,platformAdmin:true});
-    async function enable() {
+    async function enable(name: 'lntn' | 'onex-dongtian' = 'onex-dongtian') {
       await call('auth/code',202,undefined,{target:owner});
       const platform=await call('auth/login',200,undefined,{target:owner,kind:'web',code:codes.get(owner)});
-      const release=await enableCavePackage(service,tenantId,platform.token);
+      const release=await (name === 'lntn' ? enableLntnPackage : enableCavePackage)(service,tenantId,platform.token);
       return {release,platformToken:platform.token as string};
     }
     return { tenantId, call, member, report, close, enable, get store(){ return service.store; }, get url(){ return service.server.url; },

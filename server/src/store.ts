@@ -119,7 +119,7 @@ export class Store {
   readonly system: QueuedDatabase;
   private readonly tenants = new Map<string, QueuedDatabase>();
 
-  constructor(private readonly dir: string, private readonly capacity: number, readonly artifactGatewayEnabled = false) {
+  constructor(readonly dir: string, private readonly capacity: number, readonly artifactGatewayEnabled = false) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.system = new QueuedDatabase(join(dir, 'system.sqlite'), 'system');
   }

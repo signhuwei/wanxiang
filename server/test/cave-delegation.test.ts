@@ -7,7 +7,7 @@ test('cave delegation is pinned to the accepting member, device and canonical ex
   try {
     const { call, tenantId } = f;
     const owner = await f.member('issuer',tenantId), worker = await f.member('executor',tenantId);
-    await f.enable();
+    await f.enable('lntn');
     const db = f.store.tenant(tenantId);
     const device = await call('devices',201,worker.token,{name:'work',os:'linux',arch:'x64'});
     const otherDevice = await call('devices',201,worker.token,{name:'other',os:'linux',arch:'x64'});

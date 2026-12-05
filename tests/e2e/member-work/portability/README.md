@@ -1,5 +1,21 @@
 # 洞天技能在原生 Agent 中的验收
 
+## 灵通 1.0.0 原生进度与撤权
+
+2026-12-05 在 Apple Silicon Mac 使用此分支构建的 `onexd`、官方 Codex CLI 0.164.0 和本机回环模型，在隔离租户中通过 Tooth 正式接口发布并签发 `lntn@1.0.0`。测试以 APFS clone 预置原厂 CLI 的下载缓存，Edge 启动时复核其摘要。灵通制品从设备授权的下载端点装配。第一个原生会话登记项目目录，测试成员将其绑定到洞天。第二个原生会话调用 `mcp__onex_dongtian__cave_progress` 返回预期修订 2 和本人任务计数。撤回签发后，同一会话的下一次调用被拒。宿主使用已有 MCP 服务名，以兼容既有工具调用。
+
+| 项目 | 本次记录 |
+| --- | --- |
+| 灵通发行 SHA-256 | `82fca04cfd4e127a30aff928a361abf3e512e3d38bbd67ea12f5b1b2b8eb75f7` |
+| Codex CLI SHA-256 | `d8990e3ee7acfbc26f91265b12a1a83f0fee40d0e0f8f1f40a37d4ec21f499cf` |
+| 执行范围 | 单机真实原生 CLI、开发版 daemon、隔离 Server、回环模型；使用当前工作目录的精确绑定 |
+
+在 macOS arm64 配置本次源码构建的 `ONEX_POC_DAEMON` 和上述原厂可执行文件 `ONEX_POC_CODEX`，在仓库根目录执行以下命令。成功时输出发行版本、双方摘要、原生工具名、洞天修订以及撤权结果。
+
+```sh
+bun --no-env-file tests/e2e/member-work/portability/progress.ts codex --lntn
+```
+
 ## 1.1.0 受管原生会话中的洞天进度查询
 
 在 Apple Silicon Mac 配置 `ONEX_POC_DAEMON` 和对应的原厂可执行文件 `ONEX_POC_CLAUDE`、`ONEX_POC_CODEX` 或 `ONEX_POC_KIMI`。在仓库根目录执行 `bun --no-env-file tests/e2e/member-work/portability/progress.ts <agent>`，参数可选 `claude-code`、`codex`、`kimi-code`。

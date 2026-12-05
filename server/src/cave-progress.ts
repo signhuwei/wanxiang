@@ -1,7 +1,9 @@
 import type { Hono } from 'hono';
 import { ApiError, field, json } from './api';
 import { deviceActor } from './device-actor';
-import { progressArtifactSha, progressTool } from './dongtian/tooth';
+import { progressWorkspace } from './lntn/work-attribution';
+import { lntnTool } from './lntn/tooth';
+import { isProgressSkill, type IssuedSkill } from './cave-package';
 import type { ManagementOptions } from './management';
 import { readPolicyHot } from './policy-data';
 import { strictObject } from './routing-http';
@@ -21,18 +23,21 @@ export function caveProgressRoute(app: Hono, store: Store, opts: ManagementOptio
     if (!session?.workspace_id) throw new ApiError('not_found');
     const policy = readPolicyHot(db,user);
     if (!policy || !JSON.parse(policy.tool_release_ids_json).includes(releaseId)
-      || !JSON.parse(policy.allowed_agents_json).includes(session.agent)
-      || !progressTool.agents.includes(session.agent)) throw new ApiError('forbidden');
-    const release = store.system.get<{sha256:string;size:number}>(`SELECT sha256,size FROM tool_releases
-      WHERE id=? AND kind=? AND name=? AND version=? AND sha256=? AND status='published' AND delivery=?
+      || !JSON.parse(policy.allowed_agents_json).includes(session.agent)) throw new ApiError('forbidden');
+    const release = store.system.get<IssuedSkill>(`SELECT name,version,sha256,size,delivery,agents_json FROM tool_releases
+      WHERE id=? AND kind='skill' AND status='published' AND delivery IS NOT NULL
         AND ? IN (SELECT value FROM json_each(agents_json))`,
-    [releaseId,progressTool.kind,progressTool.name,progressTool.version,progressArtifactSha,progressTool.delivery,session.agent]);
-    if (!release || !hasToolArtifact(store,opts.dataDir,release)) throw new ApiError('forbidden');
+    [releaseId,session.agent]);
+    if (!release || !isProgressSkill(release,session.agent) || !hasToolArtifact(store,opts.dataDir,release)) throw new ApiError('forbidden');
+    const workspace = release.name === lntnTool.name
+      ? progressWorkspace(db,sessionId,caveId,user)
+      : session.workspace_id;
+    if (!workspace) throw new ApiError('not_found');
     const cave = db.get<{revision:number}>(`SELECT c.revision FROM caves c
       JOIN cave_members m ON m.cave_id=c.id
       JOIN cave_workspace_bindings b ON b.user_id=m.user_id AND b.cave_id=c.id
       WHERE c.id=? AND m.user_id=? AND m.status IN ('member','creator') AND b.device_id=? AND b.workspace_id=?`,
-    [caveId,user,device,session.workspace_id]);
+    [caveId,user,device,workspace]);
     if (!cave) throw new ApiError('not_found');
     const counts = db.all<{status:string;count:number}>(`SELECT status,count(*) AS count FROM member_tasks
       WHERE cave_id=? AND (issuer_id=? OR assignee_id=?) GROUP BY status`, [caveId,user,user]);

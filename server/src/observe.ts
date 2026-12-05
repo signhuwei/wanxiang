@@ -1,3 +1,4 @@
+import { hasLntnPackage } from './cave-package';
 import { purgeExpiredContent,sessionPermissions } from './session-governance';
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
@@ -175,6 +176,42 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
         ...(grants.share&&actor.userId===row.user_id?['share']:[])] : readable;
       return { ...row, actions: has_target ? [...actions, 'reassign_workspace'] : actions };
     }), n));
+  });
+
+  app.get('/v1/observe/work/:id/events', async c => {
+    const { db } = reader(c, true);
+    const work = field(c.req.param('id'), 'work_id');
+    const p = pagination(c);
+    const page = await db.write(sql => {
+      const actor = reader(c, true);
+      if (!hasLntnPackage(store, store.dir, sql, actor.userId)) throw new ApiError('forbidden');
+      if (!sql.get("SELECT 1 FROM cave_members WHERE cave_id=? AND user_id=? AND status IN ('member','creator')",
+        [work, actor.userId])) throw new ApiError('not_found');
+      const scope = scoped(actor.scope, 's.user_id');
+      const at = iso(now());
+      // Work membership never widens a session's content permissions. Apply scope,
+      // sharing and retention before counting or paging across devices.
+      const from = `FROM session_event_work w JOIN session_events e USING(device_id,seq)
+        JOIN agent_sessions s ON s.id=e.session_id
+        JOIN ingest_cursors i ON i.device_id=e.device_id AND e.seq<=i.ack_seq
+        LEFT JOIN policy_effective policy ON policy.scope='member' AND policy.subject_id=s.user_id
+        WHERE w.work_id=? AND s.content_purged_at IS NULL
+          AND coalesce(julianday(s.ended_at)+json_extract(json_extract(policy.document_json,'$.hot.runtime_rules_json'),
+            '$."session.retention_days"')>julianday(?),1)
+          AND ((1 ${scope.sql}) OR (json_extract(json_extract(policy.document_json,'$.hot.runtime_rules_json'),
+            '$."session.share"')=1 AND EXISTS (SELECT 1 FROM session_shares WHERE session_id=s.id AND recipient=?)))
+          AND instr(lower(e.kind),lower(?))>0`;
+      const params = [work, at, ...scope.params, actor.userId, p.query];
+      const { n } = sql.get<{n:number}>(`SELECT count(*) AS n ${from}`, params)!;
+      const rows = sql.all<{payload_json:string} & Record<string, unknown>>(`SELECT w.work_id,e.device_id,
+        e.seq,e.session_id,e.kind,e.at,e.payload_json ${from} ORDER BY e.at,e.device_id,e.seq LIMIT ? OFFSET ?`,
+        [...params,p.limit,p.offset]);
+      sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES (?,?,?,?,?,?)',
+        ['aud_'+ulid(),actor.userId,'observe.work.events.read',work,JSON.stringify({count:rows.length,offset:p.offset}),at]);
+      return p.page(rows.map(({payload_json,...row}) => ({...row,payload:JSON.parse(payload_json),actions:readable})), n);
+    });
+    c.header('Cache-Control','no-store');
+    return c.json(page);
   });
 
   app.get('/v1/observe/sessions/:id/events', async (c) => {

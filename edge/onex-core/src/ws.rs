@@ -217,6 +217,8 @@ pub struct BalanceRouting {
 /// Whitelisted, non-executable projection shared with the local status API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PolicySummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lntn_granted: Option<bool>,
     pub abi: u32,
     pub tenant_id: String,
     pub user_id: String,

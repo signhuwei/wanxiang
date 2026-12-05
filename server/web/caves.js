@@ -3,6 +3,7 @@ import { button, detailPanel, el } from './panel.js'
 import { inputField } from './policy-controls.js'
 import { idempotencyKey } from './idempotency.js'
 import { formatDateTime } from './format.js'
+import { eventText } from './observation.js'
 import { memberWorkPage, recipientPicker } from './member-work.js'
 import { caveSource, pagedChoice } from './cave-source.js'
 import { pendingCaveDraft, saveCaveDraft, dropCaveDraft } from './cave-draft.js'
@@ -112,6 +113,41 @@ function creationForm(pane, api, session, signal, saved, existing, rescan) {
   pane.foot.replaceChildren(submit)
 }
 
+function workMessages(host, api, signal, caveId) {
+  const list = el('div'), status = el('p', 'muted')
+  status.setAttribute('role', 'status')
+  const labels = { user_message: '用户', assistant_message: '助手', system_message: '系统' }
+  let cursor
+  const read = button('读取跨端消息', async () => {
+    read.disabled = true
+    status.textContent = '正在读取消息…'
+    try {
+      const page = await api.get('/observe/work/' + encodeURIComponent(caveId) + '/events', {
+        params: { q: 'message', limit: 20, cursor }, signal
+      })
+      if (signal.aborted) return
+      const rows = page.items.map(item => {
+        const row = el('article', 'message')
+        row.append(el('header', 'message-meta', [labels[item.kind] || item.kind, formatDateTime(item.at), item.device_id, item.session_id].join(' · ')),
+          el('div', 'message-body', eventText(item)))
+        return row
+      })
+      list.replaceChildren(...rows)
+      status.textContent = page.total ? '本页 ' + rows.length + ' 条，共 ' + page.total + ' 条可读消息' : '暂无可读消息'
+      cursor = page.next_cursor
+      read.textContent = cursor ? '读取下一页消息' : '重新读取跨端消息'
+    } catch (error) {
+      if (signal.aborted) return
+      status.textContent = error.message
+      if ([401,403,404].includes(error.status)) {
+        list.replaceChildren()
+        read.hidden = true
+      }
+    } finally { read.disabled = false }
+  })
+  host.append(el('h3', null, '跨端消息'), read, status, list)
+}
+
 function caveDetail(pane, api, signal, cave, saved, tasks) {
   pane.setTitle(cave.title)
   const notice = el('p', 'notice')
@@ -200,6 +236,7 @@ function caveDetail(pane, api, signal, cave, saved, tasks) {
       }))
     }
   }
+  if (allowed('read_work_events')) workMessages(pane.body, api, signal, cave.id)
   if (allowed('read_tasks')) pane.foot.append(button('任务与交付', () => tasks(cave), 'primary'))
 }
 

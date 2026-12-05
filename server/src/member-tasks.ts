@@ -1,7 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
-import { hasCavePackage, requireTaskCave } from './cave-package';
+import { hasCavePackage, hasLntnPackage, requireTaskCave } from './cave-package';
 import { onStandaloneTaskAccepted } from './cave-creation-rule';
 import { caveTemplates } from './dongtian/tooth';
 import { decodeMemberBundle } from './member-task-bundle';
@@ -143,7 +143,10 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
     const rows = db.all<{id: string; revision: number}>(`SELECT user_id AS id,revision FROM members WHERE ${where}
       ORDER BY user_id LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
     const names = memberNames(store, rows.map(row => row.id));
-    return c.json(p.page(rows.map(row => ({...row, name: names.get(row.id) ?? row.id, actions: []})), n));
+    const dispatch = c.req.query('purpose') === 'dispatch';
+    if (dispatch && !hasLntnPackage(store,opts.dataDir,db,userId)) throw new ApiError('forbidden');
+    return c.json(p.page(rows.map(row => ({...row, name: names.get(row.id) ?? row.id,
+      actions: dispatch && hasLntnPackage(store,opts.dataDir,db,row.id) ? ['receive_task'] : []})), n));
   });
   app.get(base, (c) => {
     const { db, userId } = tenantActor(store, c, opts.now());
@@ -167,7 +170,7 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
     const rows = db.all<Omit<Task,'description'>>(`SELECT ${taskColumns},${bothActive} ${taskSource}
       WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
     const names = memberNames(store, rows.flatMap(row => [row.issuer_id,row.assignee_id]));
-    const allowed = !cave || canCreateInCave(db,cave);
+    const allowed = hasLntnPackage(store,opts.dataDir,db,userId) && (!cave || canCreateInCave(db,cave));
     return c.json(p.page(rows.map(row => summary(row, userId, names)), n, allowed ? ['create_member_task'] : []));
   });
   app.get(base + '/:id', (c) => {
@@ -214,6 +217,7 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
           applyCommand(sql, task, action, body, userId, timestamp);
           if (action === 'accept') onStandaloneTaskAccepted(sql,store,opts.dataDir,task,timestamp);
         } else {
+          if (!hasLntnPackage(store,opts.dataDir,sql,userId)) throw new ApiError('forbidden');
           const assignee = field(body.assignee_id, 'assignee_id');
           if (assignee === userId) invalid('assignee_id');
           if (!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [assignee])) throw new ApiError('not_found');
@@ -222,6 +226,7 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
             requireTaskCave(store, opts.dataDir, sql, cave, userId);
             requireTaskCave(store, opts.dataDir, sql, cave, assignee);
           }
+          if (!hasLntnPackage(store,opts.dataDir,sql,assignee)) throw new ApiError('forbidden',{reason:'recipient_lntn_required'});
           const replay = op.read(sql);
           if (replay) return replay;
           if (cave && !canCreateInCave(sql,cave)) throw new ApiError('forbidden');

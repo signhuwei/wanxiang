@@ -7,6 +7,7 @@ edition.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile = "3"
 tokio = { workspace = true, features = ["net", "io-util", "time", "sync"] }
 
 [target.'cfg(unix)'.dependencies]

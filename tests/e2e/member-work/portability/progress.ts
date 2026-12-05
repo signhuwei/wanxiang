@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { lntnArtifact, lntnArtifactSha, lntnTool } from '../../../../server/src/lntn/tooth';
 import { progressArtifact, progressArtifactSha, progressTool } from '../../../../server/src/dongtian/tooth';
 import { startFakeUpstream } from '../../fake-upstream/index';
 import { foundation, ipc, until } from '../../workspace-return';
 
 // Native host, signed production-format Tooth, real member APIs, loopback model.
 const agent = process.argv[2];
+const useLntn = process.argv.includes('--lntn');
+const tool = useLntn ? lntnTool : progressTool;
+const artifact = useLntn ? lntnArtifact : progressArtifact;
+const artifactSha = useLntn ? lntnArtifactSha : progressArtifactSha;
 assert(agent === 'claude-code' || agent === 'kimi-code' || agent === 'codex');
 assert.equal(process.platform + '/' + process.arch, 'darwin/arm64');
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'onex-progress-')));
@@ -42,11 +47,19 @@ try {
   }});
   cleanup.push(() => proxy.stop(true));
   const f = await foundation(root,proxy.url.origin,cleanup,[agent]);
-  const draft = await f.api('/platform/tool-releases',f.platformToken,progressTool);
+  // Clone the large native executable into the offline cache. onexd still verifies the digest
+  // at launch, and retrieves the actual Tooth skill through the authorized download endpoint.
+  const [device] = readdirSync(join(f.home,'devices'));
+  assert(device);
+  const host = f.cli[0]!;
+  const cache = join(f.home,'devices',device,'agents',agent,'releases',host.sha256);
+  mkdirSync(cache,{recursive:true});
+  copyFileSync(join(root,'server','agent-artifacts',host.sha256),join(cache,agent),constants.COPYFILE_FICLONE_FORCE);
+  const draft = await f.api('/platform/tool-releases',f.platformToken,tool);
   const path = '/platform/tool-releases/'+draft.id;
-  const upload = await f.api(path+'/artifact?revision='+draft.revision,f.platformToken,progressArtifact,'PUT');
+  const upload = await f.api(path+'/artifact?revision='+draft.revision,f.platformToken,artifact,'PUT');
   const release = await f.api(path+'/publish',f.platformToken,{revision:upload.revision});
-  assert.equal(release.sha256,progressArtifactSha);
+  assert.equal(release.sha256,artifactSha);
   await f.sign([release.id]);
   await f.login();
   cleanup.push(() => ipc(f.home,{cmd:'logout'}));
@@ -115,7 +128,7 @@ try {
   };
   await runNative('Query progress for the current shared work using the available MCP tool.');
   assert.equal(step,3,'both native tool calls returned');
-  console.log(JSON.stringify({agent:f.cli[0],platform:'darwin/arm64',release:progressTool.version,sha256:release.sha256,
+  console.log(JSON.stringify({agent:f.cli[0],platform:'darwin/arm64',package:tool.name,release:tool.version,sha256:release.sha256,
     native_tool:toolName,revision:bound.revision,workspace_bound:true,revoked_running_call_denied:true}));
 } catch (error) {
   const logs=join(root,'edge/logs');

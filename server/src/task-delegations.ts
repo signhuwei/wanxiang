@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import { readContract } from './capability-data';
-import { requireTaskCave } from './cave-package';
+import { hasLntnPackage, requireTaskCave } from './cave-package';
 import { readCaveContext } from './caves';
 import { hash, iso } from './credentials';
 import { deviceActor } from './device-actor';
@@ -34,13 +34,13 @@ function amounts(sql: Reader, id: string): Amounts {
     FROM task_request_holds WHERE delegation_id=?`, [id])!;
 }
 
-function wire(sql: Reader, grant: Grant, task: Work, user: string) {
+function wire(sql: Reader, grant: Grant, task: Work, user: string, canLaunch: boolean) {
   const totals = amounts(sql, grant.id);
   const active = !grant.stopped_at;
   const actions = [];
   if (active && task.both_active) {
     actions.push('stop');
-    if (task.assignee_id === user && !grant.device_id) actions.push('launch');
+    if (canLaunch && !grant.device_id) actions.push('launch');
   }
   const result = sql.get<{sha256:string;created_at:string}>('SELECT sha256,created_at FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
   if (result) actions.push('read_result');
@@ -52,11 +52,7 @@ function wire(sql: Reader, grant: Grant, task: Work, user: string) {
 function scope(sql: Reader, user: string) {
   return readPolicyHot(sql,user) ?? readContract(sql);
 }
-function mayDelegate(sql: Reader, task: Work, user: string) {
-  const contract = scope(sql,user);
-  return task.both_active && task.assignee_id === user && task.status === 'working' && contract
-    && JSON.parse(contract.allowed_agents_json).includes('codex');
-}
+
 
 function grantById(sql: Reader, id: string) {
   const grant = sql.get<Grant>('SELECT * FROM task_delegations WHERE id=?', [id]);
@@ -77,6 +73,12 @@ function requireBoundWorkspace(sql: Reader, cave: string | null, grant: Grant, u
 }
 
 export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOptions) {
+  function mayDelegate(sql: Reader, task: Work, user: string) {
+    const contract = scope(sql,user);
+    return task.both_active && task.assignee_id === user && task.status === 'working' && contract
+      && JSON.parse(contract.allowed_agents_json).includes('codex')
+      && hasLntnPackage(store,opts.dataDir,sql,user);
+  }
   app.get(base, c => {
     const actor = tenantActor(store,c,opts.now());
     const task = work(actor.db,c.req.param('id'),actor.userId);
@@ -85,9 +87,10 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
     const total = actor.db.get<{n:number}>('SELECT count(*) n FROM task_delegations WHERE task_id=?',[task.id])!.n;
     const rows = actor.db.all<Grant>('SELECT * FROM task_delegations WHERE task_id=? ORDER BY id DESC LIMIT ? OFFSET ?',
       [task.id,p.limit,p.offset]);
-    const canCreate = mayDelegate(actor.db,task,actor.userId)
+    const canLaunch = !!mayDelegate(actor.db,task,actor.userId);
+    const canCreate = canLaunch
       && !actor.db.get('SELECT 1 FROM task_delegations WHERE task_id=? AND stopped_at IS NULL',[task.id]);
-    return c.json({...p.page(rows.map(row => wire(actor.db,row,task,actor.userId)),total,canCreate ? ['delegate'] : []), revision:task.revision});
+    return c.json({...p.page(rows.map(row => wire(actor.db,row,task,actor.userId,canLaunch)),total,canCreate ? ['delegate'] : []), revision:task.revision});
   });
 
   function memberCommand(stop: boolean) {
@@ -128,7 +131,7 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
         sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
           ['aud_'+ulid(),userId,stop?'member_task.delegation.stop':'member_task.delegation.create',task.id,
             JSON.stringify({delegation_id:grant.id,budget_milli:grant.budget_milli}),stamp]);
-        return op.complete(sql,{status:stop?200:201,payload:wire(sql,grantById(sql,grant.id),task,userId)});
+        return op.complete(sql,{status:stop?200:201,payload:wire(sql,grantById(sql,grant.id),task,userId,!stop)});
       });
     };
   }

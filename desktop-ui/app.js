@@ -596,13 +596,14 @@ function paintCaveHosts(agents) {
 function paintWorkspaceTabs() {
   const ready=state?.phase==='ready'
   const agents=ready?state.agents.filter(agent=>agent.cave_capabilities):[]
+  const enabled=ready && state.lntn_enabled === true
   const tasksTab=$('tasks-tab')
-  const returnFocus=!agents.length&&(document.activeElement===tasksTab||$('tasks-panel').contains(document.activeElement))
+  const returnFocus=!enabled&&(document.activeElement===tasksTab||$('tasks-panel').contains(document.activeElement))
   $('workspace-tabs').hidden=!ready
-  tasksTab.hidden=!agents.length
+  tasksTab.hidden=!enabled
   $('open-cave-workspace').disabled=demo
-  if (!agents.length) selectedWorkspace='workspace'
-  paintCaveHosts(agents)
+  if (!enabled) selectedWorkspace='workspace'
+  paintCaveHosts(enabled ? agents : [])
   for (const name of workspaceTabs) {
     const tab=$(name+'-tab'),selected=selectedWorkspace===name
     tab.setAttribute('aria-selected',String(selected))

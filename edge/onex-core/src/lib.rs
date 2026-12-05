@@ -2,6 +2,7 @@
 
 pub mod daemon;
 pub mod ipc;
+pub mod lntn;
 pub mod route_pool;
 pub mod run_lock;
 pub mod transport;

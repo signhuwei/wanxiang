@@ -95,13 +95,13 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 
 ## 成员派工与签收
 
-租户内的有效成员可以把一项人工任务派给另一位有效成员。任务只对发起人和接收人可见。网页入口为 `/#/tenant/work`。接收人离线时任务保存在租户库，下次登录即可查看。流程全程使用成员身份，模型和额度没有参与。
+新派工要求同一租户内的发起成员与接收成员均获签有效的 `lntn` 发行。任务只对发起人和接收人可见。网页入口为 `/#/tenant/work`。接收人离线时任务保存在租户库，下次登录即可查看。流程全程使用成员身份，模型和额度没有参与。
 
 | 方法 | 路径 | 参数和结果 |
 | --- | --- | --- |
-| GET | `/member-tasks/recipients` | 按通用分页查可派工的其他成员。可选 `cave_id` 限制为本洞天已加入者。 |
+| GET | `/member-tasks/recipients` | 按通用分页查可派工的其他成员。可选 `cave_id` 限制为本洞天已加入者。传 `purpose=dispatch` 时要求发起人获签灵通并按候选人返回 `receive_task` 动作。 |
 | GET | `/member-tasks` | 通用分页。`box=inbox` 为收到的任务，`box=sent` 为发出的任务。可选 `cave_id` 只查本人在指定洞天的任务。列表通过 `create_member_task` 声明派工动作。 |
-| POST | `/member-tasks` | `{assignee_id,title,description?,cave_id?}`。创建成功返回 201。标题最多 160 字符，说明最多 4096。提供洞天时，其模板须允许派工，双方须已入洞且获准使用洞天包。旧客户端发出的独立任务保持原工作方式。 |
+| POST | `/member-tasks` | `{assignee_id,title,description?,cave_id?}`。创建成功返回 201。标题最多 160 字符，说明最多 4096。提供洞天时，其模板须允许派工，双方须已入洞且获准使用洞天包。独立派工也在事务内复核双方的灵通资格。历史独立任务可继续按参与者权限查看、交付、签收。 |
 | GET | `/member-tasks/:id` | 返回双方、标题、说明、状态、任务修订、交付版本、各版文本及摘要、退回理由和最终收据。其他成员或其他租户查询同一 ID 得到 404。 |
 | POST | `/member-tasks/:id/claim` | 接收人提交 `{revision}` 接单，状态从 `assigned` 变为 `working`。 |
 | POST | `/member-tasks/:id/deliver` | 接收人提交 `{revision,content}`，状态从 `working` 变为 `submitted`。每次交付固定一版正文和其 UTF-8 字节的 SHA-256。正文必填，最多 16384。可选 `bundle_base64` 随同该版写入一份 Git bundle。 |
@@ -120,7 +120,7 @@ S0 不提供邀请管理 API，用本地 seed 命令创建租户、成员和邀�
 | 方法与路径 | 调用者及语义 |
 | --- | --- |
 | GET `/member-tasks/:id/delegations` | 任务双方分页读取记录。返回任务 `revision`。列表动作 `delegate` 表示可授权，单项 `launch` 表示可显示启动命令，`stop` 表示可停止。 |
-| POST `/member-tasks/:id/delegations` | 已接单的执行成员提交 `{revision,agent:"codex",budget_milli}`。须有有效 Codex 授权，正整数预算按毫橡皮记录。同一任务同时最多一个有效授权。 |
+| POST `/member-tasks/:id/delegations` | 具有当期灵通签发的已接单执行成员提交 `{revision,agent:"codex",budget_milli}`。须有有效 Codex 授权，正整数预算按毫橡皮记录。同一任务同时最多一个有效授权。 |
 | POST `/member-tasks/:id/delegations/:grant/stop` | 任一任务参与方提交 `{revision}` 停止后续付费请求。两种成员写操作支持幂等键，并推进任务修订。 |
 | POST `/edge/task-delegations/:id/bind` | 设备 Bearer 提交 `{session_id,agent:"codex",root_hash?}`。洞天任务要求受管启动目录摘要匹配执行成员在本设备为该洞天绑定的工作空间，成功回执带 `workspace_id` 和 `cave:{id,template,template_version,rules,excerpt}`。Edge 将模板规约和成员显式发布的材料分别交给 Agent。Server 对摘录读取记审计，原始会话、私有目录不会进入回执。独立任务兼容旧 Edge。 |
 | POST `/edge/task-delegations/:id/reserve` | 设备逐请求提交 `{session_id,native_session_id,request_id,reservation_nonce,model_id,lease_id,reserved_milli}`。事务内重新核对任务、双方成员、Agent、模型、设备、租约、会话和可用预算。成功响应含 `request_id`。同设备重复请求号返回 409。 |
@@ -140,6 +140,8 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 
 成员网页在「我的工作」读取 `/caves` 的服务端动作。平台先发布第一方 Tooth v1 的 `skill` 发行，再在成员有效合约的 `access.tools` 签发该发行。人工网页操作可以没有 Agent、模型和执行设备。Server 核对已签发的发行 ID、受信名称和版本、精确制品摘要、发布状态和制品可用性。Agent 的安装另按目标、设备和授权筛选。
 
+灵通发行 `lntn@1.0.0`，目标为 Claude Code、Codex CLI 和 Kimi Code CLI。用 `bun server/src/lntn/tooth.ts --release-metadata` 生成登记元数据，以 `bun server/src/lntn/tooth.ts` 生成上传制品。沿用 Tooth 原有的上传、发布、合约签发及撤权入口。灵通携带派工前核实的技能、洞天模板和既有的只读进度工具描述。旧发行可继续读取获准洞天；灵通新增能力要求单独签发受信的 `lntn` 发行。切换发行沿用洞天 ID、成员、工作空间绑定及原生会话。
+
 `onex-dongtian@1.0.0` 的目标为 Claude Code、Codex CLI。`1.0.1` 增加 Kimi Code CLI 的技能装配，两版使用同一制品。旧租户可继续沿用已签的 1.0.0。要启用新目标，发布 1.0.1 并在合约中选择新发行，同名两版不能同时签给同一适用宿主。运行 `bun server/src/dongtian/tooth.ts --release-metadata` 获得用于登记新发行的 JSON，运行 `bun server/src/dongtian/tooth.ts > /tmp/onex-dongtian.json` 构建上传的原始字节。技能与模板取自同一个 [Agent Plugins 1.0 标准包](../server/src/dongtian/plugin/plugin.json)。成员网页与 Server 命令处理器随产品版本交付。任务委派的可执行宿主仍见本契约的委派接口。
 
 | 方法及路径 | 语义 |
@@ -154,7 +156,7 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 
 1.1.0 在原有规则基础上增加 `cave-progress.json`，声明只读工具 `cave_progress`。用 `bun server/src/dongtian/tooth.ts --with-progress --release-metadata` 生成发行登记信息，用 `bun server/src/dongtian/tooth.ts --with-progress` 生成制品。管理员在合约中选择这次发行后，Edge 会为通过实测的宿主版本装配 stdio 工具。已有 1.0.x 签发继续使用原有内容。
 
-受管会话的 `POST /v1/edge/cave-progress` 使用设备凭据，输入为 `{release_id,session_id,cave_id}`。Server 逐次核对活动设备、会话所有者、宿主、当期签发的 1.1.0 进度组件，以及该成员已加入的洞天与该会话工作空间的绑定。成功返回 `{cave_id,revision,task_counts}`。修订为洞天配置修订，任务数量按当前成员参与的任务状态实时统计。凭据无效返回 401，撤权返回 403，会话未就绪、未加入或当前位置无绑定返回 404。响应没有会话正文、任务标题和路径。
+受管会话的 `POST /v1/edge/cave-progress` 使用设备凭据，输入为 `{release_id,session_id,cave_id}`。Server 逐次核对活动设备、会话所有者、宿主、当期签发的进度组件（`lntn@1.0.0` 或 `onex-dongtian@1.1.0`），以及该成员已加入的洞天与执行位置的绑定。灵通使用已确认的最新启动或恢复事件，可继承该事件已核验的项目根绑定；没有继承标记时按本次实际上报的目录精确匹配。后续恢复、结束、采集缺口和等待回流补齐都会影响位置判断。旧发行继续按会话的核心工作空间精确匹配。成功返回 `{cave_id,revision,task_counts}`。修订为洞天配置修订，任务数量按当前成员参与的任务状态实时统计。凭据无效返回 401，撤权返回 403，会话未就绪、未加入或当前位置无绑定返回 404。响应没有会话正文、任务标题和路径。
 
 成员显式分享摘录时，`source` 为 `{session_id,seq,excerpt}`。Server 核对本人会话、当期 `session.share`、原始消息已确认且未过期、摘录是其中连续原文，最长 2048 字符。系统注入和工具结果不能充当来源。共享的是独立保存的摘录，其读取逐次审计。留存期与原会话独立。
 
@@ -240,3 +242,7 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 - 两端的 `GET …/issues/:id?before_revision=` 返回反馈详情与最近 20 条活动。活动按修订倒序排列，字段为 `revision,role,text,status,created_at`，`role` 为 `platform` 或 `member`。用返回的 `next_before_revision` 加载更早记录。Desktop 使用活动设备令牌，只能查看本租户本人提交的反馈。
 - `POST …/issues/:id/activities` 需要 `Idempotency-Key` 与 `{revision,text?,status?}`。回复为最多 1,200 字符的纯文本。平台管理员可回复、调整状态或同时执行两项操作。状态为 `open`（待处理）、`in_progress`（处理中）、`resolved`（已解决）、`closed`（已关闭），可重新打开。提交者可补充回复。修订冲突返回 409，客户端保留草稿并读回最新详情。成功操作原子追加活动并更新当前修订，历史记录保持可读。
 - 图片在平台管理界面呈现；日志只存诊断白名单字段，并由 master 展开查看。
+
+### 按洞天读取已归属的原生事件
+
+`GET /v1/observe/work/:id/events` 使用成员 Bearer，要求当前灵通签发和已加入的洞天。支持通用分页和按事件种类搜索，返回事件的 `work_id`、设备、序号、原会话、类型、时间与原始 payload。结果按发生时间、设备和原序号排序。原会话正文权限、已有分享、保留期限与已确认的回流游标共同限定列表和总数。每次读取记入 `observe.work.events.read` 审计。未加入返回 404，缺少灵通授权返回 403。有洞天归属的私人消息只有其原有读者可见。

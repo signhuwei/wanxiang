@@ -121,17 +121,24 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
   const info = await until(() => ipc(home, { cmd: 'device_info' }), x => !!x.public_key, 'device key');
   const dev = await api('/devices', scoped.token, { name: 'workspace', os: 'darwin', arch: 'arm64', public_key: info.public_key });
   const owner = await api('/auth/select-tenant', token, {tenant_id:tenantId});
-  async function enableCaveReview() {
+  async function enableLntn() {
+    const { cavePublisher } = await import('../../server/test/cave-package-fixture');
+    const { lntnArtifact, lntnTool } = await import('../../server/src/lntn/tooth');
+    const release = await cavePublisher(service.server.url, tenantId, token).publish(lntnTool, lntnArtifact);
+    await sign([release.id], true);
+    return release;
+  }
+  async function enableCaveReview(name: 'lntn' | 'onex-dongtian' = 'lntn') {
     const { enableCavePackage } = await import('../../server/test/cave-package-fixture');
     const target = 'reviewer@workspace.test';
     await api('/auth/code', undefined, { target });
     const account = await api('/auth/login', undefined, { target, code: codes.get(target), invite_code: inviteCode, kind:'desktop' });
     const reviewer = await api('/auth/select-tenant', account.token, { tenant_id: tenantId });
-    const release = await enableCavePackage(service, tenantId, token);
+    const release = name === 'lntn' ? await enableLntn() : await enableCavePackage(service, tenantId, token);
     return { user: account.user.id as string, token: reviewer.token as string, release: release.id, port: service.server.port! };
   }
   return { version, home, db, cli, sign, platformToken:token as string, owner: owner.token as string, worker: scoped.token as string,
-    workerId: employee.user.id as string, api, request, enableCaveReview, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
+    workerId: employee.user.id as string, api, request, enableCaveReview, enableLntn, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
     login: () => ipc(home, {cmd: 'login',token: dev.device_token}) };
 }
 // Run with the freshly built onexd and real macOS arm64 Claude Code and Codex binaries.

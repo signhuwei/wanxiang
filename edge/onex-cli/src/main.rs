@@ -45,6 +45,9 @@ const USAGE: &str = "usage:
   onex update <agent>
   onex status
   onex cave status
+  onex lntn status [目录]
+  onex lntn init
+  onex lntn bind <cav_id> [目录]
   onex token <device_token>
   onex logout
   onex shutdown
@@ -76,6 +79,7 @@ async fn main() -> Result<()> {
             println!("{}", cave_status(&status));
             Ok(())
         }
+        Some("lntn") => cmd_lntn(&args[1..]),
         Some("token") if args.len() == 2 => {
             print_reply(call(&Request::Login { token: args[1].clone(), server: None, device_id: None }).await?)
         }
@@ -85,6 +89,32 @@ async fn main() -> Result<()> {
         Some("run") if args.len() >= 2 => cmd_run(&args[1], &args[2..]).await,
         _ => bail!("{USAGE}"),
     }
+}
+
+fn cmd_lntn(args: &[String]) -> Result<()> {
+    use onex_core::lntn;
+
+    match args.first().map(String::as_str) {
+        Some("init") if args.len() == 1 => {
+            println!("已初始化用户目录 {}", lntn::initialize()?.display());
+        }
+        Some("status") if args.len() <= 2 => {
+            let dir = args.get(1).map_or_else(std::env::current_dir, |arg| Ok(PathBuf::from(arg)))?;
+            let marker = lntn::discover(&dir)?;
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "initialized": lntn::is_initialized(),
+                "root": marker.as_ref().map(|marker| &marker.root),
+                "work_id": marker.and_then(|marker| marker.cave_id),
+            }))?);
+        }
+        Some("bind") if (2..=3).contains(&args.len()) => {
+            let dir = args.get(2).map_or_else(std::env::current_dir, |arg| Ok(PathBuf::from(arg)))?;
+            lntn::bind(&dir, &args[1])?;
+            println!("已记录本地洞天 {}。消息归属由服务端核对成员、设备和工作空间绑定。", args[1]);
+        }
+        _ => bail!("{USAGE}"),
+    }
+    Ok(())
 }
 
 fn cave_status(status: &Value) -> String {

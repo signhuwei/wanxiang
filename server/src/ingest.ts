@@ -1,3 +1,5 @@
+import { eventWork, workHint } from './lntn/work-attribution';
+import { hasLntnPackage } from './cave-package';
 import { bindWorkspace, workspacePayload } from './workspace-binding';
 import { purgeExpiredContent } from './session-governance';
 import { ApiError, field, invalid } from './api';
@@ -60,6 +62,7 @@ export function eventItems(value: unknown) {
     const payload = row.payload;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) invalid('payload');
     return { seq: int(row.seq, 'seq', 1), session: field(row.session_id, 'session_id'), kind, at: eventTime(row.at),
+      workHint: workHint(kind, (payload as Record<string, unknown>).workspace),
       offset: row.source_offset == null ? null : int(row.source_offset, 'source_offset'), payload: workspacePayload(kind, payload as Record<string, unknown>) };
   });
 }
@@ -69,8 +72,12 @@ export async function ingestEvents(store: Store, tenant: string, device: string,
   const { ack, summaries, charged } = await store.tenant(tenant).write((sql) => {
     if (!live() || !deviceAllowed(store, sql, tenant, device, at)) throw new ApiError('forbidden');
     let charged=false;
+    let contiguous = ackCursor(sql, device);
+    let packageGranted: boolean | undefined;
+    const authorized = () => packageGranted ??= hasLntnPackage(store, store.dir, sql, user);
     const summaries: IngestSummary[] = [];
     for (const row of items) {
+      if (row.seq === contiguous + 1) contiguous = row.seq;
       if (!markSequence(sql, device, row.seq)) continue;
       purgeExpiredContent(sql,at,row.session);
       const existing = sql.get<{
@@ -117,8 +124,11 @@ export async function ingestEvents(store: Store, tenant: string, device: string,
           [row.seq, row.at, row.session, row.seq]);
       }
       bindWorkspace(sql, device, user, row.session, row.kind, row.payload);
+      const work = eventWork(sql, device, user, row, row.seq <= contiguous, authorized);
       sql.run(`INSERT INTO session_events (device_id, seq, session_id, kind, at, payload_json, source_offset)
         VALUES (?, ?, ?, ?, ?, ?, ?)`, [device, row.seq, row.session, row.kind, row.at, JSON.stringify(row.payload), row.offset]);
+      if (work) sql.run(`INSERT INTO session_event_work(device_id,seq,work_id,binding_workspace_id)
+        VALUES (?,?,?,?)`, [device, row.seq, work.work_id, work.binding_workspace_id]);
       if(toolEvent(sql,device,user,row,at)) charged=true;
       sql.run(`UPDATE agent_sessions SET event_count = event_count + 1, revision = revision + 1,
         last_event_at = max(coalesce(last_event_at, ''), ?) WHERE id = ?`, [row.at, row.session]);

@@ -1,3 +1,4 @@
+import { enableLntnPackage } from '../../test/cave-package-fixture.ts';
 // Run with bun --no-env-file server/web/tests/member-work-check.js and local Google Chrome.
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -9,15 +10,15 @@ import { MemoryPresence } from '../../src/presence.ts'
 import { seedTenant } from '../../src/seed.ts'
 import { reviewBundles, checkDownloadedBundle } from '../../test/member-bundle-fixture.ts'
 import { connectDeviceSocket } from '../../test/routing-ws-fixture.ts'
-import { seedWorkMember } from '../../test/member-work-fixture.ts'
+import { seedWorkMember, seedWorkModel } from '../../test/member-work-fixture.ts'
 
 const dir = await mkdtemp(join(tmpdir(), 'onex-member-work-web-'))
-let app, browser
+let app, browser, loginCode
 try {
-  app = await createServer({ dataDir: dir, hostname: '127.0.0.1', port: 0, tenantCacheSize: 2,
+  app = await createServer({ deliverCode:(_target,code)=>{loginCode=code}, dataDir: dir, hostname: '127.0.0.1', port: 0, tenantCacheSize: 2,
     heartbeatMs: 15000, commit: 'member-work-browser', codeSecret: crypto.randomUUID(), presence: new MemoryPresence() })
   const bundles = process.argv.includes('--bundle') ? reviewBundles(dir) : []
-  const { tenantId } = await seedTenant(app.store, { target: 'owner@work.test' })
+  const { tenantId } = await seedTenant(app.store, { target: 'owner@work.test', platformAdmin:true })
   const withDelegation = process.argv.includes('--delegation')
   if (withDelegation) await app.store.tenant(tenantId).write(sql => {
     sql.run(`UPDATE contract SET allowed_agents_json='["codex"]',allowed_models_json='["mod_web"]'`)
@@ -25,6 +26,17 @@ try {
   })
   const author = await seedWorkMember(app.store, tenantId, 'author')
   const reviewer = await seedWorkMember(app.store, tenantId, 'reviewer')
+  const auth = async (action, body) => {
+    const res = await fetch(new URL('/v1/auth/'+action,app.server.url),{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    assert(res.ok)
+    return res.json()
+  }
+  const target='owner@work.test'
+  await auth('code',{target})
+  const platform=await auth('login',{target,code:loginCode,kind:'web'})
+  if (withDelegation) await seedWorkModel(app.store,'mod_web')
+  await enableLntnPackage(app,tenantId,platform.token,withDelegation ? {'access.models':['mod_web'],'lease.budget':1000} : {})
   browser = await chromium.launch({ channel: 'chrome', args: ['--disable-gpu','--no-proxy-server'] })
   const errors = []
   const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -82,7 +94,7 @@ try {
     const token = device.device_token
     const ws = connectDeviceSocket(app.server.url.href.replace(/^http:/,'ws:')+'v1/edge/ws',token)
     try {
-      await ws.hello({capabilities:[],capability_policy_v2:false,policy_runtime_v1:false})
+      await ws.hello({capabilities:[]})
       const lease = await ws.nextOf('lease')
       const session_id = crypto.randomUUID()
       const edge = '/edge/task-delegations/'+id

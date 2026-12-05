@@ -1,3 +1,4 @@
+import { hasLntnPackage } from './cave-package';
 import { ulid } from 'ulid';
 import { artifactDownloadPath, type AgentPolicy, type DesktopCapabilities } from './agent-catalog';
 import { balance, leaseBudget, quotaBinding } from './billing';
@@ -239,6 +240,7 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
     type: 'config', revision, agent_cache: true,
     policy: { abi: 2, tenant_id: tenantId, user_id: device.user_id, device_id: deviceId, policy_revision: policy.policy_revision,
       platform_revision: policy.platform_revision, tenant_revision: policy.tenant_revision, groups: policy.groups.slice(-maxPolicyScopeRefs),
+      ...(hasLntnPackage(store, store.dir, db, device.user_id) && { lntn_granted: true }),
       member: policy.member, display: policy.display, notices: policy.notices, secrets: [], runtime,
       ...(policy.commerce_plan_id && { commerce_plan_id: policy.commerce_plan_id }), ...(mode && { balance: { mode, aliases: [] } }) },
     agents: structuredClone([...agents.values()]), tools: [], routes: structuredClone([...routes.values()]), rates: structuredClone([...rates.values()]),

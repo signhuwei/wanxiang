@@ -1,3 +1,4 @@
+import { enableLntnPackage } from './cave-package-fixture';
 import { expect, test } from 'bun:test';
 import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,12 +6,13 @@ import { join } from 'node:path';
 import { createServer } from '../src/server';
 import { seedTenant } from '../src/seed';
 import { MemoryPresence } from '../src/presence';
-import { seedWorkMember } from './member-work-fixture';
+import { seedWorkMember, seedWorkModel } from './member-work-fixture';
 import { connectDeviceSocket } from './routing-ws-fixture';
 
 test('one device binds an authorized task, concurrent requests reserve once, durable WS usage settles after stop', async () => {
   const dir = await mkdtemp(join(tmpdir(),'onex-paid-work-'));
-  const app = await createServer({dataDir:dir,hostname:'127.0.0.1',port:0,tenantCacheSize:2,heartbeatMs:15000,
+  let loginCode = '';
+  const app = await createServer({deliverCode:(_target,code)=>{loginCode=code;}, dataDir:dir,hostname:'127.0.0.1',port:0,tenantCacheSize:2,heartbeatMs:15000,
     commit:'test',codeSecret:crypto.randomUUID(),presence:new MemoryPresence()});
   let ws: ReturnType<typeof connectDeviceSocket> | undefined;
   const request = async (path: string, token?: string, body?: object) => {
@@ -19,7 +21,7 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     return {status:response.status,data:await response.json() as any};
   };
   try {
-    const {tenantId} = await seedTenant(app.store,{target:'owner@example.test'});
+    const {tenantId} = await seedTenant(app.store,{target:'owner@example.test',platformAdmin:true});
     const db = app.store.tenant(tenantId);
     await db.write(sql => {
       sql.run(`UPDATE contract SET allowed_agents_json='["codex"]', allowed_models_json='["mod_a"]'`);
@@ -32,6 +34,11 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
       return {...account,token:login.data.token};
     }
     const issuer = await member('issuer'), worker = await member('executor'), other = await member('observer');
+    const target='owner@example.test';
+    await request('/auth/code',undefined,{target});
+    const platform=await request('/auth/login',undefined,{target,code:loginCode,kind:'web'});
+    await seedWorkModel(app.store,'mod_a');
+    await enableLntnPackage(app,tenantId,platform.data.token,{'access.models':['mod_a'],'lease.budget':1000});
     const assigned = await request('/member-tasks',issuer.token,{title:'检查三份凭据',assignee_id:worker.id,description:'返回合计'});
     expect(assigned.status).toBe(201);
     const task = '/member-tasks/'+assigned.data.id;
@@ -51,7 +58,7 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     expect(bound.data).toMatchObject({id,device_id:device.device_id,title:assigned.data.title,description:'返回合计',session_id});
     expect((await request(edge+'/bind',wrong.device_token,{session_id,agent:'codex'})).status).toBe(403);
     ws=connectDeviceSocket(app.server.url.href.replace(/^http:/,'ws:')+'v1/edge/ws',device.device_token);
-    await ws.hello({capabilities:[],capability_policy_v2:false,policy_runtime_v1:false});
+    await ws.hello({capabilities:[]});
     const lease=await ws.nextOf('lease');
     const reservation_nonce = crypto.randomUUID();
     const reserve=(request_id:string,size:number,sid=native_session_id)=>request(edge+'/reserve',device.device_token,

@@ -1,7 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
-import { cavePackageAccess, requireCavePackage } from './cave-package';
+import { cavePackageAccess, hasLntnPackage, requireCavePackage } from './cave-package';
 import { caveProgressRoute } from './cave-progress';
 import { hash, iso } from './credentials';
 import { caveTemplates } from './dongtian/tooth';
@@ -76,6 +76,7 @@ export function readCaveContext(sql: Transaction, id: string, user: string, at: 
 function detail(store: Store, sql: Transaction, row: Summary, user: string, at: string) {
   const summary = withActions(sql,row);
   if (row.membership === 'invited') return summary;
+  if (hasLntnPackage(store,store.dir,sql,user)) summary.actions.push('read_work_events');
   const { rules, excerpt } = readCaveContext(sql,row.id,user,at,{purpose:'cave.detail'});
   const source = row.membership === 'creator' && row.has_excerpt ? sql.get<{session_id:string;seq:number}>(
     'SELECT source_session_id AS session_id,source_seq AS seq FROM caves WHERE id=?',[row.id]) : null;
