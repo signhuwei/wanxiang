@@ -345,6 +345,7 @@ async fn handshake(
                 onex_core::ipc::os_name(), onex_core::ipc::arch_name(),
             )),
             tooth_v1: true,
+            lntn_desktop_skill_v1: true,
             linux_mcp_x64_v1: cfg!(all(target_os = "linux", target_arch = "x86_64")),
             desktop_tool_targets: crate::tools::desktop_targets(windows_desktop),
             id: hello_id.clone(),

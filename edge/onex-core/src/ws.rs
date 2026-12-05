@@ -79,6 +79,8 @@ pub struct Hello {
     pub tooth_v1: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub linux_mcp_x64_v1: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lntn_desktop_skill_v1: bool,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub desktop_tool_targets: HashMap<String, Vec<String>>,
     pub id: String,

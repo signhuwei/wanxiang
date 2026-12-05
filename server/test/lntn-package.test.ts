@@ -1,7 +1,8 @@
 import { test, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { hasLntnPackage } from '../src/cave-package';
-import { lntnArtifact, lntnTool } from '../src/lntn/tooth';
+import { projectDeviceTools, toolTargets, type ToolReleaseDescriptor } from '../src/tool-releases';
+import { isProgressSkill, hasLntnPackage } from '../src/cave-package';
+import { lntnArtifact, lntnTool, lntnWorkflowArtifactSha, lntnWorkflowTool } from '../src/lntn/tooth';
 import { caveFlowFixture } from './cave-flow-fixture';
 import { cavePublisher } from './cave-package-fixture';
 import { connectDeviceSocket } from './routing-ws-fixture';
@@ -84,4 +85,18 @@ test('human dispatch needs both current packages even when there is no Agent on 
     await f.call('member-tasks',403,sender.token,task,draftKey);
     expect((await f.call('member-tasks/'+sent.id,200,recipient.token)).id).toBe(sent.id);
   } finally { await f.close(); }
+});
+
+test('lntn 1.2 keeps legacy hosts and projects desktop skills only for capable assigned devices', () => {
+  const agents = Object.keys(toolTargets) as ToolReleaseDescriptor['agents'];
+  expect(new Set(lntnWorkflowTool.agents)).toEqual(new Set(agents));
+  const tool: ToolReleaseDescriptor = { id: 'tool_test', name: 'lntn', version: '1.2.0', kind: 'skill', delivery: 'selected',
+    sha256: lntnWorkflowArtifactSha, os: null, arch: null, entrypoint: null, args: [], size: 1, agents };
+  const issued = { ...tool, delivery: 'selected', agents_json: JSON.stringify(agents) };
+  expect(isProgressSkill(issued, 'workbuddy')).toBe(true);
+  expect(isProgressSkill({ ...issued, sha256: '0'.repeat(64) }, 'workbuddy')).toBe(false);
+  const hosts = new Set(['workbuddy', 'codex-desktop']);
+  const advertised = { workbuddy: ['skill'], 'codex-desktop': ['mcp'], 'claude-desktop': ['skill'] };
+  expect(projectDeviceTools([tool], hosts, advertised)[0]?.agents).toEqual(lntnTool.agents);
+  expect(projectDeviceTools([tool], hosts, advertised, true)[0]?.agents).toEqual([...lntnTool.agents, 'workbuddy']);
 });

@@ -31,8 +31,12 @@ pub(crate) fn is_lntn_release(tool: &ToolRelease) -> bool {
     matches_release(tool, &LNTN) || is_draft_release(tool)
 }
 
+pub(crate) fn is_workflow_release(tool: &ToolRelease) -> bool {
+    matches_release(tool, &LNTN_WORKFLOW)
+}
+
 pub(crate) fn is_draft_release(tool: &ToolRelease) -> bool {
-    matches_release(tool, &LNTN_DRAFT) || matches_release(tool, &LNTN_WORKFLOW)
+    matches_release(tool, &LNTN_DRAFT) || is_workflow_release(tool)
 }
 
 pub(crate) fn is_release(tool: &ToolRelease) -> bool {

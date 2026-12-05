@@ -1,6 +1,7 @@
 import { hasLntnPackage } from './cave-package';
 import { ulid } from 'ulid';
 import { artifactDownloadPath, type AgentPolicy, type DesktopCapabilities } from './agent-catalog';
+import { allowedToolReleases, projectDeviceTools, isWorkflowSkill, type DesktopToolTargets } from './tool-releases';
 import { balance, leaseBudget, quotaBinding } from './billing';
 import { iso } from './credentials';
 import { deviceRuntime } from './edge-config';
@@ -27,11 +28,12 @@ export type RouteGrant = {
   user_ids?: string[];
 };
 export type CredentialRef = { credential_id: string; credential_version: number };
-export type RoutePoolNativeCapabilities = DesktopCapabilities & { perProtocolAuth?: boolean };
+export type RoutePoolNativeCapabilities = DesktopCapabilities & { perProtocolAuth?: boolean; lntnToolTargets?: DesktopToolTargets };
 export type RoutingProjectionInputs = {
   grants(tenantId: string, deviceId?: string): RouteGrant[];
   setDevicePoolCapabilities?(tenantId: string, deviceId: string, desktop: RoutePoolNativeCapabilities | null, live: () => boolean): Promise<boolean>;
   deviceReleases?(tenantId: string, deviceId: string, policy: AgentPolicy, os: string, arch: string): Set<string>;
+  lntnToolTargets?(tenantId: string, deviceId: string): DesktopToolTargets | undefined;
   supportsVerifiedProtocols?(tenantId: string, deviceId: string): boolean;
   supportsProtocolAuth?(tenantId: string, deviceId: string): boolean;
   verifiedProtocol?(providerId: string, upstreamModel: string, protocol: string, requiredAuth?: ProbeAuth):
@@ -138,7 +140,7 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
   const pools = new Map<string, Record<string, unknown>>();
   const routes = new Map<string, Record<string, any>>();
   const rates = new Map<string, Record<string, unknown>>();
-  const agents = new Map<string, Record<string, unknown>>();
+  const agents = new Map<string, Record<string, unknown> & { agent: string }>();
   const bindings: Record<string, unknown>[] = [];
   let validUntil = iso(at + (inputs.ttlMs ?? DEFAULT_TTL_MS));
 
@@ -236,6 +238,13 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
     route.availability.valid_until = route.valid_until;
   }
   const revocation_revision = inputs.revocationRevision?.(tenantId, deviceId) ?? 0;
+  const toolTargets = inputs.lntnToolTargets?.(tenantId, deviceId);
+  const agentNames = new Set<string>([...agents.values()].map(release => release.agent));
+  const tools = toolTargets ? projectDeviceTools(
+    allowedToolReleases(store, store.dir, policy, device.os, device.arch).filter(isWorkflowSkill)
+      .map(tool => ({ ...tool, agents: tool.agents.filter(agent => agentNames.has(agent)) })),
+    agentNames, toolTargets, true,
+  ) : [];
   const body = (revision: number, projection_id: string): RoutePoolConfig => ({
     type: 'config', revision, agent_cache: true,
     policy: { abi: 2, tenant_id: tenantId, user_id: device.user_id, device_id: deviceId, policy_revision: policy.policy_revision,
@@ -243,7 +252,7 @@ export function buildProjection(store: Store, db: Reader, inputs: RoutingProject
       ...(hasLntnPackage(store, store.dir, db, device.user_id) && { lntn_granted: true }),
       member: policy.member, display: policy.display, notices: policy.notices, secrets: [], runtime,
       ...(policy.commerce_plan_id && { commerce_plan_id: policy.commerce_plan_id }), ...(mode && { balance: { mode, aliases: [] } }) },
-    agents: structuredClone([...agents.values()]), tools: [], routes: structuredClone([...routes.values()]), rates: structuredClone([...rates.values()]),
+    agents: structuredClone([...agents.values()]), tools, routes: structuredClone([...routes.values()]), rates: structuredClone([...rates.values()]),
     route_pool: { abi: 1, projection_id, signature_id: `sig_${policy.platform_revision}`, expires_at: validUntil, revocation_revision,
       pools: structuredClone([...pools.values()]), bindings: structuredClone(bindings), secrets: [] },
   });

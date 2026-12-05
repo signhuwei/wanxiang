@@ -33,7 +33,7 @@ function isLegacyCave(skill: IssuedSkill) {
 }
 
 export function isProgressSkill(skill: IssuedSkill, agent: string) {
-  if (skill.name === lntnTool.name) return isLntn(skill) && lntnTool.agents.includes(agent);
+  if (skill.name === lntnTool.name) return isLntn(skill) && (JSON.parse(skill.agents_json) as string[]).includes(agent);
   return skill.name === progressTool.name && skill.version === progressTool.version
     && skill.sha256 === progressArtifactSha && skill.delivery === progressTool.delivery
     && progressTool.agents.includes(agent);

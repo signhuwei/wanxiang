@@ -383,7 +383,7 @@ impl State {
             model_limits: HashMap::new(),
             rates: Vec::new(),
             agents,
-            tools: Vec::new(),
+            tools: cfg.tools.clone(),
         })
     }
 

@@ -103,6 +103,7 @@ export function productionRouting(store: Store, dataDir: string, key: Uint8Array
       return new Set(allowedAgentReleases(store, dataDir, policy, os, arch, true, deviceCapabilities(tenant, device) ?? undefined,
         member ? memberReleaseOffers(db, member.user_id) : undefined).map(release => release.id));
     },
+    lntnToolTargets(tenant, device) { return deviceCapabilities(tenant, device)?.lntnToolTargets; },
     supportsVerifiedProtocols(tenant, device) { return deviceCapabilities(tenant, device) !== null; },
     supportsProtocolAuth(tenant, device) { return deviceCapabilities(tenant, device)?.perProtocolAuth === true; },
     verifiedProtocol(provider, model, protocol, requiredAuth) {

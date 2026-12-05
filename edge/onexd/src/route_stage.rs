@@ -291,6 +291,12 @@ pub fn stage(frame: &Value, input: &Input<'_>) -> Result<Staged, StageError> {
     if rp.abi != ROUTE_POOL_ABI {
         return Err(StageError::unsupported("route_pool_abi"));
     }
+    crate::tools::validate_device_releases(&config.tools, onex_core::ipc::os_name(), onex_core::ipc::arch_name())
+        .map_err(|_| StageError::invalid("malformed_tools"))?;
+    if config.tools.iter().any(|tool| !crate::cave_progress::is_workflow_release(tool)
+        || tool.agents.iter().any(|agent| !config.agents.iter().any(|host| &host.agent == agent))) {
+        return Err(StageError::invalid("malformed_tools"));
+    }
     let policy = &config.policy;
     if policy.summary.abi != 2 || policy.runtime.is_none() || !revision(policy.summary.policy_revision) {
         return Err(StageError::unsupported("policy_abi"));

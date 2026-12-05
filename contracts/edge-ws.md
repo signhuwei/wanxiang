@@ -53,7 +53,7 @@ v0.15 的 `config` 可携带平台合约和租户配置修订，字段和兼容�
 
 ### 成员任务委派的会话与回流
 
-常规配置与路由池配置在生效策略内通过可选的 `lntn_granted: true` 下发当前成员的灵通签发。只有已应用匹配身份的策略、本机用户初始化了 `.lntn` 且策略可用时，onexd 报告 `lntn_enabled`。灵通入口可供无合格 Agent 的成员使用。
+常规配置与路由池配置在生效策略内通过可选的 `lntn_granted: true` 下发当前成员的灵通签发。只有已应用匹配身份的策略、本机用户初始化了 `.lntn` 且策略可用时，onexd 报告 `lntn_enabled`。灵通入口可供无合格 Agent 的成员使用。 灵通 `lntn@1.2.0` 支持三个 CLI 和四个桌面宿主。设备在 `hello` 声明 `tooth_v1` 和 `lntn_desktop_skill_v1` 后，Server 按平台、已获配的 Agent 及 `desktop_tool_targets` 交集下发桌面技能。旧 Edge 沿用三个 CLI。模型池只接收其已投影宿主的灵通技能。原生进度、草稿工具和委派仍按具体宿主发行核定。
 
 onexd 的本机 `status` 应答可以在 `managed_agents[]` 中返回 `cave_capabilities`。设备使用当前身份、已应用的 Tooth 工具清单，以及当前 OS、架构选中的受管宿主发行生成此字段。缺少签发、策略待应用或本机没有合格宿主时省略该字段。Desktop 与 CLI 共用五个动作。
 

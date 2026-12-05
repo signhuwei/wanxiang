@@ -51,9 +51,6 @@ fn is_legacy_skill(tool: &ToolRelease, agent: &str) -> bool {
 /// A configured component is installed during the next normal (non-delegated) launch.
 pub(crate) fn for_host(host: &AgentRelease, tools: &[ToolRelease]) -> Option<CaveCapabilities> {
     use CaveActionStatus::{Configured, Supported, Unavailable};
-    if !matches!(host.agent.as_str(), "claude-code" | "codex" | "kimi-code") {
-        return None;
-    }
     let selected = crate::tools::select(tools, &host.agent, &host.os, &host.arch);
     let progress = selected.iter().any(|tool| crate::cave_progress::is_release(tool));
     if !progress && !selected.iter().any(|tool| is_legacy_skill(tool, &host.agent)) {

@@ -10,6 +10,7 @@ import { bearer, hash, iso } from './credentials';
 import { enumField, expectRevision, pagination, platformActor, type ManagementOptions } from './management';
 import { readPolicyHot } from './policy-data';
 import { encryptProviderSecret } from './provider-secret';
+import workflowSkill from './lntn/releases/1.2.0/release.json';
 import toolTargetCatalog from './tool-targets.json';
 import { toolSearchRoutes } from './tool-search';
 import type { RunSearch } from './tool-search-upstream';
@@ -49,10 +50,16 @@ function toolTarget(agent: string, kind: ToolKind) {
   return target.kinds.includes(kind) ? target : undefined;
 }
 
-export function projectDeviceTools(tools: ToolReleaseDescriptor[], agents: ReadonlySet<string>, declared: DesktopToolTargets) {
+export function isWorkflowSkill(tool: ToolReleaseDescriptor) {
+  return tool.kind === workflowSkill.kind && tool.name === workflowSkill.name && tool.version === workflowSkill.version
+    && tool.sha256 === workflowSkill.sha256 && tool.delivery === workflowSkill.delivery;
+}
+
+export function projectDeviceTools(tools: ToolReleaseDescriptor[], agents: ReadonlySet<string>, declared: DesktopToolTargets,
+  lntnDesktopSkill = false) {
   return tools.flatMap(tool => {
     const eligible = tool.agents.filter(agent => !toolTargets[agent].platforms
-      || (agents.has(agent) && Object.hasOwn(declared, agent) && declared[agent]?.includes(tool.kind)));
+      || ((lntnDesktopSkill || !isWorkflowSkill(tool)) && agents.has(agent) && Object.hasOwn(declared, agent) && declared[agent]?.includes(tool.kind)));
     return eligible.length ? [{ ...tool, agents: eligible }] : [];
   });
 }

@@ -84,7 +84,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
       }
     };
     const subscription = { tenant: tenantId, agentCache: false, macDesktop: false, windowsDeepseekDesktop: false, windowsWorkbuddyDesktop: false, codexDesktop: false, claudeDesktop: false, supportsCapabilityContract: false, supportsCapabilityPolicy: false, supportsPolicyRuntime:false,
-      linuxMcpX64: false, desktopToolTargets: {} as DesktopToolTargets, desktopReleaseSha256: undefined as string[] | undefined, live: canWrite, send };
+      linuxMcpX64: false, lntnDesktopSkill: false, desktopToolTargets: {} as DesktopToolTargets, desktopReleaseSha256: undefined as string[] | undefined, live: canWrite, send };
     const policyCap = () => subscription.supportsCapabilityPolicy && (subscription.supportsPolicyRuntime ||
       !requiresPolicyRuntime(store,readPolicyHot(store.tenant(tenantId),userId)));
     const stop = (code: number, reason: string) => {
@@ -164,6 +164,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
               || (desktopDigests !== undefined && (!Array.isArray(desktopDigests)
                 || desktopDigests.length > 256 || !desktopDigests.every(value => typeof value === 'string' && agentDigest.test(value))))
               || (msg.linux_mcp_x64_v1 !== undefined && typeof msg.linux_mcp_x64_v1 !== 'boolean')
+              || (msg.lntn_desktop_skill_v1 !== undefined && typeof msg.lntn_desktop_skill_v1 !== 'boolean')
               || (msg.tooth_v1 !== undefined && typeof msg.tooth_v1 !== 'boolean') || desktopToolTargets === null
               || !isSeq(msg.config_revision) || !isSeq(msg.outbox_last_seq) || (msg.lease_id != null && !isText(msg.lease_id))) {
               stop(1008, 'hello required'); return;
@@ -179,6 +180,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
             subscription.claudeDesktop = msg.claude_desktop_v1 === true;
             subscription.desktopReleaseSha256 = desktopDigests === undefined ? undefined : [...new Set<string>(desktopDigests)].sort();
             subscription.linuxMcpX64 = msg.linux_mcp_x64_v1 === true;
+            subscription.lntnDesktopSkill = msg.tooth_v1 === true && msg.lntn_desktop_skill_v1 === true;
             subscription.desktopToolTargets = msg.tooth_v1 === true ? desktopToolTargets : {};
             const routePool = selectsRoutePool(projector, tenantId, deviceId, msg);
             routePoolSelected = routePool.selected;
@@ -196,6 +198,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
               windowsWorkbuddyDesktop: subscription.windowsWorkbuddyDesktop, codexDesktop: subscription.codexDesktop,
               claudeDesktop: subscription.claudeDesktop,
               ...(perProtocolAuth && { perProtocolAuth }),
+              ...(subscription.lntnDesktopSkill && { lntnToolTargets: subscription.desktopToolTargets }),
             } : null, canWrite);
             if (!live()) return;
             clearTimeout(timer);
