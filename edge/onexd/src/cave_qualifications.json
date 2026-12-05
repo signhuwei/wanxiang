@@ -12,7 +12,7 @@
   {
     "agent": "codex", "version": "0.164.0", "os": "darwin", "arch": "arm64",
     "sha256": "d8990e3ee7acfbc26f91265b12a1a83f0fee40d0e0f8f1f40a37d4ec21f499cf",
-    "progress": true, "delegation": true
+    "progress": true, "draft_inspect": true, "delegation": true
   },
   {
     "agent": "kimi-code", "version": "2.3.0", "os": "darwin", "arch": "arm64",

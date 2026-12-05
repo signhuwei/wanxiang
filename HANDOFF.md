@@ -1,5 +1,9 @@
 # OneX 移交说明
 
+## 2026-12-05 灵通开发分支
+
+`feat/lntn-foundation` 已接入成员派工草稿。网页与本人 Edge CLI 共享同一份修订，`lntn@1.1.0` 让获准的原生会话按 ID 核对草稿。用户可在自己的 Edge 发布短时目录快照，再从另一端选看候选位置。两台实体设备间的目标 Agent 调度、远端建目录或写入绑定、共工流程和私人宝地继续在本分支规划。[开发计划与复验入口](docs/plan/lntn-foundation.md#第二批开发进度2026-12-05)
+
 ## 2026-12-04 洞天与 Agent 发行交接
 
 生产代码维护在 GitHub 的 `deploy/colima-release`。本批 Windows x64 构建及发布步骤、测试环境和公开制品验收见 [Windows 发布指南](deploy/windows/README.md)。macOS 与 Linux 同批发行方式见 [构建与发布](deploy/README.md#github-原生发布构建)。

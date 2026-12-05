@@ -14,6 +14,8 @@
 //! ```
 
 mod login;
+mod lntn_directories;
+mod lntn_draft;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -45,9 +47,16 @@ const USAGE: &str = "usage:
   onex update <agent>
   onex status
   onex cave status
+  onex lntn draft list [--cave <cav_id>] [--cursor <cursor>]
+  onex lntn draft show <draft_id>
+  onex lntn draft create <重试键>                  从标准输入读取草稿 JSON
+  onex lntn draft edit <draft_id> <revision>      从标准输入读取变更字段 JSON
+  onex lntn draft submit <draft_id> <revision>
   onex lntn status [目录]
   onex lntn init
   onex lntn bind <cav_id> [目录]
+  onex lntn directories publish <目录>
+  onex lntn directories clear
   onex token <device_token>
   onex logout
   onex shutdown
@@ -79,6 +88,8 @@ async fn main() -> Result<()> {
             println!("{}", cave_status(&status));
             Ok(())
         }
+        Some("lntn") if args.get(1).map(String::as_str) == Some("draft") => lntn_draft::run(&args[2..]).await,
+        Some("lntn") if args.get(1).is_some_and(|arg| arg == "directories") => lntn_directories::run(&args[2..]).await,
         Some("lntn") => cmd_lntn(&args[1..]),
         Some("token") if args.len() == 2 => {
             print_reply(call(&Request::Login { token: args[1].clone(), server: None, device_id: None }).await?)
@@ -131,7 +142,7 @@ fn cave_status(status: &Value) -> String {
         let Ok(caps) = serde_json::from_value::<CaveCapabilities>(agent["cave_capabilities"].clone()) else { continue };
         let mut lines = vec![format!("{id} · {version}")];
         for (label, capability) in [
-            ("读取规则", caps.read_rules), ("查询洞天进度", caps.call_tools), ("启动委派任务", caps.start_task),
+            ("读取规则", caps.read_rules), ("查询洞天进度", caps.call_tools), ("核对派工草稿", caps.inspect_draft), ("启动委派任务", caps.start_task),
             ("恢复原会话", caps.resume_session), ("向原会话追加消息", caps.append_session),
         ] {
             let value = match capability {

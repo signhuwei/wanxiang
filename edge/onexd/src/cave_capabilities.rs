@@ -13,6 +13,8 @@ pub(crate) struct Qualification {
     arch: String,
     sha256: String,
     pub(crate) progress: bool,
+    #[serde(default)]
+    pub(crate) draft_inspect: bool,
     delegation: bool,
 }
 
@@ -63,6 +65,8 @@ pub(crate) fn for_host(host: &AgentRelease, tools: &[ToolRelease]) -> Option<Cav
     Some(CaveCapabilities {
         read_rules: Configured,
         call_tools: if progress && host_actions.is_some_and(|host| host.progress) { Configured } else { Unavailable },
+        inspect_draft: if host_actions.is_some_and(|host| host.draft_inspect)
+            && selected.iter().any(|tool| crate::cave_progress::is_draft_release(tool)) { Configured } else { Unavailable },
         start_task: if host_actions.is_some_and(|host| host.delegation) { Supported } else { Unavailable },
         resume_session: Unavailable,
         append_session: Unavailable,

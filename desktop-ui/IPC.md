@@ -36,7 +36,7 @@ UI 是本地静态 HTML/ESM，不直连 Server、daemon socket 或上游。edge 
 
 从 Desktop 启动 CLI Agent 时，选中的工作目录由原生层传给终端，取消选择返回 `launch_cancelled`。通过终端运行 `onex run` 时，沿用该终端的工作目录。
 
-本机状态的 `lntn_enabled` 要求当前身份的已应用策略包含 `lntn_granted`，且系统用户目录存在已初始化的 `.lntn`。Desktop 显示「灵通」，无合格 Agent 的成员也可进入人工网页入口。CLI 可运行 `onex cave status`。每个宿主的 `cave_capabilities` 分别列出 `read_rules`、`call_tools`、`start_task`、`resume_session`、`append_session`。值 `configured` 表示已下发、将在受管启动时装配，`supported` 表示宿主实现了该动作、实际执行仍须派工授权，`unavailable` 表示未提供。旧 daemon 或未获配的宿主可以省略此字段。
+本机状态的 `lntn_enabled` 要求当前身份的已应用策略包含 `lntn_granted`，且系统用户目录存在已初始化的 `.lntn`。Desktop 显示「灵通」，无合格 Agent 的成员也可进入人工网页入口。CLI 可运行 `onex cave status`。每个宿主的 `cave_capabilities` 分别列出 `read_rules`、`call_tools`、`inspect_draft`、`start_task`、`resume_session`、`append_session`。值 `configured` 表示已下发、将在受管启动时装配，`supported` 表示宿主实现了该动作、实际执行仍须派工授权，`unavailable` 表示未提供。旧 daemon 或未获配的宿主可以省略此字段。
 
 `phase`：`signed_out | choose_tenant | ready`。登录前 `user/tenant` 为 null，目录为空。选择态 `tenants:[{id,name}]`、`tenant:null`；包括单租户，用户确认后再进入。`ready` 目录仅含当前身份允许查看的 Agent。`connection: idle | connecting | connected | backoff`；短时失联不是注销。顶层 `version` 是 Desktop 的完整打包版本，所有阶段均返回，设置页展示。原生窗口启动时也会提供同一版本，Logo 下方无需等待 daemon 即可显示。`agents[].status: available | update_available | update_required | update_after_exit | not_downloaded | downloading | verifying | starting | running | download_failed | policy_pending | failed`；`update_available` 可同时提供 `launch` 和 `download`：启动沿用已安装且仍获准的 `installed_version`，更新才安装目标 `version`。`update_required` 表示旧版已失去授权，`update_after_exit` 表示等待当前 Agent 退出。失败可带中文 `message`。快照不含验证码、令牌、安装路径、Provider 密钥、对话内容或完整日志；`server_origin` 无用户信息/query/fragment。错误用契约码及可展示中文，桥不可将敏感原始异常转发给 UI。
 

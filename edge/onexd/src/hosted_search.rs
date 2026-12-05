@@ -30,7 +30,7 @@ pub(crate) struct McpConfig {
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all="snake_case")]
-pub(crate) enum McpMode { #[default] Search, CaveProgress }
+pub(crate) enum McpMode { #[default] Search, CaveProgress, LntnDrafts }
 
 pub(crate) fn valid_tools(tools: &[SearchTool]) -> bool {
     let mut ids = HashSet::new();
@@ -157,11 +157,11 @@ pub(crate) async fn serve_stdio(
                             .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | PROTOCOL))
                             .unwrap_or(PROTOCOL);
                         json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                            "serverInfo":{"name":match config.mode {McpMode::Search => "OneX Hosted Search", McpMode::CaveProgress => "OneX Dongtian"},"version":env!("CARGO_PKG_VERSION")}})
+                            "serverInfo":{"name":match config.mode {McpMode::Search => "OneX Hosted Search", McpMode::CaveProgress => "OneX Dongtian", McpMode::LntnDrafts => "OneX Lntn"},"version":env!("CARGO_PKG_VERSION")}})
                     }
                     Some("ping") => json!({}),
-                    Some("tools/list") if config.mode == McpMode::CaveProgress => crate::cave_progress::tools(),
-                    Some("tools/call") if config.mode == McpMode::CaveProgress => crate::cave_progress::call(config,&request["params"]).await,
+                    Some("tools/list") if config.mode != McpMode::Search => crate::cave_progress::tools(config.mode),
+                    Some("tools/call") if config.mode != McpMode::Search => crate::cave_progress::call(config,&request["params"]).await,
                     Some("tools/list") => json!({"tools":[{"name":"search",
                         "description":format!("通过 OneX 使用受管搜索服务 {}。成功的搜索按次扣费。", config.name),
                         "inputSchema":{"type":"object","properties":{

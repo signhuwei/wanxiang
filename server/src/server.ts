@@ -9,8 +9,10 @@ import { ApiError } from './api';
 import { agentArtifactRoutes, AGENT_ARTIFACT_DOWNLOAD_PATH, AGENT_ARTIFACT_UPLOAD_PATH } from './agent-artifacts';
 import { artifactDeliveryRoutes } from './artifact-delivery';
 import { taskDelegationRoutes } from './task-delegations';
+import { lntnDraftRoutes } from './lntn/drafts';
 import { memberTaskRoutes } from './member-tasks';
 import { caveRoutes } from './caves';
+import { directoryRoutes } from './lntn/directories';
 import { caveCreationRuleRoutes } from './cave-creation-rule';
 import { authRoutes } from './auth';
 import { billingRoutes } from './billing';
@@ -119,10 +121,12 @@ export async function createServer(opts: Options) {
         || SERVER_ARTIFACT_UPLOAD_PATH.test(c.req.path) || AGENT_ARTIFACT_UPLOAD_PATH.test(c.req.path)
         || TOOL_ARTIFACT_UPLOAD_PATH.test(c.req.path));
     app.use('/v1/*', (c, next) => {
+      if (c.req.method === 'POST' && c.req.path === '/v1/edge/lntn/directories') return caveBody(c,next);
       if (c.req.method === 'POST' && /^\/v1\/edge\/task-delegations\/[^/]+\/result$/.test(c.req.path)) return memberTaskBody(c,next);
       if (c.req.method === 'POST' && c.req.path === '/v1/edge/issues') return issueBody(c,next);
       if (c.req.method === 'POST' && /^\/v1\/member-tasks\/[^/]+\/deliver$/.test(c.req.path)) return memberBundleBody(c, next);
       if (c.req.method === 'POST' && /^\/v1\/member-tasks(?:\/|$)/.test(c.req.path)) return memberTaskBody(c, next);
+      if (['POST','PATCH'].includes(c.req.method) && /^\/v1\/(?:edge\/)?lntn\/drafts(?:\/|$)/.test(c.req.path)) return memberTaskBody(c,next);
       if (c.req.method === 'POST' && c.req.path === '/v1/caves') return caveBody(c, next);
       if (isRawUpload(c)) return next();
       const isWrite = c.req.method === 'POST' || c.req.method === 'PUT';
@@ -150,8 +154,10 @@ export async function createServer(opts: Options) {
     personalLoginTokenRoutes(app, store, management);
     registrationRoutes(app, store, management);
     tenantRoutes(app, store, management);
+    lntnDraftRoutes(app, store, management);
     memberTaskRoutes(app, store, management);
     caveRoutes(app, store, management);
+    directoryRoutes(app, store, management, opts.presence);
     caveCreationRuleRoutes(app, store, management);
     taskDelegationRoutes(app, store, management);
     issueRoutes(app, store, management);

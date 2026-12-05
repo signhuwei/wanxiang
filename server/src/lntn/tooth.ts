@@ -1,20 +1,31 @@
 import { readFileSync } from 'node:fs';
 import { hash } from '../credentials';
 import release from './release.json';
+import draftRelease from './releases/1.1.0/release.json';
 
 export const { sha256: lntnArtifactSha, ...lntnTool } = release;
 
 // Tooth v1 installs the files under the release name in the host skill directory.
 const skill = new URL('./skills/lntn/SKILL.md', import.meta.url);
 const caveResources = new URL('../dongtian/plugin/skills/onex-dongtian/', import.meta.url);
-const files = [skill, new URL('templates.json', caveResources), new URL('cave-progress.json', caveResources)]
-  .map(url => ({ path: url.pathname.split('/').pop()!, data: readFileSync(url).toString('base64') }));
-export const lntnArtifact = JSON.stringify({ files });
+function bundle(skill: URL, extras: URL[] = []) {
+  const files = [skill, new URL('templates.json', caveResources), new URL('cave-progress.json', caveResources), ...extras]
+    .map(url => ({ path: url.pathname.split('/').pop()!, data: readFileSync(url).toString('base64') }));
+  return JSON.stringify({ files });
+}
+export const lntnArtifact = bundle(skill);
 if (hash(lntnArtifact) !== lntnArtifactSha) throw new Error('lntn release artifact digest changed');
+
+export const { sha256: lntnDraftArtifactSha, ...lntnDraftTool } = draftRelease;
+const draftFiles = new URL('./releases/1.1.0/', import.meta.url);
+export const lntnDraftArtifact = bundle(new URL('SKILL.md', draftFiles), [new URL('draft-inspect.json', draftFiles)]);
+if (hash(lntnDraftArtifact) !== lntnDraftArtifactSha) throw new Error('lntn draft release artifact digest changed');
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  if (!args.length) process.stdout.write(lntnArtifact);
-  else if (args.length === 1 && args[0] === '--release-metadata') process.stdout.write(JSON.stringify(lntnTool));
-  else throw new Error('Usage: bun server/src/lntn/tooth.ts [--release-metadata]');
+  const draft = args[0] === '--with-draft-inspect';
+  if (draft) args.shift();
+  if (!args.length) process.stdout.write(draft ? lntnDraftArtifact : lntnArtifact);
+  else if (args.length === 1 && args[0] === '--release-metadata') process.stdout.write(JSON.stringify(draft ? lntnDraftTool : lntnTool));
+  else throw new Error('Usage: bun server/src/lntn/tooth.ts [--with-draft-inspect] [--release-metadata]');
 }

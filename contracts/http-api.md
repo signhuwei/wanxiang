@@ -156,7 +156,11 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 
 1.1.0 在原有规则基础上增加 `cave-progress.json`，声明只读工具 `cave_progress`。用 `bun server/src/dongtian/tooth.ts --with-progress --release-metadata` 生成发行登记信息，用 `bun server/src/dongtian/tooth.ts --with-progress` 生成制品。管理员在合约中选择这次发行后，Edge 会为通过实测的宿主版本装配 stdio 工具。已有 1.0.x 签发继续使用原有内容。
 
-受管会话的 `POST /v1/edge/cave-progress` 使用设备凭据，输入为 `{release_id,session_id,cave_id}`。Server 逐次核对活动设备、会话所有者、宿主、当期签发的进度组件（`lntn@1.0.0` 或 `onex-dongtian@1.1.0`），以及该成员已加入的洞天与执行位置的绑定。灵通使用已确认的最新启动或恢复事件，可继承该事件已核验的项目根绑定；没有继承标记时按本次实际上报的目录精确匹配。后续恢复、结束、采集缺口和等待回流补齐都会影响位置判断。旧发行继续按会话的核心工作空间精确匹配。成功返回 `{cave_id,revision,task_counts}`。修订为洞天配置修订，任务数量按当前成员参与的任务状态实时统计。凭据无效返回 401，撤权返回 403，会话未就绪、未加入或当前位置无绑定返回 404。响应没有会话正文、任务标题和路径。
+灵通 `lntn@1.1.0` 增加只读工具 `lntn_draft_inspect`。平台以 `bun server/src/lntn/tooth.ts --with-draft-inspect --release-metadata` 生成登记信息，运行 `bun server/src/lntn/tooth.ts --with-draft-inspect` 输出对应制品。需要这一能力的成员须签发该版本。1.0.0 的生成命令、制品摘要和工具清单继续生效。
+
+受管会话使用 `POST /v1/edge/lntn/draft-inspect`。Agent 提供 `{cave_id,draft_id}`，onexd 验证本次启动专用的能力凭据，代为附上设备 Bearer、`session_id` 和 `release_id`。Server 核对当前签发的精确 1.1.0 发行、活动会话的设备和所有者、获准宿主、洞天成员及执行位置。随后按所有者、洞天、草稿 ID、作者授权的原生会话 ID 读取一个当前版本，逐次审计，返回草稿详情和 `actions:["read"]`。未授权给该会话的草稿返回 404，撤回有效发行返回 403。创建、编辑、提交和列举草稿通过本人 Web 或 CLI 入口完成。
+
+受管会话的 `POST /v1/edge/cave-progress` 使用设备凭据，输入为 `{release_id,session_id,cave_id}`。Server 逐次核对活动设备、会话所有者、宿主、当期签发的进度组件（`lntn@1.0.0`、`lntn@1.1.0` 或 `onex-dongtian@1.1.0`），以及该成员已加入的洞天与执行位置的绑定。灵通使用已确认的最新启动或恢复事件，可继承该事件已核验的项目根绑定；没有继承标记时按本次实际上报的目录精确匹配。后续恢复、结束、采集缺口和等待回流补齐都会影响位置判断。旧发行继续按会话的核心工作空间精确匹配。成功返回 `{cave_id,revision,task_counts}`。修订为洞天配置修订，任务数量按当前成员参与的任务状态实时统计。凭据无效返回 401，撤权返回 403，会话未就绪、未加入或当前位置无绑定返回 404。响应没有会话正文、任务标题和路径。
 
 成员显式分享摘录时，`source` 为 `{session_id,seq,excerpt}`。Server 核对本人会话、当期 `session.share`、原始消息已确认且未过期、摘录是其中连续原文，最长 2048 字符。系统注入和工具结果不能充当来源。共享的是独立保存的摘录，其读取逐次审计。留存期与原会话独立。
 
@@ -246,3 +250,30 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 ### 按洞天读取已归属的原生事件
 
 `GET /v1/observe/work/:id/events` 使用成员 Bearer，要求当前灵通签发和已加入的洞天。支持通用分页和按事件种类搜索，返回事件的 `work_id`、设备、序号、原会话、类型、时间与原始 payload。结果按发生时间、设备和原序号排序。原会话正文权限、已有分享、保留期限与已确认的回流游标共同限定列表和总数。每次读取记入 `observe.work.events.read` 审计。未加入返回 404，缺少灵通授权返回 403。有洞天归属的私人消息只有其原有读者可见。
+
+### 灵通的成员派工草稿
+
+成员网页使用 `/v1/lntn/drafts`。本人 Edge CLI 使用设备 Bearer 访问 `/v1/edge/lntn/drafts` 下的相同操作，归属从凭据解析。两个入口共享草稿 ID 与修订。每次请求都复核当期灵通签发。受管 Agent 通过单独的定向只读 MCP 请求核对草稿。所有详情响应都在同一事务记录 `lntn.draft.read` 审计。
+
+| 操作 | 输入与返回 |
+| --- | --- |
+| GET 集合 | 通用分页，可用 `q` 搜标题、`cave_id` 筛选洞天。仅列本人的草稿和已提交记录，条目省略说明正文。可新建时集合动作含 `create`，限定洞天时按当前成员资格及洞天模板判断。成员任务列表的 `list_member_task_drafts` 动作控制入口。 |
+| POST 集合 | 提交 `assignee_id,title,description?,cave_id?,inspect_session_id?`。收件人使用稳定成员 ID，标题和说明沿用任务的 160、4096 UTF-16 码元上限。返回 201。可携带 `Idempotency-Key`；同一用户可跨 Web 和 CLI 以同键同意图重试并取回当前草稿，不同意图返回 409。 |
+| GET `/:id` | 返回 `id,revision,assignee_id,title,description,cave_id,inspect_session_id,status,task_id,actions`。ID 为 `draft_` 加 ULID。其他成员（包括收件人）查询返回 404。 |
+| PATCH `/:id` | 提供 `revision` 和要修改的草稿字段。省略字段沿用原值，`cave_id:null` 清除归属；更改收件人、内容或洞天会清除旧的会话查看授权，明确提供 `inspect_session_id` 可重新授权。过期修改返回 409，对前一修订原样重试可获得已保存结果。 |
+| POST `/:id/submit` | 仅接受 `{revision}`，目标或正文的变化须先修改草稿。Server 在写事务内重新核对双方资格、洞天权限及模板，创建成员任务并记录唯一的 `task_id`，将状态从 `draft` 更新为 `submitted` 并推进修订。重放被提交的修订返回同一任务。 |
+
+`inspect_session_id` 是作者明确选定的、位于当前洞天执行位置的本人活动会话。省略时仅作者可查看。草稿创建、读取、修改和会话检查均不会向收件人派工。提交只交付本次已保存的标题和说明，在任务详情中按成员身份访问。
+
+### 我的 Edge 目录快照
+
+从目标设备运行 `onex lntn directories publish <目录>`，把本次选定根的末段名称和直接子目录名称发布给该设备的 OneX 成员本人。每个设备只保存最近一次发布；在设备运行 `onex lntn directories clear` 即可清空。浏览页面不会写入本机文件、建立洞天绑定或启动 Agent。
+
+| 方法 | 路径 | 权限和结果 |
+| --- | --- | --- |
+| POST | `/v1/edge/lntn/directories` | 设备 Bearer 与 `X-OneX-Device-Id` 须匹配，成员具有当期灵通签发。请求含 `root_name`、最多 256 项的 `names` 和毫秒采集时刻 `captured_at_ms`。服务器返回 201 和 `snapshot_id`、`captured_at`、`expires_at`、`count`。 |
+| DELETE | `/v1/edge/lntn/directories` | 当前设备可清空自己的快照。撤销采用相同的设备身份核对，撤回包签发后仍可清除。 |
+| GET | `/v1/lntn/directories` | 成员登录，当前具有灵通签发，按 `cursor`、`limit` 分页列出本人有效设备。每项有 `device_id`、`name`、`os`、`online`、采集与过期时间，有效快照还提供 `root_name`、`snapshot_id` 及 `browse` 动作。 |
+| GET | `/v1/lntn/directories/:device_id?snapshot_id=...` | 逐次核验设备仍属于读者、签发和策略修订有效。按同一快照与分页游标返回 `items:[{name,relative_path}]`，同时返回设备状态及采集、过期时间。其他成员设备为 404，快照发生覆盖、清空、过期或签发修订变化为 409，读者失去灵通授权为 403。 |
+
+快照最多有效 15 分钟。离线但仍有效的设备可提供上次的快照，在线状态与采集时间分开显示。目录名不包含路径分隔符；CLI 只列普通可显示名称，忽略文件、隐藏目录和链接。它在 Unix 上逐级打开目录句柄且拒绝符号链接，在 Windows 上只接受本机盘路径并排除重解析点。跨端浏览接口不接受路径或遍历指令。选择更深一层须在该设备重新显式发布根。存储在下一次发布或主动清空时覆盖，到期后的访问由服务器拒绝。读取结果只用于选择候选位置，实际执行仍须在目标 Edge 重新核实目录及洞天归属。

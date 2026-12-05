@@ -1,7 +1,7 @@
 import type { MiddlewareHandler } from 'hono';
 import { ApiError } from './api';
 import { caveTool, issuedCaveSkillSha, legacyCaveTool, progressArtifactSha, progressTool } from './dongtian/tooth';
-import { lntnArtifactSha, lntnTool } from './lntn/tooth';
+import { lntnArtifactSha, lntnTool, lntnDraftArtifactSha, lntnDraftTool } from './lntn/tooth';
 import { pagination, tenantActor, type ManagementOptions } from './management';
 import { readPolicyHot } from './policy-data';
 import type { Store, Transaction } from './store';
@@ -11,10 +11,18 @@ type Reader = Pick<Transaction, 'get'>;
 
 export type IssuedSkill = { name: string; version: string; sha256: string; size: number; delivery: string; agents_json: string };
 
+function matchesLntn(skill: IssuedSkill, tool: typeof lntnTool, sha: string) {
+  return skill.name === tool.name && skill.version === tool.version
+    && skill.sha256 === sha && skill.delivery === tool.delivery
+    && (JSON.parse(skill.agents_json) as string[]).every(agent => tool.agents.includes(agent));
+}
+
+export function isDraftSkill(skill: IssuedSkill) {
+  return matchesLntn(skill, lntnDraftTool, lntnDraftArtifactSha);
+}
+
 function isLntn(skill: IssuedSkill) {
-  return skill.name === lntnTool.name && skill.version === lntnTool.version
-    && skill.sha256 === lntnArtifactSha && skill.delivery === lntnTool.delivery
-    && (JSON.parse(skill.agents_json) as string[]).every(agent => lntnTool.agents.includes(agent));
+  return matchesLntn(skill, lntnTool, lntnArtifactSha) || isDraftSkill(skill);
 }
 
 function isLegacyCave(skill: IssuedSkill) {

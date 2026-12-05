@@ -48,7 +48,8 @@ try{
   await p.locator('main').waitFor()
   await tasksPanel.getByRole('heading',{name:'洞天',exact:true}).waitFor()
   await tasksPanel.getByText('已下发，启动时装配',{exact:true}).waitFor()
-  assert.equal(await tasksPanel.locator('dt').count(),5)
+  assert.equal(await tasksPanel.locator('dt').count(),6)
+  assert.equal(await tasksPanel.locator('dt').filter({hasText:'核对派工草稿'}).locator('+ dd').innerText(),'未提供')
   assert.equal(await tasksPanel.getByText('示例预览 Agent',{exact:false}).count(),0)
   assert.equal(await tasksTab.getAttribute('aria-selected'),'true')
   assert.equal(await update.isVisible(),false)
@@ -311,12 +312,13 @@ try{
   await caveTab.click()
   assert.equal(await workbench.locator('#cave-hosts').innerText(),'')
   await workbench.evaluate(()=>{
-    window.codexCave={read_rules:'configured',call_tools:'unavailable',start_task:'supported',
+    window.codexCave={read_rules:'configured',call_tools:'configured',inspect_draft:'configured',start_task:'supported',
       resume_session:'unavailable',append_session:'unavailable'}
     document.dispatchEvent(new Event('visibilitychange'))
   })
   await caveTab.click()
   await workbench.locator('#tasks-panel').getByText('宿主支持，执行需派工授权',{exact:true}).waitFor()
+  assert.equal(await workbench.locator('#cave-hosts dt').filter({hasText:'核对派工草稿'}).locator('+ dd').innerText(),'已下发，启动时装配')
   await workbench.getByRole('button',{name:'在浏览器打开洞天'}).click()
   assert.deepEqual(await workbench.evaluate(()=>window.desktopCaveRequest),{op:'open_cave_workspace'})
   await workbench.evaluate(()=>{

@@ -2347,9 +2347,11 @@ dependencies = [
  "onex-core",
  "reqwest 0.12.28",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",
+ "windows-sys 0.59.0",
  "winreg",
 ]
 

@@ -391,7 +391,7 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
     assert!(hidden(&client.call(status_cmd).await));
     assert_eq!(client.call(r#"{"cmd":"login","token":"test-device"}"#).await["ok"], true);
     let status = client.call(status_cmd).await;
-    let mut expected = json!({"read_rules":"configured", "call_tools":"unavailable", "start_task":"unavailable",
+    let mut expected = json!({"read_rules":"configured", "call_tools":"unavailable", "inspect_draft":"unavailable", "start_task":"unavailable",
         "resume_session":"unavailable", "append_session":"unavailable"});
     assert_eq!(caps(&status, "claude-code"), Some(expected.clone()));
     assert!(caps(&status, "kimi-code").is_none()); // 1.0.0 did not qualify Kimi.
@@ -435,6 +435,18 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
     let changed = caps(&client.call(status_cmd).await, "claude-code").unwrap();
     assert_eq!(changed["read_rules"], "configured");
     assert_eq!(changed["call_tools"], "unavailable");
+    let mut draft: Value = serde_json::from_str(include_str!("../../../server/src/lntn/releases/1.1.0/release.json")).unwrap();
+    draft["id"] = json!(tool.id);
+    draft["size"] = json!(1024);
+    {
+        let mut cfg = state.config.write().unwrap();
+        cfg.agents[1].version = "0.164.0".into();
+        cfg.tools = vec![serde_json::from_value(draft).unwrap()];
+    }
+    let status = client.call(status_cmd).await;
+    assert_eq!(caps(&status, "codex").unwrap()["inspect_draft"],
+        if (os, arch) == ("darwin", "arm64") { "configured" } else { "unavailable" });
+    assert_eq!(caps(&status, "kimi-code").unwrap()["inspect_draft"], "unavailable");
     state.config.write().unwrap().tools.clear();
     assert!(hidden(&client.call(status_cmd).await));
 }

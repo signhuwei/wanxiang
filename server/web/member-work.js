@@ -1,4 +1,5 @@
 import { showTaskDelegations } from './task-delegations.js'
+import { draftEditor } from './lntn-drafts.js'
 import { createLedger } from './ledger.js'
 import { button, detailPanel, el } from './panel.js'
 import { inputField } from './policy-controls.js'
@@ -28,7 +29,7 @@ function input(tag, name, limit) {
   return node
 }
 
-export function recipientPicker(host, api, signal, { caveId, label = '接收人', dispatch = false } = {}) {
+export function recipientPicker(host, api, signal, { caveId, label = '接收人', dispatch = false, selected } = {}) {
   const search = el('input')
   search.type = 'search'
   const select = el('select')
@@ -39,12 +40,13 @@ export function recipientPicker(host, api, signal, { caveId, label = '接收人'
   const more = button('更多成员', () => load(true), 'link')
   host.append(inputField('查找成员', search, true), inputField(label, select, true), message, more)
   let controller, timer, cursor
-  function reset() {
+  function reset(initial = false) {
     clearTimeout(timer)
     controller?.abort()
     cursor = null
     search.setAttribute('aria-busy', 'true')
     select.replaceChildren(new Option('请选择接收人', ''))
+    if (initial && selected) select.add(new Option(selected, selected, true, true))
     select.disabled = true
     message.textContent = '正在查找成员…'
     more.hidden = true
@@ -64,7 +66,9 @@ export function recipientPicker(host, api, signal, { caveId, label = '接收人'
         const eligible = !dispatch || member.actions.includes('receive_task')
         const option = new Option(member.name + ' · ' + member.id + (eligible ? '' : '（未获灵通接单资格）'), member.id)
         option.disabled = !eligible
-        select.add(option)
+        const existing = [...select.options].find(o => o.value === member.id)
+        if (existing) { existing.text = option.text; existing.disabled = !eligible }
+        else select.add(option)
       }
       cursor = page.next_cursor
       select.disabled = select.options.length === 1
@@ -83,7 +87,7 @@ export function recipientPicker(host, api, signal, { caveId, label = '接收人'
       }
     }
   }
-  reset()
+  reset(true)
   void load()
   search.addEventListener('input', () => {
     reset()
@@ -91,36 +95,6 @@ export function recipientPicker(host, api, signal, { caveId, label = '接收人'
   })
   signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
   return select
-}
-
-function createTask(pane, api, signal, onSaved, caveId) {
-  const fields = el('div', 'form-grid')
-  const notice = el('p', 'notice error')
-  notice.setAttribute('role', 'alert')
-  const recipient = recipientPicker(fields, api, signal, { caveId, dispatch:true })
-  const title = input('input', 'title', 160)
-  const description = input('textarea', 'description', 4096)
-  fields.append(inputField('标题', title, true), inputField('任务说明', description, true))
-  const scope = el('p', 'muted')
-  scope.textContent = '接收人会看到这里填写的标题和任务说明。任务仅对你和接收人可见。'
-  pane.body.append(notice, fields, scope)
-  const send = writeTask(api, signal)
-  const submit = button('派发任务', async () => {
-    if (!recipient.value || !title.value.trim()) {
-      notice.textContent = '请选择接收人并填写标题'
-      const missing = recipient.value ? title : recipient
-      missing.focus()
-      return
-    }
-    submit.disabled = true
-    try {
-      const task = await send(base, { assignee_id: recipient.value, title: title.value, description: description.value, cave_id: caveId })
-      if (!signal.aborted) onSaved(task)
-    } catch (error) {
-      if (!signal.aborted) notice.textContent = error.message
-    } finally { submit.disabled = false }
-  }, 'primary')
-  pane.foot.replaceChildren(submit)
 }
 
 const maxBundleBytes = 4 * 1024 * 1024
@@ -269,11 +243,17 @@ export function memberWorkPage(host, api, signal, cave, selectedId) {
         list.reloadInBackground()
         taskDetail(pane, api, local, task, saved, () => entry(task))
       }
-      if (!item) return createTask(pane, api, local, saved, cave?.id)
+      if (!item) return draftEditor(pane, api, local, { recipientPicker, caveId: cave?.id, onTask: saved,
+        onSave: draft => { location.hash = draftRoute() + '&open=' + encodeURIComponent(draft.id) } })
       const task = await api.get(base + '/' + encodeURIComponent(item.id), { signal: local })
       if (!local.aborted) taskDetail(pane, api, local, task, saved, () => entry(task))
     })
   }
+  const draftRoute = () => '#/tenant/work?view=drafts' + (cave ? '&cave=' + encodeURIComponent(cave.id) : '')
+  const drafts = button('派工草稿', () => { location.hash = draftRoute() })
+  const directories = button('我的设备目录', () => { location.hash = '#/tenant/work?view=directories' })
+  drafts.hidden = true
+  directories.hidden = true
   list = createLedger(host, {
     title: cave ? cave.title + ' · 任务与交付' : '我的工作', signal, searchLabel: '查找任务', emptyText: '暂无任务', filters: [
       { key: 'box', label: '任务范围', options: [
@@ -285,11 +265,18 @@ export function memberWorkPage(host, api, signal, cave, selectedId) {
       { key: 'assignee_name', title: '接收人' }, { key: 'status', title: '状态', render: t => states[t.status] || t.status },
       { key: 'updated_at', title: '更新时间', render: t => formatDateTime(t.updated_at) }
     ],
-    fetchPage: ({ filters, q, cursor, limit, signal }) => api.get(base, { params: { ...filters, cave_id: cave?.id, q, cursor, limit }, signal }),
+    fetchPage: async ({ filters, q, cursor, limit, signal }) => {
+      const page = await api.get(base, { params: { ...filters, cave_id: cave?.id, q, cursor, limit }, signal })
+      if (!signal.aborted) {
+        drafts.hidden = !page.actions?.includes('list_member_task_drafts')
+        directories.hidden = !page.actions?.includes('list_lntn_directories')
+      }
+      return page
+    },
     onOpen: entry, onCreate: !cave || cave.actions.includes('create_task') ? () => entry(null) : undefined,
     createAction: 'create_member_task', createLabel: '派发任务'
   })
-  host.querySelector('.toolbar').append(button('刷新任务', () => list.reload()))
+  host.querySelector('.toolbar').append(drafts, directories, button('刷新任务', () => list.reload()))
   window.addEventListener('focus', () => list.reloadInBackground(), { signal })
   if (selectedId) entry({ id: selectedId, title: '任务详情' })
 }

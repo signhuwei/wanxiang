@@ -55,6 +55,10 @@ try {
     return page
   }
   const issuer = await openInbox(author)
+  if (process.argv.includes('--draft-cli')) {
+    const { checkNativeDraft } = await import('./lntn-native-draft-check.js')
+    await checkNativeDraft({page:issuer,app,dir,author,reviewer,auth})
+  }
   async function downloadVersion(version) {
     const downloaded = issuer.waitForEvent('download')
     await button(issuer.locator('details[data-version="' + version + '"]'), '下载 Git bundle').click()

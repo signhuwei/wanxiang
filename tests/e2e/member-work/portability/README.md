@@ -1,5 +1,15 @@
 # 洞天技能在原生 Agent 中的验收
 
+## 灵通 1.1.0 原生会话定向查看草稿
+
+2026-12-05 在 macOS arm64 使用本次开发版 onexd、官方 Codex CLI 0.164.0（SHA-256 `d8990e3ee7acfbc26f91265b12a1a83f0fee40d0e0f8f1f40a37d4ec21f499cf`）和本机回环模型。隔离租户发布并签发 `lntn@1.1.0`（SHA-256 `a099fa00abca68d42fe9d2aadc42e6e194524fa00a4ceaa5a08693366ce6f414`）。宿主的第一段原生会话登记项目目录，成员绑定洞天并邀请收件人。第二段会话开始后，测试驱动通过成员 Web API 创建草稿，将查看权限授予第二段会话的真实 SID。原生 MCP 调用 `mcp__onex_lntn__lntn_draft_inspect`，读到与成员草稿一致的正文、收件人、修订及只读动作。原生会话运行中撤销签发，第二次调用返回拒绝。草稿保持未提交。
+
+在 macOS arm64 配置构建的 `ONEX_POC_DAEMON` 和原厂 `ONEX_POC_CODEX`，在仓库根目录运行以下命令。回环模型按固定脚本调用工具，本次验收覆盖单机受管适配及正式服务端授权链路。
+
+```sh
+bun --no-env-file tests/e2e/member-work/portability/progress.ts codex --draft-inspect
+```
+
 ## 灵通 1.0.0 原生进度与撤权
 
 2026-12-05 在 Apple Silicon Mac 使用此分支构建的 `onexd`、官方 Codex CLI 0.164.0 和本机回环模型，在隔离租户中通过 Tooth 正式接口发布并签发 `lntn@1.0.0`。测试以 APFS clone 预置原厂 CLI 的下载缓存，Edge 启动时复核其摘要。灵通制品从设备授权的下载端点装配。第一个原生会话登记项目目录，测试成员将其绑定到洞天。第二个原生会话调用 `mcp__onex_dongtian__cave_progress` 返回预期修订 2 和本人任务计数。撤回签发后，同一会话的下一次调用被拒。宿主使用已有 MCP 服务名，以兼容既有工具调用。
