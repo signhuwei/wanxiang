@@ -12,6 +12,8 @@ jobs:
       run:
         shell: powershell
     steps:
+      - name: Check out the exact bytes of signed Tooth inputs
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           path: controls
