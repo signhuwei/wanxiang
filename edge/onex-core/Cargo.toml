@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+rand.workspace = true
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
@@ -12,6 +14,7 @@ tokio = { workspace = true, features = ["net", "io-util", "time", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

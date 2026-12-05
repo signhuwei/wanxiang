@@ -9,12 +9,13 @@ import { deviceActor } from './device-actor';
 import { expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
 import { readPolicyHot } from './policy-data';
 import type { Store, Transaction } from './store';
+import { bindSelfWorkspace, checkDeviceTarget, ownRequest, requireSelfExecution, type SelfRequest } from './lntn/self-requests';
 import { directoryHash } from './workspace-binding';
 
 type Reader = Pick<Transaction, 'get' | 'all'>;
 type Work = { id: string; issuer_id: string; assignee_id: string; status: string; revision: number;
   title: string; description: string; both_active: number; cave_id: string | null };
-type Grant = { id: string; task_id: string; agent: string; budget_milli: number; device_id: string | null;
+type Grant = { id: string; task_id: string|null; self_request_id:string|null; agent: string; budget_milli: number; device_id: string | null;
   session_id: string | null; native_session_id: string | null; workspace_id: string | null; created_at: string; stopped_at: string | null };
 type Amounts = { used_milli: number; reserved_milli: number };
 const base = '/v1/member-tasks/:id/delegations';
@@ -26,6 +27,16 @@ function work(sql: Reader, id: string, user: string) {
     WHERE t.id=? AND ? IN (t.issuer_id,t.assignee_id)`, [id,user]);
   if (!row) throw new ApiError('not_found');
   return row;
+}
+
+// Both origins share the same grant, budget and usage records. Personal execution
+// grants belong exclusively to the request owner and do not appear in member inboxes.
+function grantWork(sql:Transaction,grant:Grant,user:string):{task:Work;self:SelfRequest|null} {
+  if (grant.task_id) return {task:work(sql,grant.task_id,user),self:null};
+  const self = ownRequest(sql,grant.self_request_id!,user);
+  const active = sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'",[user]);
+  return {task:{id:self.id,title:self.title,description:self.description,revision:self.revision,cave_id:self.cave_id,
+    status:'working',assignee_id:user,issuer_id:user,both_active:active?1:0},self};
 }
 
 function amounts(sql: Reader, id: string): Amounts {
@@ -44,7 +55,7 @@ function wire(sql: Reader, grant: Grant, task: Work, user: string, canLaunch: bo
   }
   const result = sql.get<{sha256:string;created_at:string}>('SELECT sha256,created_at FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
   if (result) actions.push('read_result');
-  const { workspace_id, ...metadata } = grant;
+  const { workspace_id, self_request_id: _self, ...metadata } = grant;
   return { ...metadata, ...(task.assignee_id === user && workspace_id && { workspace_id }), ...totals,
     result, actions, overage_milli: Math.max(0, totals.used_milli - grant.budget_milli) };
 }
@@ -155,7 +166,7 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
     });
   });
 
-  function deviceCommand(bind: boolean) {
+  function deviceCommand(action: 'prepare'|'bind'|'reserve') {
     return async (c: Context) => {
       const actor = deviceActor(store,c,opts.now());
       const body = await json(c);
@@ -164,14 +175,30 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
         const at = opts.now();
         const { user,device } = deviceActor(store,c,at);
         const grant = grantById(sql,c.req.param('id')!);
-        const task = work(sql,grant.task_id,user);
+        const { task,self } = grantWork(sql,grant,user);
+        if (self) requireSelfExecution(store,sql,self,device,at,grant.workspace_id);
         requireTaskCave(store,opts.dataDir,sql,task.cave_id,user);
         if (!mayDelegate(sql,task,user) || grant.stopped_at) throw new ApiError('forbidden');
         if (grant.device_id && (grant.device_id !== device || grant.session_id !== sid)) throw new ApiError('forbidden');
-        if (bind) {
+        if (action==='prepare') {
+          if (!self) throw new ApiError('not_found');
+          checkDeviceTarget(store,sql,self,body,at,!!grant.device_id);
+          if (!grant.device_id) sql.run('UPDATE lntn_self_requests SET launch_attempt=? WHERE id=?',
+            [field(body.attempt_id,'attempt_id'),self.id]);
+          return c.json({cave_id:self.cave_id,bind_if_missing:!!self.bind_if_missing});
+        }
+        if (action==='bind') {
           if (body.agent !== grant.agent) throw new ApiError('forbidden');
           let workspace: string | null = null;
-          if (task.cave_id) {
+          if (self) {
+            if (body.cave_id!==self.cave_id) throw new ApiError('forbidden');
+            checkDeviceTarget(store,sql,self,body,at,!!grant.device_id);
+            if (self.launch_attempt!==body.attempt_id) throw new ApiError('conflict',{reason:'prepare_required'});
+            if (grant.device_id) {
+              requireBoundWorkspace(sql,task.cave_id,grant,user,device);
+              workspace = grant.workspace_id;
+            } else workspace = bindSelfWorkspace(sql,self,iso(at));
+          } else if (task.cave_id) {
             const root = directoryHash(body.root_hash);
             const bound = root && sql.get<{ workspace_id: string }>(`SELECT b.workspace_id FROM cave_workspace_bindings b
               JOIN workspaces w ON w.id=b.workspace_id WHERE b.cave_id=? AND b.user_id=? AND b.device_id=?
@@ -184,8 +211,13 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
           if (!grant.device_id) {
             if (sql.get('SELECT 1 FROM task_delegations WHERE device_id=? AND session_id=?',[device,sid])) throw new ApiError('conflict');
             sql.run('UPDATE task_delegations SET device_id=?,session_id=?,workspace_id=? WHERE id=?',[device,sid,workspace,grant.id]);
+            if (self) {
+              sql.run('UPDATE lntn_self_requests SET revision=revision+1,updated_at=?,launch_attempt=? WHERE id=?',[iso(at),field(body.attempt_id,'attempt_id'),self.id]);
+              sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+                ['aud_'+ulid(),user,'lntn.self.bound',self.id,JSON.stringify({delegation_id:grant.id,workspace_id:workspace}),iso(at)]);
+            }
           }
-          return c.json({id:grant.id,task_id:task.id,title:task.title,description:task.description,
+          return c.json({id:grant.id,...(self ? {self_request_id:task.id} : {task_id:task.id}),title:task.title,description:task.description,
             session_id:sid,agent:grant.agent,device_id:device,...(workspace && task.cave_id && { workspace_id: workspace,
               cave: readCaveContext(sql,task.cave_id,user,iso(at),{ purpose:'delegation.bind',delegation_id:grant.id }) })});
         }
@@ -226,7 +258,7 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
     return store.tenant(actor.tenant).write(sql => {
       const {user,device} = deviceActor(store,c,opts.now());
       const grant = grantById(sql,c.req.param('id')!);
-      const task = work(sql,grant.task_id,user);
+      const { task,self } = grantWork(sql,grant,user);
       if (task.assignee_id !== user || grant.device_id !== device || grant.session_id !== sid)
         throw new ApiError('forbidden');
       const records = sql.all<{delegation_id:string; reservation_nonce:string}>(`
@@ -238,6 +270,7 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
       // A retracted cave grant may release its own existing hold. Only a live grant can
       // create a new tombstone for a reservation that hasn't arrived yet.
       if (task.cave_id && !records.length) {
+        if (self) requireSelfExecution(store,sql,self,device,opts.now(),grant.workspace_id);
         requireTaskCave(store,opts.dataDir,sql,task.cave_id,user);
         requireBoundWorkspace(sql,task.cave_id,grant,user,device);
         if (grant.stopped_at || !mayDelegate(sql,task,user)) throw new ApiError('forbidden');
@@ -261,9 +294,10 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
       const at = opts.now();
       const { user,device } = deviceActor(store,c,at);
       const grant = grantById(sql,c.req.param('id')!);
-      const task = work(sql,grant.task_id,user);
+      const { task,self } = grantWork(sql,grant,user);
       if (!task.both_active || task.assignee_id !== user || grant.device_id !== device || grant.session_id !== sid)
         throw new ApiError('forbidden');
+      if (self) requireSelfExecution(store,sql,self,device,at,grant.workspace_id);
       requireTaskCave(store,opts.dataDir,sql,task.cave_id,user);
       requireBoundWorkspace(sql,task.cave_id,grant,user,device);
       const prior = sql.get<{sha256:string}>('SELECT sha256 FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
@@ -276,12 +310,14 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
         throw new ApiError('forbidden');
       sql.run('INSERT INTO task_delegation_results(delegation_id,content,sha256,created_at) VALUES(?,?,?,?)',[grant.id,content,sha256,iso(at)]);
       sql.run('UPDATE task_delegations SET stopped_at=? WHERE id=?',[iso(at),grant.id]);
-      sql.run('UPDATE member_tasks SET revision=revision+1,updated_at=? WHERE id=?',[iso(at),task.id]);
+      if (self) sql.run('UPDATE lntn_self_requests SET revision=revision+1,updated_at=? WHERE id=?',[iso(at),task.id]);
+      else sql.run('UPDATE member_tasks SET revision=revision+1,updated_at=? WHERE id=?',[iso(at),task.id]);
       sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
-        ['aud_'+ulid(),user,'member_task.delegation.result',task.id,JSON.stringify({delegation_id:grant.id,sha256}),iso(at)]);
+        ['aud_'+ulid(),user,self ? 'lntn.self.result' : 'member_task.delegation.result',task.id,JSON.stringify({delegation_id:grant.id,sha256}),iso(at)]);
       return c.json({sha256});
     });
   });
-  app.post(deviceBase+'/bind',deviceCommand(true));
-  app.post(deviceBase+'/reserve',deviceCommand(false));
+  app.post(deviceBase+'/prepare',deviceCommand('prepare'));
+  app.post(deviceBase+'/bind',deviceCommand('bind'));
+  app.post(deviceBase+'/reserve',deviceCommand('reserve'));
 }

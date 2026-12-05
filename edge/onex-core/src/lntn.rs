@@ -149,6 +149,35 @@ pub fn bind(path: &Path, cave_id: &str) -> Result<()> {
     }
 }
 
+/// Atomically publish the marker relative to the checked directory, even if an
+/// ancestor is renamed while the server authorizes a self dispatch.
+#[cfg(unix)]
+pub(crate) fn bind_open_directory(root: &fs::File, cave: &str) -> Result<()> {
+    use rustix::fs::{AtFlags, Mode, OFlags, linkat, mkdirat, openat, unlinkat};
+    ensure!(valid_cave_id(cave), "洞天 ID 格式无效");
+    match mkdirat(root, MARKER, Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let marker = openat(root, MARKER, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    let name = format!(".bind-{:032x}", rand::random::<u128>());
+    let mut stage = fs::File::from(openat(&marker, name.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC, Mode::from_raw_mode(0o600))?);
+    let mut commit = || -> Result<()> {
+        serde_json::to_writer(&mut stage, &Binding { version:1, cave_id:cave.into() })?;
+        writeln!(stage)?;
+        stage.sync_all()?;
+        // A concurrent winner is checked by Directory::bind against the requested cave.
+        match linkat(&marker, name.as_str(), &marker, BINDING, AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    };
+    let result = (commit)();
+    let _ = unlinkat(&marker, name.as_str(), AtFlags::empty());
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

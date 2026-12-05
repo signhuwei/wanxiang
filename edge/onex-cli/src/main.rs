@@ -43,7 +43,7 @@ const USAGE: &str = "usage:
   onex login --tenant <租户 ID 或简称> --username <用户名> [--server <地址>] [--name <设备名>]
   onex login <邮箱或手机号> [--invite <邀请码>] [--tenant <租户>] [--server <地址>] [--name <设备名>]
   onex run <claude-code|codex|kimi-code|deepseek-desktop|workbuddy|codex-desktop|claude-desktop> [--model <模型>] [--managed]
-  onex run codex --delegation <dlg_id> [--model <模型>]
+  onex run codex --delegation <dlg_… 或 sdg_…> [--model <模型>]
   onex update <agent>
   onex status
   onex cave status
@@ -317,8 +317,9 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     };
     let cwd = std::env::current_dir()?;
     let delegated = delegation.is_some();
+    let self_dispatch = delegation.as_ref().is_some_and(|id|id.starts_with("sdg_"));
     let req = if let Some(delegation_id) = delegation {
-        Request::LaunchDelegatedCodex { delegation_id, cwd: cwd.to_string_lossy().into(), env, private_stdin: true, model }
+        Request::LaunchDelegatedCodex { delegation_id, cwd: cwd.to_string_lossy().into(), env, private_stdin: true, pinned_cwd: self_dispatch, model }
     } else { Request::Launch {
         agent: agent.into(),
         program,
@@ -343,7 +344,10 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
         l["session_id"].as_str().unwrap_or("")
     );
     let mut cmd = std::process::Command::new(l["program"].as_str().context("no program")?);
-    cmd.env_clear().current_dir(l["cwd"].as_str().context("no cwd")?);
+    cmd.env_clear();
+    if !self_dispatch {
+        cmd.current_dir(l["cwd"].as_str().context("no cwd")?);
+    }
     for a in l["args"].as_array().context("no args")? {
         cmd.arg(a.as_str().context("bad arg")?);
     }
@@ -354,7 +358,16 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     // Ctrl+C 交给前台的 Agent；这里只等它退出
     let status = match terminal {
         Ok(terminal) => {
-            let result = run_child(&mut cmd, l["delegation_stdin"].as_str()).with_context(|| format!("启动 {binary} 失败"));
+            let result = (|| {
+                if self_dispatch {
+                    // Inherit the terminal's actual working directory, never re-open
+                    // a formerly approved path to set the child's cwd.
+                    let d = onex_core::directory::Directory::open(&std::env::current_dir()?)?;
+                    anyhow::ensure!(d.is_process_cwd()? && l["directory_identity"] == serde_json::to_value(d.identity()?)?,
+                        "执行目录或洞天在核验后发生变化");
+                }
+                run_child(&mut cmd, l["delegation_stdin"].as_str()).with_context(|| format!("启动 {binary} 失败"))
+            })();
             drop(terminal);
             result
         }

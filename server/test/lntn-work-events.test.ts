@@ -81,3 +81,55 @@ test('verified work events span distinct device roots while original session vis
     await f.close();
   }
 });
+
+test('an inherited marker can use the exact bound child at the time of the event, with the bound marker root preferred',async()=>{
+  const f=await caveFlowFixture();
+  let ws:ReturnType<typeof connectDeviceSocket>|undefined;
+  try {
+    const {call,tenantId}=f;
+    const alice=await f.member('child-owner',tenantId), bob=await f.member('child-peer',tenantId);
+    await f.enable('lntn');
+    const cave=await call('caves',201,alice.token,{title:'scope',template:'personal',invitee_ids:[bob.id]});
+    await call('caves/'+cave.id+'/accept-invite',200,bob.token,{});
+    const second=await call('caves',201,alice.token,{title:'elsewhere',template:'personal'});
+    const register=(token:string,name:string)=>call('devices',201,token,{name,os:'darwin',arch:'arm64'});
+    const local=await register(alice.token,'local'), remote=await register(alice.token,'remote'), peer=await register(bob.token,'peer');
+    ws=connectDeviceSocket(f.url.href.replace(/^http:/,'ws:')+'v1/edge/ws',local.device_token);
+    await ws.hello({os:'darwin',arch:'arm64'});
+    const db=f.store.tenant(tenantId);
+    const child='c'.repeat(64), parent='d'.repeat(64), foreign='e'.repeat(64), sibling='f'.repeat(64);
+    const now=new Date().toISOString(), earlier=new Date(Date.now()-3600000).toISOString();
+    async function bind(id:string,root:string,device:string,owner:string,work:string) {
+      await db.write(sql=>{
+        sql.run('INSERT INTO workspaces(id,canonical_root_hash,device_id,user_id) VALUES(?,?,?,?)',[id,root,device,owner]);
+        sql.run('INSERT INTO workspace_locations VALUES(?,?,?,?)',[device,owner,root,id]);
+        sql.run('INSERT INTO cave_workspace_bindings VALUES(?,?,?,?,?)',[work,owner,id,device,now]);
+      });
+    }
+    await bind('w-child',child,local.device_id,alice.id,cave.id);
+    await bind('w-sibling',sibling,local.device_id,alice.id,second.id);
+    await bind('w-remote',foreign,remote.device_id,alice.id,cave.id);
+    await bind('w-peer',foreign,peer.device_id,bob.id,cave.id);
+    let seq=0;
+    async function start(root_hash:string,work_root_hash:string,work_id:string,expected:string|null,at=now) {
+      const sid=randomUUID(),first=++seq,last=++seq;
+      ws!.send({type:'events',id:randomUUID(),batch:[
+        {seq:first,session_id:sid,kind:'session_start',at,payload:{agent:'codex',workspace:{root_hash,work_root_hash,work_id}}},
+        {seq:last,session_id:sid,kind:'user_message',at,payload:{content:'private message'}}]});
+      expect(await ws!.nextOf('events_ack')).toMatchObject({ack_seq:last});
+      const tags=db.all('SELECT work_id,binding_workspace_id FROM session_event_work WHERE device_id=? AND seq IN (?,?) ORDER BY seq',
+        [local.device_id,first,last]);
+      expect(tags).toEqual(expected ? [1,2].map(()=>({work_id,binding_workspace_id:expected})) : []);
+    }
+    await start(child,parent,cave.id,'w-child');
+    await start(child,parent,cave.id,null,earlier);
+    await start(foreign,parent,cave.id,null);
+    await start(sibling,parent,cave.id,null);
+    await start(child,parent,second.id,null);
+    await bind('w-parent',parent,local.device_id,alice.id,cave.id);
+    await start(child,parent,cave.id,'w-parent');
+    const events='observe/work/'+cave.id+'/events?q=user_message';
+    expect((await call(events,200,alice.token)).total).toBe(2);
+    expect((await call(events,200,bob.token)).total).toBe(0);
+  } finally {ws?.close();await f.close();}
+});

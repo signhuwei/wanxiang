@@ -65,6 +65,8 @@ pub fn default_home() -> Result<PathBuf, &'static str> {
 pub struct DirectorySnapshot {
     pub root_name: String,
     pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub root_hashes: std::collections::BTreeMap<String, crate::directory::DirectoryIdentity>,
     pub captured_at_ms: u64,
 }
 
@@ -152,6 +154,9 @@ pub enum Request {
         /// The caller can deliver a private task prompt over the child's stdin.
         #[serde(default)]
         private_stdin: bool,
+        /// The launcher checks the approved directory identity and inherits its actual cwd.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pinned_cwd: bool,
         #[serde(default)]
         model: Option<String>,
     },

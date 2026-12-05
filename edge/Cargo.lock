@@ -2361,8 +2361,11 @@ version = "0.1.0-rc37"
 dependencies = [
  "anyhow",
  "libc",
+ "rand",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "windows-sys 0.59.0",

@@ -7,6 +7,7 @@ import { eventText } from './observation.js'
 import { memberWorkPage, recipientPicker } from './member-work.js'
 import { draftPage } from './lntn-drafts.js'
 import { directoryPage } from './lntn-directories.js'
+import { selfRequestPage } from './lntn-self-requests.js'
 import { caveSource, pagedChoice } from './cave-source.js'
 import { pendingCaveDraft, saveCaveDraft, dropCaveDraft } from './cave-draft.js'
 
@@ -325,6 +326,7 @@ function caveList(host, api, session, signal, params, initial) {
 }
 
 export async function memberWorkHome(host, api, session, signal, params) {
+  if (params.get('view') === 'self-requests') return selfRequestPage(host, api, signal, params)
   if (params.get('view') === 'drafts') return draftPage(host, api, signal, params.get('cave'), params.get('open'), recipientPicker)
   if (params.get('view') === 'directories') return directoryPage(host, api, signal)
   const viewingCaves = params.get('view') === 'caves'

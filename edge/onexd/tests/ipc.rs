@@ -98,6 +98,10 @@ async fn status_login_shutdown() {
     assert_eq!(state.token.borrow().as_deref(), Some("dev_tok"));
     assert_eq!(c.call(r#"{"cmd":"status"}"#).await["logged_in"], true);
 
+    let legacy = c.call(r#"{"cmd":"launch_delegated_codex","delegation_id":"sdg_00000000000000000000000001","cwd":"/","env":{},"private_stdin":true}"#).await;
+    assert_eq!(legacy["error"]["code"], "invalid");
+    assert!(legacy["error"]["message"].as_str().unwrap().contains("新版 CLI"));
+
     // 只暴露公钥，与 daemon 内存里的私钥对应
     let d = c.call(r#"{"cmd":"device_info"}"#).await;
     assert_eq!(d["public_key"], state.device_key.public_b64());
@@ -362,7 +366,7 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
     let dir = tempfile::tempdir().unwrap();
     let (state, mut client, _shutdown) = start(dir.path(), None).await;
     let hosts = [("claude-code", "2.1.116"), ("codex", "0.164.0"), ("kimi-code", "2.3.0")];
-    let qualified: Vec<Value> = serde_json::from_str(include_str!("../src/cave_qualifications.json")).unwrap();
+    let qualified: Vec<Value> = serde_json::from_str(include_str!("../../../server/src/lntn/host-qualifications.json")).unwrap();
     let os = onex_core::ipc::os_name();
     let arch = onex_core::ipc::arch_name();
     let tool: ToolRelease = serde_json::from_value(json!({

@@ -36,7 +36,7 @@ const commands: Record<Command, { by: 'issuer_id' | 'assignee_id'; from: TaskSta
   accept:  { by: 'issuer_id',   from: 'submitted', to: 'accepted' },
 };
 
-function taskText(value: unknown, name: string, max: number, allowEmpty = false): string {
+export function taskText(value: unknown, name: string, max: number, allowEmpty = false): string {
   if (typeof value !== 'string' || value.length > max || (!allowEmpty && !value.trim()) ||
       !value.isWellFormed() || value.includes('\0')) invalid(name);
   return value;
@@ -214,7 +214,7 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
     const rows = db.all<Omit<Task,'description'>>(`SELECT ${taskColumns},${bothActive} ${taskSource}
       WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
     const names = memberNames(store, rows.flatMap(row => [row.issuer_id,row.assignee_id]));
-    const actions = hasLntnPackage(store,opts.dataDir,db,userId) ? ['list_member_task_drafts','list_lntn_directories'] : [];
+    const actions = hasLntnPackage(store,opts.dataDir,db,userId) ? ['list_member_task_drafts','list_lntn_directories','list_self_requests'] : [];
     if (actions.length && (!cave || canCreateInCave(db,cave,userId))) actions.push('create_member_task');
     return c.json(p.page(rows.map(row => summary(row, userId, names)), n, actions));
   });

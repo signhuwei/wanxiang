@@ -42,7 +42,11 @@ fn capture(path: &Path) -> Result<DirectorySnapshot> {
     names.sort();
     ensure!(serde_json::to_vec(&names)?.len() <= 48 * 1024, "目录清单太大，请选择较小的根目录");
     let captured_at_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis().try_into()?;
-    Ok(DirectorySnapshot { root_name, names, captured_at_ms })
+    let root_hashes = names.iter().filter_map(|name| {
+        let directory = onex_core::directory::Directory::open(&root.join(name)).ok()?;
+        Some((name.clone(), directory.identity().ok()?))
+    }).collect();
+    Ok(DirectorySnapshot { root_name, names, root_hashes, captured_at_ms })
 }
 
 #[cfg(unix)]

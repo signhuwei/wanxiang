@@ -1,8 +1,9 @@
 //! Wire identity for a verified launch or native session directory.
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use onex_core::directory::{canonical_directory as directory_path, root_hash as directory_hash};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+
 
 use crate::outbox::Outbox;
 
@@ -52,41 +53,6 @@ impl Workspace {
         let (work_id, work_root_hash) = binding.unzip();
         Some(Self { root_hash, name, work_id, work_root_hash })
     }
-}
-
-fn directory_hash(path: &Path) -> Option<String> {
-    #[cfg(unix)]
-    let digest = {
-        use std::os::unix::ffi::OsStrExt;
-        Sha256::digest(path.as_os_str().as_bytes())
-    };
-    #[cfg(windows)]
-    let digest = Sha256::digest(crate::desktop_launch::path_text(path).ok()?.as_bytes());
-    Some(crate::capture::hex(&digest))
-}
-
-// Darwin realpath can preserve the caller's case on case-insensitive volumes.
-// F_GETPATH returns the spelling of the opened directory on its own volume.
-#[cfg(target_os = "macos")]
-fn directory_path(path: &Path) -> Option<PathBuf> {
-    use std::ffi::OsString;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::{ffi::OsStringExt, fs::OpenOptionsExt};
-
-    let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(path).ok()?;
-    let mut buf = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: F_GETPATH takes a live fd and a writable PATH_MAX-byte buffer.
-    if unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
-        return None;
-    }
-    buf.truncate(buf.iter().position(|b| *b == 0)?);
-    Some(OsString::from_vec(buf).into())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn directory_path(path: &Path) -> Option<PathBuf> {
-    let path = path.canonicalize().ok()?;
-    path.is_dir().then_some(path)
 }
 
 // WorkBuddy's sidecar runtime lives outside the device directory.

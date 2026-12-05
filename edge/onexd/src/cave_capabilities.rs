@@ -15,12 +15,12 @@ pub(crate) struct Qualification {
     pub(crate) progress: bool,
     #[serde(default)]
     pub(crate) draft_inspect: bool,
-    delegation: bool,
+    pub(crate) delegation: bool,
 }
 
 pub(crate) fn qualification(host: &AgentRelease) -> Option<&'static Qualification> {
     static HOSTS: LazyLock<Vec<Qualification>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("cave_qualifications.json")).expect("native Dongtian host qualifications")
+        serde_json::from_str(include_str!("../../../server/src/lntn/host-qualifications.json")).expect("native Dongtian host qualifications")
     });
     HOSTS.iter().find(|row| row.agent == host.agent && row.version == host.version && row.os == host.os
         && row.arch == host.arch && row.sha256.eq_ignore_ascii_case(&host.sha256))

@@ -50,7 +50,7 @@ export function ipc(home: string, request: object): Promise<any> {
   });
 }
 export async function foundation(root: string, origin: string, cleanup: (() => unknown)[],
-  selectedHosts: readonly (keyof typeof cliPaths)[] = hosts) {
+  selectedHosts: readonly (keyof typeof cliPaths)[] = hosts, edgeEndpoint?: (url:URL)=>Promise<string>) {
   const home = join(root, 'edge');
   const dataDir = join(root, 'server');
   const daemon = realpathSync(process.env.ONEX_POC_DAEMON!);
@@ -115,16 +115,20 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
       entries: Object.entries(terms).map(([id, adjustment]) => ({ clause_ref: { id, version: 1 }, template_ref: null, adjustment })) });
   }
 
+  const endpoint = edgeEndpoint ? await edgeEndpoint(service.server.url) : 'ws://' + service.server.url.host + '/v1/edge/ws';
   const proc = Bun.spawn([daemon], { env: { ...env, HOME: root, ONEX_HOME: home, ONEX_ROUTER_PORT: '0',
-    ONEX_SERVER: 'ws://' + service.server.url.host + '/v1/edge/ws' }, stdout: 'ignore', stderr: 'inherit' });
+    ONEX_SERVER: endpoint }, stdout: 'ignore', stderr: 'inherit' });
   cleanup.push(async () => { proc.kill(); await proc.exited; });
   const info = await until(() => ipc(home, { cmd: 'device_info' }), x => !!x.public_key, 'device key');
   const dev = await api('/devices', scoped.token, { name: 'workspace', os: 'darwin', arch: 'arm64', public_key: info.public_key });
   const owner = await api('/auth/select-tenant', token, {tenant_id:tenantId});
-  async function enableLntn() {
+  async function enableLntn(version: '1.0.0' | '1.1.0' = '1.0.0') {
     const { cavePublisher } = await import('../../server/test/cave-package-fixture');
-    const { lntnArtifact, lntnTool } = await import('../../server/src/lntn/tooth');
-    const release = await cavePublisher(service.server.url, tenantId, token).publish(lntnTool, lntnArtifact);
+    const { lntnArtifact, lntnTool, lntnDraftArtifact, lntnDraftTool } = await import('../../server/src/lntn/tooth');
+    const publisher = cavePublisher(service.server.url, tenantId, token);
+    const release = version === '1.1.0'
+      ? await publisher.publish(lntnDraftTool, lntnDraftArtifact)
+      : await publisher.publish(lntnTool, lntnArtifact);
     await sign([release.id], true);
     return release;
   }
@@ -137,7 +141,7 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
     const release = name === 'lntn' ? await enableLntn() : await enableCavePackage(service, tenantId, token);
     return { user: account.user.id as string, token: reviewer.token as string, release: release.id, port: service.server.port! };
   }
-  return { version, home, db, cli, sign, platformToken:token as string, owner: owner.token as string, worker: scoped.token as string,
+  return { version, home, db, cli, sign, origin: service.server.url.origin, platformToken:token as string, owner: owner.token as string, worker: scoped.token as string,
     workerId: employee.user.id as string, api, request, enableCaveReview, enableLntn, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
     login: () => ipc(home, {cmd: 'login',token: dev.device_token}) };
 }

@@ -1,14 +1,13 @@
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json } from '../api';
-import { hasLntnPackage } from '../cave-package';
+import { executionCandidates, parseRelease, parseRoots, snapshotEpoch } from './targets';
 import { iso } from '../credentials';
 import { deviceActor } from '../device-actor';
 import { pagination, tenantActor, type ManagementOptions } from '../management';
-import { readHead } from '../policy-data';
 import type { Presence } from '../presence';
 import { strictObject } from '../routing-http';
-import type { Store, Transaction } from '../store';
+import type { Store } from '../store';
 
 const lifetime = 15 * 60 * 1000;
 const activeDevice = "d.status='active' AND d.user_id=? AND d.token_expires_at>?";
@@ -25,12 +24,6 @@ function name(value: unknown) {
   return text;
 }
 
-function epoch(store: Store, sql: Pick<Transaction,'get'>, user: string) {
-  if (!hasLntnPackage(store,store.dir,sql,user)) throw new ApiError('forbidden');
-  const head = readHead(sql)!;
-  return head.platform_revision + '/' + head.policy_revision;
-}
-
 export function directoryRoutes(app: Hono, store: Store, opts: ManagementOptions, presence: Presence) {
   function publisher(c: Context, at: number) {
     const actor = deviceActor(store,c,at);
@@ -41,25 +34,26 @@ export function directoryRoutes(app: Hono, store: Store, opts: ManagementOptions
   const endpoint = '/v1/edge/lntn/directories';
   app.post(endpoint, async c => {
     const initial = publisher(c,opts.now());
-    const body = strictObject(await json(c),'body',['root_name','names','captured_at_ms']);
+    const body = strictObject(await json(c),'body',['root_name','names','captured_at_ms','root_hashes','codex_release']);
     const root = name(body.root_name), raw = body.names, timestamp = body.captured_at_ms;
     if (!Array.isArray(raw) || raw.length > 256 || Buffer.byteLength(JSON.stringify(raw)) > 48*1024) invalid('names');
     if (typeof timestamp !== 'number' || !Number.isSafeInteger(timestamp)) invalid('captured_at_ms');
     const names = raw.map(name).sort();
     if (new Set(names).size !== names.length) invalid('names');
+    const roots = parseRoots(names,body.root_hashes), release = parseRelease(body.codex_release);
     const data = await store.tenant(initial.tenant).write(sql => {
       const now = opts.now();
       const {user,device} = publisher(c,now);
-      const signature = epoch(store,sql,user);
+      const signature = snapshotEpoch(store,sql,user);
       if (timestamp <= now-lifetime || timestamp > now+5000) invalid('captured_at_ms');
       const at = iso(timestamp), expires = iso(Math.min(timestamp,now)+lifetime);
       const id = 'dir_' + ulid();
-      const inserted = sql.run(`INSERT INTO lntn_directory_snapshots VALUES(?,?,?,?,?,?,?,?)
+      const inserted = sql.run(`INSERT INTO lntn_directory_snapshots (device_id,user_id,snapshot_id,policy_epoch,root_name,captured_at,expires_at,names_json,roots_json,codex_json) VALUES(?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(device_id) DO UPDATE SET user_id=excluded.user_id,snapshot_id=excluded.snapshot_id,
           policy_epoch=excluded.policy_epoch,root_name=excluded.root_name,captured_at=excluded.captured_at,
-          expires_at=excluded.expires_at,names_json=excluded.names_json
+          expires_at=excluded.expires_at,names_json=excluded.names_json,roots_json=excluded.roots_json,codex_json=excluded.codex_json
         WHERE excluded.captured_at>lntn_directory_snapshots.captured_at`,
-        [device,user,id,signature,root,at,expires,JSON.stringify(names)]);
+        [device,user,id,signature,root,at,expires,JSON.stringify(names),JSON.stringify(roots),release && JSON.stringify(release)]);
       if (!inserted.changes) throw new ApiError('conflict');
       return {snapshot_id:id,captured_at:at,expires_at:expires,count:names.length};
     });
@@ -72,9 +66,9 @@ export function directoryRoutes(app: Hono, store: Store, opts: ManagementOptions
       const now = opts.now(), {device,user} = publisher(c,now);
       const at = iso(now);
       // Retain only a timestamp to reject delayed uploads after a local clear.
-      sql.run(`INSERT INTO lntn_directory_snapshots VALUES(?,?,'','',NULL,?,?,'[]')
+      sql.run(`INSERT INTO lntn_directory_snapshots (device_id,user_id,snapshot_id,policy_epoch,root_name,captured_at,expires_at,names_json) VALUES(?,?,'','',NULL,?,?,'[]')
         ON CONFLICT(device_id) DO UPDATE SET snapshot_id='',policy_epoch='',root_name=NULL,
-          captured_at=max(captured_at,excluded.captured_at),expires_at=excluded.expires_at,names_json='[]'`, [device,user,at,at]);
+          captured_at=max(captured_at,excluded.captured_at),expires_at=excluded.expires_at,names_json='[]',roots_json='{}',codex_json=NULL`, [device,user,at,at]);
     });
     return c.json({cleared:true});
   });
@@ -82,7 +76,7 @@ export function directoryRoutes(app: Hono, store: Store, opts: ManagementOptions
   function reader(c: Context) {
     const at = opts.now();
     const actor = tenantActor(store,c,at);
-    const signature = epoch(store,actor.db,actor.userId);
+    const signature = snapshotEpoch(store,actor.db,actor.userId);
     return {...actor,signature,at:iso(at)};
   }
   function describe(row: Row, signature:string, at:string, online:boolean) {
@@ -108,7 +102,7 @@ export function directoryRoutes(app: Hono, store: Store, opts: ManagementOptions
   });
 
   app.get(base+'/:device',async c => {
-    strictObject(c.req.query(),'query',['cursor','limit','snapshot_id']);
+    strictObject(c.req.query(),'query',['cursor','limit','snapshot_id','cave_id']);
     const id = field(c.req.param('device'),'device_id'), expected = field(c.req.query('snapshot_id'),'snapshot_id');
     const page = pagination(c), initial = reader(c);
     const from = joinSnapshot + 'WHERE d.id=? AND '+activeDevice;
@@ -119,6 +113,13 @@ export function directoryRoutes(app: Hono, store: Store, opts: ManagementOptions
     if (!row) throw new ApiError('not_found');
     const info = describe(row,actor.signature,actor.at,online);
     if (!info.actions.length || row.snapshot_id !== expected) throw new ApiError('conflict');
+    const cave = c.req.query('cave_id');
+    if (cave !== undefined) {
+      const candidates = executionCandidates(store,actor.db,actor.userId,id,expected,field(cave,'cave_id'),opts.now());
+      const items = candidates.items.slice(page.offset,page.offset+page.limit);
+      c.header('Cache-Control','no-store');
+      return c.json({...info,...page.page(items,candidates.items.length,info.actions),agent_release:candidates.agent_release});
+    }
     const src = actor.db.get<{names_json:string}>('SELECT names_json FROM lntn_directory_snapshots WHERE device_id=? AND snapshot_id=?',[id,expected])!;
     const names: string[] = JSON.parse(src.names_json);
     const items = names.slice(page.offset,page.offset+page.limit).map(name=>({name,relative_path:name}));

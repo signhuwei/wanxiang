@@ -9,7 +9,7 @@ export function workHint(kind: string, workspace: unknown) {
   const project = Object.hasOwn(fields, 'work_root_hash') ? directoryHash(fields.work_root_hash) : root;
   const work = fields.work_id;
   if (!root || !project || typeof work !== 'string' || !/^cav_[0-9A-HJKMNP-TV-Z]{26}$/.test(work)) return null;
-  return { work, project };
+  return { work, project, root };
 }
 
 // Always choose the newest boundary first, including one without a marker.
@@ -39,27 +39,33 @@ type Context = { work_id: string; binding_workspace_id: string };
 export function eventWork(sql: Transaction, device: string, user: string,
   row: {kind: string; seq: number; session: string; at: string; workHint: ReturnType<typeof workHint>},
   contiguous: boolean, authorized: () => boolean): Context | null {
-  let candidate: Context | null;
+  // Restrict both lookups to bindings and membership in effect at the event time.
+  const activeBinding = `FROM cave_workspace_bindings b
+    JOIN cave_members m ON m.cave_id=b.cave_id AND m.user_id=b.user_id`;
+  const activeScope = `b.cave_id=? AND b.device_id=? AND b.user_id=?
+    AND m.status IN ('creator','member') AND m.joined_at<=? AND b.created_at<=?`;
   if (row.kind === 'session_start' || row.kind === 'session_resume') {
     if (!row.workHint) return null;
-    const workspace = sql.get<{id: string}>(`SELECT w.id FROM workspace_locations l
-      JOIN workspaces w ON w.id=l.workspace_id AND w.canonical_root_hash=l.root_hash
-      WHERE l.device_id=? AND l.user_id=? AND l.root_hash=?`, [device, user, row.workHint.project]);
-    if (!workspace) return null;
-    candidate = { work_id: row.workHint.work, binding_workspace_id: workspace.id };
-  } else {
-    if (!contiguous || row.kind === 'session_end' || row.kind === 'gap') return null;
-    // A later boundary already received rules out attributing older delayed events.
-    // The nearest boundary can explicitly have no work, including an old Edge resume.
-    candidate = sql.get<Context>(`SELECT w.work_id,w.binding_workspace_id
-      FROM (${lastBoundary}) b
-      JOIN session_event_work w USING(device_id,seq) WHERE b.seq<?`, [row.session, row.seq]);
-    if (!candidate) return null;
+    const {work,project,root} = row.workHint;
+    // A selected child workspace may inherit the correct marker from a parent
+    // that was never registered. Prefer the marker's binding when both exist.
+    const candidate = sql.get<Context>(`SELECT b.cave_id AS work_id,b.workspace_id AS binding_workspace_id
+      ${activeBinding}
+      JOIN workspaces w ON w.id=b.workspace_id AND w.device_id=b.device_id AND w.user_id=b.user_id
+      JOIN workspace_locations l ON l.workspace_id=w.id AND l.device_id=w.device_id AND l.user_id=w.user_id
+        AND l.root_hash=w.canonical_root_hash
+      WHERE ${activeScope} AND l.root_hash IN (?,?)
+      ORDER BY (l.root_hash=?) DESC LIMIT 1`, [work,device,user,row.at,row.at,project,root,project]);
+    return candidate && authorized() ? candidate : null;
   }
-  const binding = sql.get(`SELECT 1 FROM cave_workspace_bindings b
-    JOIN cave_members m ON m.cave_id=b.cave_id AND m.user_id=b.user_id
-    WHERE b.cave_id=? AND b.workspace_id=? AND b.device_id=? AND b.user_id=?
-      AND m.status IN ('creator','member') AND m.joined_at<=? AND b.created_at<=?`,
-    [candidate.work_id, candidate.binding_workspace_id, device, user, row.at, row.at]);
+  if (!contiguous || row.kind === 'session_end' || row.kind === 'gap') return null;
+  // A later boundary already received rules out attributing older delayed events.
+  // The nearest boundary can explicitly have no work, including an old Edge resume.
+  const candidate = sql.get<Context>(`SELECT w.work_id,w.binding_workspace_id
+    FROM (${lastBoundary}) b
+    JOIN session_event_work w USING(device_id,seq) WHERE b.seq<?`, [row.session, row.seq]);
+  if (!candidate) return null;
+  const binding = sql.get(`SELECT 1 ${activeBinding} WHERE ${activeScope} AND b.workspace_id=?`,
+    [candidate.work_id,device,user,row.at,row.at,candidate.binding_workspace_id]);
   return binding && authorized() ? candidate : null;
 }

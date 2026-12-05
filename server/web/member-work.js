@@ -252,8 +252,12 @@ export function memberWorkPage(host, api, signal, cave, selectedId) {
   const draftRoute = () => '#/tenant/work?view=drafts' + (cave ? '&cave=' + encodeURIComponent(cave.id) : '')
   const drafts = button('派工草稿', () => { location.hash = draftRoute() })
   const directories = button('我的设备目录', () => { location.hash = '#/tenant/work?view=directories' })
+  const selfRequests = button('派给我的 Agent', () => {
+    location.hash = '#/tenant/work?view=self-requests' + (cave ? '&cave=' + encodeURIComponent(cave.id) : '')
+  })
   drafts.hidden = true
   directories.hidden = true
+  selfRequests.hidden = true
   list = createLedger(host, {
     title: cave ? cave.title + ' · 任务与交付' : '我的工作', signal, searchLabel: '查找任务', emptyText: '暂无任务', filters: [
       { key: 'box', label: '任务范围', options: [
@@ -270,13 +274,14 @@ export function memberWorkPage(host, api, signal, cave, selectedId) {
       if (!signal.aborted) {
         drafts.hidden = !page.actions?.includes('list_member_task_drafts')
         directories.hidden = !page.actions?.includes('list_lntn_directories')
+        selfRequests.hidden = !page.actions?.includes('list_self_requests')
       }
       return page
     },
     onOpen: entry, onCreate: !cave || cave.actions.includes('create_task') ? () => entry(null) : undefined,
     createAction: 'create_member_task', createLabel: '派发任务'
   })
-  host.querySelector('.toolbar').append(drafts, directories, button('刷新任务', () => list.reload()))
+  host.querySelector('.toolbar').append(drafts, selfRequests, directories, button('刷新任务', () => list.reload()))
   window.addEventListener('focus', () => list.reloadInBackground(), { signal })
   if (selectedId) entry({ id: selectedId, title: '任务详情' })
 }
