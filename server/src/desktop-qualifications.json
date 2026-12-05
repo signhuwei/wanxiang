@@ -166,5 +166,20 @@
     "team": "FN2V63AD2J",
     "cdhash": "02e7205f7fdabd1b030694c8aedf3408cf49e39b",
     "qualified": true
+  },
+  {
+    "agent": "workbuddy",
+    "version": "5.11.3",
+    "os": "win32",
+    "arch": "x64",
+    "size": 459823168,
+    "sha256": "2fd40059eea2f9a2d641c675a66f2476d71b49d9eb32f19db8c318768133b56b",
+    "windows": {
+      "executable": "WorkBuddy.exe",
+      "executable_sha256": "b5b065a19cc66f23855bd4f122283f799e290d58a5c13603e14e3442f415f733",
+      "asar_sha256": "42e3c7cf05a21e1ab491911fa386583956dab3ddf358ba7004d75dd559eba27f",
+      "payload_sha256": "b885e8ffa1959a3e631d96c7864c46fc2a47cc8614d641aa3317f0846edc5c3f"
+    },
+    "qualified": true
   }
 ]
