@@ -1,0 +1,51 @@
+name: Package Windows Desktop RC68
+on:
+  push:
+    branches: ['ci/lntn-rc68-windows-build']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: controls
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4ec86ba612b15683f8396c4c017364706cfdc1a6
+          path: source
+          persist-credentials: false
+      - name: Build Desktop and run native workspace tests
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git -C source rev-parse HEAD) -ne '4ec86ba612b15683f8396c4c017364706cfdc1a6') {throw 'Commit differs'}
+          Copy-Item controls/.github/rc68/* .
+          npm install --no-audit --no-fund --prefix . bun@1.4.5 @tauri-apps/cli@2.10.0
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          $env:Path="$PWD/node_modules/.bin;$env:Path"
+          & ./desktop-only.ps1
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+      - name: Compare installer and updater payloads
+        run: |
+          $ErrorActionPreference='Stop'
+          Copy-Item release-build.exit build.exit
+          Copy-Item build-result.json result.json
+          $receipt=& ./collect.ps1
+          $receipt | Set-Content -Encoding utf8 validated.json
+          if (!(Get-Content validated.json -Raw | ConvertFrom-Json).update.sha256) {throw 'Verification failed'}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-x64-4ec86ba612b15683f8396c4c017364706cfdc1a6
+          path: |
+            rc68-installer.exe
+            rc68-update.onex-update
+            validated.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
