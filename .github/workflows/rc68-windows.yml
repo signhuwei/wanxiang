@@ -28,7 +28,9 @@ jobs:
           Copy-Item controls/.github/rc68/* .
           npm install --no-audit --no-fund --prefix . bun@1.4.5 @tauri-apps/cli@2.10.0
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-          $env:Path="$PWD/node_modules/.bin;$env:Path"
+          $bunExe=Get-ChildItem "$PWD/node_modules" -Recurse -File -Filter bun.exe | Select-Object -First 1
+          if (!$bunExe -or (& $bunExe.FullName --version) -ne '1.4.5') { throw 'Expected native Bun 1.4.5' }
+          $env:Path="$($bunExe.DirectoryName);$PWD/node_modules/.bin;$env:Path"
           & ./desktop-only.ps1
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
       - name: Compare installer and updater payloads
