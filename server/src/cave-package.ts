@@ -1,7 +1,7 @@
 import type { MiddlewareHandler } from 'hono';
 import { ApiError } from './api';
 import { caveTool, issuedCaveSkillSha, legacyCaveTool, progressArtifactSha, progressTool } from './dongtian/tooth';
-import { lntnArtifactSha, lntnTool, lntnDraftArtifactSha, lntnDraftTool } from './lntn/tooth';
+import { lntnArtifactSha, lntnTool, lntnDraftArtifactSha, lntnDraftTool, lntnWorkflowArtifactSha, lntnWorkflowTool } from './lntn/tooth';
 import { pagination, tenantActor, type ManagementOptions } from './management';
 import { readPolicyHot } from './policy-data';
 import type { Store, Transaction } from './store';
@@ -18,7 +18,7 @@ function matchesLntn(skill: IssuedSkill, tool: typeof lntnTool, sha: string) {
 }
 
 export function isDraftSkill(skill: IssuedSkill) {
-  return matchesLntn(skill, lntnDraftTool, lntnDraftArtifactSha);
+  return matchesLntn(skill, lntnDraftTool, lntnDraftArtifactSha) || matchesLntn(skill, lntnWorkflowTool, lntnWorkflowArtifactSha);
 }
 
 function isLntn(skill: IssuedSkill) {

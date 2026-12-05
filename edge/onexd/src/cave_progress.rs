@@ -14,6 +14,8 @@ static LNTN: LazyLock<Release> = LazyLock::new(|| serde_json::from_str(include_s
     "../../../server/src/lntn/release.json")).expect("built-in lntn release"));
 static LNTN_DRAFT: LazyLock<Release> = LazyLock::new(|| serde_json::from_str(include_str!(
     "../../../server/src/lntn/releases/1.1.0/release.json")).expect("built-in lntn draft release"));
+static LNTN_WORKFLOW: LazyLock<Release> = LazyLock::new(|| serde_json::from_str(include_str!(
+    "../../../server/src/lntn/releases/1.2.0/release.json")).expect("built-in lntn workflow release"));
 static DRAFT_DESCRIPTOR: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
     "../../../server/src/lntn/releases/1.1.0/draft-inspect.json")).expect("built-in lntn draft descriptor"));
 static DESCRIPTOR: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
@@ -30,7 +32,7 @@ pub(crate) fn is_lntn_release(tool: &ToolRelease) -> bool {
 }
 
 pub(crate) fn is_draft_release(tool: &ToolRelease) -> bool {
-    matches_release(tool, &LNTN_DRAFT)
+    matches_release(tool, &LNTN_DRAFT) || matches_release(tool, &LNTN_WORKFLOW)
 }
 
 pub(crate) fn is_release(tool: &ToolRelease) -> bool {

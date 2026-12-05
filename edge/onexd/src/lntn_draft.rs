@@ -1,11 +1,10 @@
-use std::time::Duration;
-
 use anyhow::{Result, ensure};
 use onex_core::ipc::LntnDraftCommand as Command;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
-use crate::ipc::{Ipc, normalize_origin};
+use crate::ipc::Ipc;
+use crate::lntn_client::DeviceClient;
 
 fn request(client: &Client, origin: &str, operation: Command) -> Result<RequestBuilder> {
     let base = format!("{origin}/v1/edge/lntn/drafts");
@@ -49,64 +48,18 @@ fn request(client: &Client, origin: &str, operation: Command) -> Result<RequestB
 
 pub(crate) async fn execute(ipc: &Ipc, device: &str, operation: Command) -> Value {
     let _identity = ipc.identity_transition.lock().await;
-    let current = ipc
-        .state
-        .expected_device_id
-        .read()
-        .unwrap()
-        .clone()
-        .or_else(|| ipc.state.conn.lock().unwrap().device_id.clone());
-    if current.as_deref() != Some(device) {
-        return super::ipc::err("conflict", "本机登录设备已变化");
-    }
-    let Some(token) = ipc.state.token.borrow().clone() else {
-        return super::ipc::err("unauthenticated", "请先登录 OneX");
+    let device = match DeviceClient::current(ipc, device) {
+        Ok(device) => device,
+        Err(e) => return e,
     };
-    let enabled = {
-        let pool = ipc.state.pool_launch_config();
-        let config = ipc.state.config.read().unwrap();
-        let config = pool.as_ref().unwrap_or(&config);
-        !config.policy_blocked && config.policy.as_ref().is_some_and(|p| p.summary.lntn_granted == Some(true))
-    };
-    if !enabled || !onex_core::lntn::is_initialized() {
-        return super::ipc::err("forbidden", "当前设备需要灵通签发和用户目录初始化");
-    }
-    let Some(origin) = ipc.server_url.as_deref().and_then(normalize_origin) else {
-        return super::ipc::err("invalid", "缺少有效的 OneX 服务地址");
-    };
-    let Ok(client) = Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .build()
-    else {
-        return super::ipc::err("internal", "无法创建服务连接");
-    };
-    let command = match request(&client, &origin, operation) {
+    let command = match request(&device.client, &device.origin, operation) {
         Ok(req) => req,
         Err(error) => return super::ipc::err("invalid", &error.to_string()),
     };
-    let Ok(mut response) = command.bearer_auth(&token).header("X-OneX-Device-Id", device).send().await else {
-        return super::ipc::err("upstream_error", "无法连接 OneX 服务");
-    };
-    let status = response.status();
-    let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) if body.len() + chunk.len() <= 256 * 1024 => body.extend_from_slice(&chunk),
-            Ok(None) => break,
-            _ => return super::ipc::err("upstream_error", "服务响应过大或传输中断"),
-        }
+    match device.send(command).await {
+        Ok(payload) => json!({"ok":true,"result":payload}),
+        Err(e) => e,
     }
-    let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    if status.is_success() && payload.is_object() {
-        return json!({"ok":true,"result":payload});
-    }
-    let error = &payload["error"];
-    super::ipc::err(
-        error["code"].as_str().unwrap_or("upstream_error"),
-        error["message"].as_str().unwrap_or("草稿操作未完成"),
-    )
 }
 
 #[cfg(test)]

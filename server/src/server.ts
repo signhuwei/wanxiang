@@ -14,6 +14,7 @@ import { lntnDraftRoutes } from './lntn/drafts';
 import { memberTaskRoutes } from './member-tasks';
 import { caveRoutes } from './caves';
 import { directoryRoutes } from './lntn/directories';
+import { gngnRoutes } from './lntn/gngn';
 import { caveCreationRuleRoutes } from './cave-creation-rule';
 import { authRoutes } from './auth';
 import { billingRoutes } from './billing';
@@ -161,6 +162,7 @@ export async function createServer(opts: Options) {
     memberTaskRoutes(app, store, management);
     caveRoutes(app, store, management);
     directoryRoutes(app, store, management, opts.presence);
+    gngnRoutes(app, store, management);
     caveCreationRuleRoutes(app, store, management);
     taskDelegationRoutes(app, store, management);
     issueRoutes(app, store, management);

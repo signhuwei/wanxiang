@@ -112,6 +112,8 @@ onexd 的本机 `status` 应答可以在 `managed_agents[]` 中返回 `cave_capa
 
 所有会话事件的 payload 另带原始行的 `uuid`、`parentUuid`，以及 `sidechain`（布尔）和 `agent_id`（子 Agent 的标识，主会话为 null）。图片只回元数据 `{type:"image", media_type, bytes}`，不回原图（S1）。
 
+共工使用同一组 `work_id,work_root_hash,root_hash`。命中小洞天或孙级洞天时只报告最近标记的 ID，服务端从注册关系读取上级。由已核验洞天覆盖的普通子目录启动新会话时，已建立层级或已启用共工的洞天可以成为会话首次归档的工作区，事件中仍保留真实启动目录摘要。已有归档和手动归档继续生效。设备端共工启动与目录登记走 [HTTP 接口](http-api.md#共工启动与小洞天)。
+
 会话事件来自 Agent 自己写的会话记录（Claude Code 是 `$CLAUDE_CONFIG_DIR/projects/<项目>/<session-id>.jsonl`），按字节偏移增量读取；不从模型请求里拼接对话。router 只负责用量、时延和错误。两者通过 `session_id` 关联。见 `docs/specs/agents/claude-code.md` 第 5 节（v0.4）。
 
 - `at` 使用原生时间。原生记录没有有效时间或事件由 Edge 生成时，使用 Edge 记录事件的 UTC 时间。旧版本已排队、缺少 `at` 的待传记录在升级时补时间，原有序号和游标保持不变。

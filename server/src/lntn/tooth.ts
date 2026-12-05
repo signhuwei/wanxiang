@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { hash } from '../credentials';
 import release from './release.json';
 import draftRelease from './releases/1.1.0/release.json';
+import workflowRelease from './releases/1.2.0/release.json';
 
 export const { sha256: lntnArtifactSha, ...lntnTool } = release;
 
@@ -21,11 +22,23 @@ const draftFiles = new URL('./releases/1.1.0/', import.meta.url);
 export const lntnDraftArtifact = bundle(new URL('SKILL.md', draftFiles), [new URL('draft-inspect.json', draftFiles)]);
 if (hash(lntnDraftArtifact) !== lntnDraftArtifactSha) throw new Error('lntn draft release artifact digest changed');
 
+export const { sha256: lntnWorkflowArtifactSha, ...lntnWorkflowTool } = workflowRelease;
+export const lntnWorkflowArtifact = bundle(new URL('./releases/1.2.0/SKILL.md', import.meta.url), [new URL('draft-inspect.json', draftFiles)]);
+if (hash(lntnWorkflowArtifact) !== lntnWorkflowArtifactSha) throw new Error('lntn workflow release artifact digest changed');
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const draft = args[0] === '--with-draft-inspect';
-  if (draft) args.shift();
-  if (!args.length) process.stdout.write(draft ? lntnDraftArtifact : lntnArtifact);
-  else if (args.length === 1 && args[0] === '--release-metadata') process.stdout.write(JSON.stringify(draft ? lntnDraftTool : lntnTool));
-  else throw new Error('Usage: bun server/src/lntn/tooth.ts [--with-draft-inspect] [--release-metadata]');
+  let tool = lntnTool, artifact = lntnArtifact;
+  if (args[0] === '--with-workflows') {
+    args.shift();
+    tool = lntnWorkflowTool;
+    artifact = lntnWorkflowArtifact;
+  } else if (args[0] === '--with-draft-inspect') {
+    args.shift();
+    tool = lntnDraftTool;
+    artifact = lntnDraftArtifact;
+  }
+  if (!args.length) process.stdout.write(artifact);
+  else if (args.length === 1 && args[0] === '--release-metadata') process.stdout.write(JSON.stringify(tool));
+  else throw new Error('Usage: bun server/src/lntn/tooth.ts [--with-draft-inspect | --with-workflows] [--release-metadata]');
 }

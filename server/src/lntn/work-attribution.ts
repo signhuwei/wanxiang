@@ -36,6 +36,18 @@ export function progressWorkspace(sql: Pick<Transaction, 'get'>, session: string
 
 type Context = { work_id: string; binding_workspace_id: string };
 
+// The precise directory stays on the lifecycle event. A verified marker only
+// influences an initial workspace assignment. Hierarchy links survive a stop.
+export function bindWorkflowWorkspace(sql: Transaction, session:string, work:Context, at:string) {
+  sql.run(`UPDATE agent_sessions SET workspace_id=?1,workspace_source='lntn_workflow'
+    WHERE id=?2 AND workspace_id IS NULL AND workspace_source IS NULL AND (
+      EXISTS (SELECT 1 FROM lntn_subcaves WHERE cave_id=?3 AND created_at<=?4) OR
+      EXISTS (SELECT 1 FROM lntn_subcaves WHERE parent_workspace_id=?1 AND parent_cave_id=?3 AND created_at<=?4) OR
+      (SELECT action FROM audit WHERE target=?3 AND action IN ('gngn.enable','gngn.disable') AND at<=?4
+        ORDER BY at DESC,rowid DESC LIMIT 1)='gngn.enable'
+    )`,[work.binding_workspace_id,session,work.work_id,at]);
+}
+
 export function eventWork(sql: Transaction, device: string, user: string,
   row: {kind: string; seq: number; session: string; at: string; workHint: ReturnType<typeof workHint>},
   contiguous: boolean, authorized: () => boolean): Context | null {

@@ -310,6 +310,7 @@ async fn handle(stream: Connection, ipc: &Arc<Ipc>, socket: &Path) -> Result<()>
 async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) {
     match req {
         Request::Status => (ok(status(ipc)), false),
+        Request::LntnGngnStart { device_id, cwd, parent, scope } => (crate::gngn::start(ipc, &device_id, &cwd, parent, scope).await, false),
         Request::LntnDraft { device_id, operation } => (crate::lntn_draft::execute(ipc, &device_id, operation).await, false),
         Request::LntnDirectorySnapshot { device_id, snapshot } =>
             (directory_snapshot(ipc,&device_id,snapshot).await,false),

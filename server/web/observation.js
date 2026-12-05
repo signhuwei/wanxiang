@@ -272,6 +272,35 @@ export function observePage(host, api, session, signal, mode = 'workspaces') {
   status.append(live)
   const rootHost = el('div', 'page')
   let filters = {}, sessions, reading
+  let workspacePath = [], closeSessions
+  const breadcrumbs = el('nav', 'toolbar')
+  breadcrumbs.setAttribute('aria-label', '工作空间层级')
+  breadcrumbs.hidden = true
+  function goToLevel(path) {
+    closeSessions?.()
+    workspacePath = path
+    breadcrumbs.hidden = !path.length
+    breadcrumbs.replaceChildren(button('全部工作空间', () => goToLevel([]), 'link'))
+    path.forEach((group, i) => breadcrumbs.append(document.createTextNode(' / '), i + 1 === path.length
+      ? el('strong', null, group.display_name)
+      : button(group.display_name, () => goToLevel(path.slice(0, i + 1)), 'link')))
+    ledger.setSelected(null)
+    ledger.refresh()
+  }
+  const children = {
+    title: '下级工作区',
+    render(group) {
+      if (!group.actions?.includes('read_child_workspaces')) return '—'
+      return button('查看子工作区（' + group.child_count + '）', event => {
+        event.stopPropagation()
+        goToLevel([...workspacePath, group])
+      }, 'link')
+    },
+    update(current, next) {
+      if (current.textContent !== next.textContent) current.textContent = next.textContent
+      current.onclick = next.onclick
+    }
+  }
   host.append(status)
   if (byWorkspace) host.append(sessionFilters(true, params => {
     filters = params
@@ -279,21 +308,26 @@ export function observePage(host, api, session, signal, mode = 'workspaces') {
     ledger.refresh()
     if (sessions?.host.isConnected) sessions.list.refresh()
   }))
+  if (byWorkspace) host.append(breadcrumbs)
   host.append(rootHost)
   const openGroup = detailPanel(rootHost, () => ledger, { live: true })
   const ledger = createLedger(rootHost, {
     title: byWorkspace ? '工作空间台账' : '监察人员', rowKey: byWorkspace ? 'id' : 'user_id',
-    columns: byWorkspace ? workspaceColumns : peopleColumns, searchable: !byWorkspace, signal,
+    columns: byWorkspace ? [...workspaceColumns, children] : peopleColumns, searchable: !byWorkspace, signal,
     fetchPage: ({ q, cursor, limit, signal }) => api.get(byWorkspace ? '/observe/workspaces' : '/observe/people',
-      { params: { ...filters, q, cursor, limit }, signal }),
+      { params: { ...filters, ...(byWorkspace && {parent_workspace_id:workspacePath.at(-1)?.id ?? 'root'}), q, cursor, limit }, signal }),
     onOpen: group => openGroup(byWorkspace ? group.display_name : group.name, pane => openSessions(group, pane))
   })
   function openSessions(group, pane) {
+    closeSessions = pane.close
     const scope = byWorkspace ? { workspace_id: group.id } : { user_id: group.user_id }
     const paneSignal = AbortSignal.any([signal, pane.signal])
     let personFilters = {}
     reading = null
     pane.body.classList.add('child-ledger')
+    if (byWorkspace && group.actions?.includes('read_child_workspaces')) {
+      pane.headActions.append(button('查看子工作区（' + group.child_count + '）', () => goToLevel([...workspacePath, group]), 'link'))
+    }
     if (!byWorkspace) {
       const stats = el('a', null, '按模型统计')
       stats.href = '#/tenant/statistics?' + new URLSearchParams(scope)

@@ -120,6 +120,7 @@ test('an inherited marker can use the exact bound child at the time of the event
       const tags=db.all('SELECT work_id,binding_workspace_id FROM session_event_work WHERE device_id=? AND seq IN (?,?) ORDER BY seq',
         [local.device_id,first,last]);
       expect(tags).toEqual(expected ? [1,2].map(()=>({work_id,binding_workspace_id:expected})) : []);
+      return sid;
     }
     await start(child,parent,cave.id,'w-child');
     await start(child,parent,cave.id,null,earlier);
@@ -131,5 +132,25 @@ test('an inherited marker can use the exact bound child at the time of the event
     const events='observe/work/'+cave.id+'/events?q=user_message';
     expect((await call(events,200,alice.token)).total).toBe(2);
     expect((await call(events,200,bob.token)).total).toBe(0);
+
+    const enabled=new Date(Date.parse(now)+1000).toISOString();
+    const disabled=new Date(Date.parse(enabled)+1000).toISOString();
+    await db.write(sql=>{
+      for (const [action,at] of [['gngn.enable',enabled],['gngn.disable',disabled]]) {
+        sql.run("INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,'{}',?)",[randomUUID(),alice.id,action!,cave.id,at!]);
+      }
+    });
+    const physical=(id:string)=>db.get<{workspace_id:string;workspace_source:string}>('SELECT workspace_id,workspace_source FROM agent_sessions WHERE id=?',[id]);
+    const original=await start(child,parent,cave.id,'w-parent',now);
+    expect(physical(original)?.workspace_id).toBe('w-child');
+    const nested=await start(child,parent,cave.id,'w-parent',enabled);
+    expect(physical(nested)).toEqual({workspace_id:'w-parent',workspace_source:'lntn_workflow'});
+    expect(physical(await start(child,parent,cave.id,'w-parent',disabled))?.workspace_id).toBe('w-child');
+    expect(db.get("SELECT json_extract(payload_json,'$.workspace.root_hash') AS root FROM session_events WHERE session_id=? AND kind='session_start'",[nested])).toEqual({root:child});
+    await db.write(sql=>sql.run("UPDATE agent_sessions SET workspace_id='w-sibling',workspace_source='manual' WHERE id=?",[original]));
+    ws.send({type:'events',id:randomUUID(),batch:[{seq:++seq,session_id:original,kind:'session_resume',at:enabled,
+      payload:{workspace:{root_hash:child,work_root_hash:parent,work_id:cave.id}}}]});
+    expect(await ws.nextOf('events_ack')).toMatchObject({ack_seq:seq});
+    expect(physical(original)).toEqual({workspace_id:'w-sibling',workspace_source:'manual'});
   } finally {ws?.close();await f.close();}
 });

@@ -49,6 +49,22 @@ export function ipc(home: string, request: object): Promise<any> {
     });
   });
 }
+
+export async function runNative(home:string, cwd:string, agent:typeof hosts[number], prompt:string) {
+  const launch = await ipc(home,{cmd:'launch',agent,cwd,model,env:{PATH:env.PATH, TERM:'xterm-256color'}});
+  const args = agent === 'codex' ? ['exec','--json',prompt] : ['-p',prompt];
+  const proc = Bun.spawn([launch.program,...launch.args,...args], {env:launch.env,cwd:launch.cwd,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
+  const timeout = setTimeout(() => proc.kill('SIGKILL'), 75000);
+  try {
+    const [code,output,errors] = await Promise.all([proc.exited,proc.stdout.text(),proc.stderr.text()]);
+    assert.equal(code,0,agent + ' ' + errors.slice(-300));
+    assert.ok(output.includes('Hello from OneX.'),agent + ' response missing');
+  } finally {
+    clearTimeout(timeout);
+    await ipc(home,{cmd:'launch_done',launch_id:launch.launch_id,exit_code:proc.exitCode ?? 1});
+  }
+}
+
 export async function foundation(root: string, origin: string, cleanup: (() => unknown)[],
   selectedHosts: readonly (keyof typeof cliPaths)[] = hosts, edgeEndpoint?: (url:URL)=>Promise<string>) {
   const home = join(root, 'edge');
@@ -122,13 +138,14 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
   const info = await until(() => ipc(home, { cmd: 'device_info' }), x => !!x.public_key, 'device key');
   const dev = await api('/devices', scoped.token, { name: 'workspace', os: 'darwin', arch: 'arm64', public_key: info.public_key });
   const owner = await api('/auth/select-tenant', token, {tenant_id:tenantId});
-  async function enableLntn(version: '1.0.0' | '1.1.0' = '1.0.0') {
+  async function enableLntn(version: '1.0.0' | '1.1.0' | '1.2.0' = '1.0.0') {
     const { cavePublisher } = await import('../../server/test/cave-package-fixture');
-    const { lntnArtifact, lntnTool, lntnDraftArtifact, lntnDraftTool } = await import('../../server/src/lntn/tooth');
+    const { lntnArtifact, lntnTool, lntnDraftArtifact, lntnDraftTool, lntnWorkflowArtifact, lntnWorkflowTool } = await import('../../server/src/lntn/tooth');
     const publisher = cavePublisher(service.server.url, tenantId, token);
-    const release = version === '1.1.0'
-      ? await publisher.publish(lntnDraftTool, lntnDraftArtifact)
-      : await publisher.publish(lntnTool, lntnArtifact);
+    const packages = { '1.0.0': [lntnTool, lntnArtifact], '1.1.0': [lntnDraftTool, lntnDraftArtifact],
+      '1.2.0': [lntnWorkflowTool, lntnWorkflowArtifact] } as const;
+    const [tool, artifact] = packages[version];
+    const release = await publisher.publish(tool, artifact);
     await sign([release.id], true);
     return release;
   }
@@ -174,19 +191,8 @@ try {
     mkdirSync(cwd);
     run(['git','init','-q'],cwd);
     for (const agent of hosts) {
-      const launch = await ipc(f.home,{cmd:'launch',agent,cwd,model,env:{PATH:env.PATH, TERM:'xterm-256color'}});
       const prompt = createCave ? privateMarker + ' ' + agent + '. ' + excerpt : 'Greet the reader in one sentence.';
-      const args = agent === 'codex' ? ['exec','--json',prompt] : ['-p',prompt];
-      const proc = Bun.spawn([launch.program,...launch.args,...args], {env:launch.env,cwd:launch.cwd,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
-      const timeout = setTimeout(() => proc.kill('SIGKILL'), 75000);
-      try {
-        const [code,output,errors] = await Promise.all([proc.exited,new Response(proc.stdout).text(),new Response(proc.stderr).text()]);
-        assert.equal(code,0,agent + ' ' + errors.slice(-300));
-        assert.ok(output.includes('Hello from OneX.'),agent + ' response missing');
-      } finally {
-        clearTimeout(timeout);
-        await ipc(f.home,{cmd:'launch_done',launch_id:launch.launch_id,exit_code:proc.exitCode ?? 1});
-      }
+      await runNative(f.home,cwd,agent,prompt);
     }
   }
   const groups = await until(() => f.list('/observe/workspaces'), r => r.items.length === directories.length && r.items.every((w:WorkspaceRow) => w.session_count === 2), 'workspace aggregation');

@@ -26,6 +26,7 @@ for (let i = 0; i < 52; i++) {
   records.push(session('other-' + i, otherSpace(i), 'codex', 'device-b', 'member-b'))
 }
 const calls = [], moves = []
+let tree = false
 const moveTarget = { id:spaceA, display_name:'同名项目', device_id:'device-a', actions:['read'] }
 const options = Array.from({length:50}, (_,i) => ({...moveTarget, id:otherSpace(i + 100), display_name:'备选空间'})).concat(moveTarget)
 const events = [{ seq: 7, kind: 'tool_call', payload: {tool:'Read', input:{cwd:'/nested'}}, at: start }]
@@ -92,6 +93,14 @@ try {
         spaces.get(s.workspace).session_count++
       }
       rows = [...spaces.values()]
+      if (tree) {
+        const parents = new Map([[otherSpace(0),spaceA],[otherSpace(1),otherSpace(0)]])
+        for (const workspace of rows) {
+          workspace.child_count = [...parents.values()].filter(parent => parent === workspace.id).length
+          if (workspace.child_count) workspace.actions.push('read_child_workspaces')
+        }
+        rows = rows.filter(workspace => (parents.get(workspace.id) ?? 'root') === params.get('parent_workspace_id'))
+      }
     } else if (path === '/v1/observe/sessions') {
       rows = matching.filter(s => !params.has('workspace_id') || s.workspace === params.get('workspace_id'))
     } else if (path === '/v1/observe/sessions/native-a/events') {
@@ -164,7 +173,7 @@ try {
   assert.equal(await row('native-b').count(),0)
   const common = { agent:'codex', user_id:'member-a', device_id:'device-a', status:'active',
     started_from:'2026-12-01T01:59:00.000Z', started_to:'2026-12-01T02:01:00.000Z', limit:'50' }
-  assert.deepEqual(listParams('workspaces'),common)
+  assert.deepEqual(listParams('workspaces'),{...common,parent_workspace_id:'root'})
   assert.deepEqual(listParams('sessions'),{...common, workspace_id:spaceA})
   await btn('清除筛选').click()
   await row('native-b').waitFor()
@@ -202,6 +211,20 @@ try {
   assert.ok(moves.every(x => x.key))
   assert.notEqual(moves[0].key,moves[1].key)
   assert.deepEqual(moves[1],moves[2])
+  tree = true
+  await btn('← 返回').click()
+  await page.evaluate(() => window.emitSummary({type:'workspace'}))
+  await row(spaceA).getByRole('button',{name:'查看子工作区（1）'}).click()
+  await row(otherSpace(0)).getByRole('button',{name:'查看',exact:true}).click()
+  await row('other-0').waitFor()
+  await page.locator('.inline-head').getByRole('button',{name:'查看子工作区（1）'}).click()
+  await row(otherSpace(1)).getByRole('button',{name:'查看',exact:true}).click()
+  await row('other-1').waitFor()
+  assert.equal(listParams('workspaces').parent_workspace_id,otherSpace(0))
+  assert.equal(listParams('sessions').workspace_id,otherSpace(1))
+  await btn('全部工作空间').click()
+  await row(spaceA).waitFor()
+  assert.equal(await row(otherSpace(1)).count(),0)
   await btn('人员视图').click()
   await row(user.id).click()
   await row('native-a').waitFor()
@@ -210,5 +233,5 @@ try {
   await btn('分享给我').click()
   await page.getByRole('heading',{name:'分享给我的会话'}).waitFor()
   assert.deepEqual(errors,[])
-  console.log('工作空间默认入口、同名空间、跨 Agent、未关联、权限、双层分页、共同筛选与实时刷新通过')
+  console.log('工作空间三层钻取、直属会话、同名空间、未关联、权限、分页、筛选与实时刷新通过')
 } finally { await browser.close() }

@@ -55,6 +55,8 @@ const USAGE: &str = "usage:
   onex lntn status [目录]
   onex lntn init
   onex lntn bind <cav_id> [目录]
+  onex lntn gngn start --cave                     在当前洞天启动共工
+  onex lntn gngn start --task <子目录名>           在当前洞天创建小洞天并为该项工作启动共工
   onex lntn directories publish <目录>
   onex lntn directories clear
   onex token <device_token>
@@ -90,6 +92,7 @@ async fn main() -> Result<()> {
         }
         Some("lntn") if args.get(1).map(String::as_str) == Some("draft") => lntn_draft::run(&args[2..]).await,
         Some("lntn") if args.get(1).is_some_and(|arg| arg == "directories") => lntn_directories::run(&args[2..]).await,
+        Some("lntn") if args.get(1).is_some_and(|arg| arg == "gngn") => cmd_gngn(&args[2..]).await,
         Some("lntn") => cmd_lntn(&args[1..]),
         Some("token") if args.len() == 2 => {
             print_reply(call(&Request::Login { token: args[1].clone(), server: None, device_id: None }).await?)
@@ -100,6 +103,21 @@ async fn main() -> Result<()> {
         Some("run") if args.len() >= 2 => cmd_run(&args[1], &args[2..]).await,
         _ => bail!("{USAGE}"),
     }
+}
+
+async fn cmd_gngn(args: &[String]) -> Result<()> {
+    use onex_core::{directory::{Directory, valid_child_name}, ipc::GngnScope};
+    let scope = match args {
+        [cmd, flag] if cmd == "start" && flag == "--cave" => GngnScope::Cave,
+        [cmd, flag, name] if cmd == "start" && flag == "--task" && valid_child_name(name) =>
+            GngnScope::Task { child_name: name.clone() },
+        _ => bail!("用法：onex lntn gngn start --cave 或 --task <可显示的单级子目录名>"),
+    };
+    let cwd = Directory::open(&std::env::current_dir()?)?;
+    let parent = cwd.containing_cave()?.identity()?;
+    let status = call(&Request::Status).await?;
+    let device_id = status["device_id"].as_str().context("请先登录当前 Edge")?.to_owned();
+    print_reply(call(&Request::LntnGngnStart { device_id, cwd: cwd.path().into(), parent, scope }).await?)
 }
 
 fn cmd_lntn(args: &[String]) -> Result<()> {

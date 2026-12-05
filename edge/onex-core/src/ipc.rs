@@ -71,11 +71,19 @@ pub struct DirectorySnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GngnScope {
+    Cave,
+    Task { child_name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Status,
     LntnDirectorySnapshot { device_id: String, snapshot: Option<DirectorySnapshot> },
     LntnDraft { device_id: String, operation: LntnDraftCommand },
+    LntnGngnStart { device_id: String, cwd: PathBuf, parent: crate::directory::DirectoryIdentity, scope: GngnScope },
     IssueSubmit {
         device_id: String,
         text: String,

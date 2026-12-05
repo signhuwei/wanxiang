@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import { cavePackageAccess, hasLntnPackage, requireCavePackage } from './cave-package';
+import { visibleSubcaves } from './lntn/workspace-hierarchy';
 import { caveProgressRoute } from './cave-progress';
 import { hash, iso } from './credentials';
 import { caveTemplates } from './dongtian/tooth';
@@ -31,8 +32,7 @@ function audit(sql: Transaction, actor: string, action: string, target: string, 
     ['aud_' + ulid(), actor, action, target, JSON.stringify(detail), at]);
 }
 
-export function insertCave(sql: Transaction, input: Create) {
-  const id = 'cav_' + ulid();
+export function insertCave(sql: Transaction, input: Create, id = 'cav_' + ulid()) {
   const { owner, title, template, occurredAt, at, source, keyHash, fingerprint } = input;
   sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at,
     source_session_id,source_seq,excerpt,create_key_hash,create_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -41,6 +41,21 @@ export function insertCave(sql: Transaction, input: Create) {
   sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES (?,?,'creator',?,?)", [id,owner,at,at]);
   audit(sql,owner,'cave.create',id,{ template, template_version: caveTemplates[template].version, occurred_at: occurredAt },at);
   return id;
+}
+
+// Both an explicit template change and whole-cave gngn activation publish the
+// same revision and audit shape. The caller advances revision in its transaction.
+export function applyCaveTemplate(sql: Transaction, user: string,
+  current: Pick<Summary, 'id'|'template'|'template_version'|'revision'>, template: Template, at: string) {
+  if (current.template === template) return 0;
+  const version = caveTemplates[template].version;
+  sql.run('UPDATE caves SET template=?,template_version=? WHERE id=?',[template,version,current.id]);
+  audit(sql,user,'cave.template.change',current.id,{ previous_template: current.template,
+    previous_template_version: current.template_version, template, template_version: version, revision: current.revision+1 },at);
+  if (template !== 'review' && sql.run('DELETE FROM gngn_workflows WHERE cave_id=?',[current.id]).changes) {
+    audit(sql,user,'gngn.disable',current.id,{template},at);
+  }
+  return 1;
 }
 
 function canExpandAudience(sql: Pick<Transaction,'all'|'get'>, row: Summary) {
@@ -76,7 +91,24 @@ export function readCaveContext(sql: Transaction, id: string, user: string, at: 
 function detail(store: Store, sql: Transaction, row: Summary, user: string, at: string) {
   const summary = withActions(sql,row);
   if (row.membership === 'invited') return summary;
-  if (hasLntnPackage(store,store.dir,sql,user)) summary.actions.push('read_work_events');
+  let parentCave, workflow;
+  if (hasLntnPackage(store,store.dir,sql,user)) {
+    summary.actions.push('read_work_events');
+    workflow = {enabled:!!sql.get('SELECT 1 FROM gngn_workflows WHERE cave_id=?',[row.id])};
+    const location = sql.get(`SELECT 1 ${activeWorkspaces}
+      JOIN cave_workspace_bindings b ON b.workspace_id=w.id AND b.device_id=w.device_id AND b.user_id=w.user_id
+      JOIN workspace_locations l ON l.workspace_id=w.id AND l.root_hash=w.canonical_root_hash
+      WHERE b.cave_id=? AND w.user_id=? AND d.token_expires_at>? LIMIT 1`,[row.id,user,at]);
+    if (location) {
+      summary.actions.push('start_gngn_task');
+      if (!workflow.enabled && row.membership==='creator') summary.actions.push('start_gngn_cave');
+    }
+    parentCave = sql.get<{id:string;title:string}>(`SELECT c.id,c.title ${visibleSubcaves}
+      JOIN caves c ON c.id=link.parent_cave_id WHERE link.cave_id=?`,[user,row.id]);
+    if (sql.get(`SELECT 1 ${visibleSubcaves} WHERE link.parent_cave_id=? LIMIT 1`,[user,row.id])) {
+      summary.actions.push('read_subcaves');
+    }
+  }
   const { rules, excerpt } = readCaveContext(sql,row.id,user,at,{purpose:'cave.detail'});
   const source = row.membership === 'creator' && row.has_excerpt ? sql.get<{session_id:string;seq:number}>(
     'SELECT source_session_id AS session_id,source_seq AS seq FROM caves WHERE id=?',[row.id]) : null;
@@ -94,7 +126,8 @@ function detail(store: Store, sql: Transaction, row: Summary, user: string, at: 
     'SELECT task_id,rule_revision FROM cave_acceptance_origins WHERE cave_id=?', [row.id]);
   return { ...summary, excerpt, source, rules,
     members: members.map(m => ({ ...m, name: names.get(m.user_id) ?? m.user_id })),
-    workspaces, ...(origin && { origin: { kind: 'task_accepted', ...origin } }) };
+    workspaces, ...(workflow && {gngn:workflow}), ...(parentCave && {parent_cave:{...parentCave,actions:['read']}}),
+    ...(origin && { origin: { kind: 'task_accepted', ...origin } }) };
 }
 
 function checkedText(value: unknown, name: string, limit: number) {
@@ -231,6 +264,23 @@ export function caveRoutes(app: Hono, store: Store, opts: ManagementOptions) {
     return c.json(await write(c,(sql,user,now) => detail(store,sql,findCave(sql,id,user),user,iso(now))));
   });
 
+  app.get(base + '/:id/subcaves',c => {
+    const {db,userId} = tenantActor(store,c,opts.now());
+    if (!hasLntnPackage(store,store.dir,db,userId)) throw new ApiError('forbidden');
+    const id = field(c.req.param('id'),'id');
+    if (!db.get("SELECT 1 FROM cave_members WHERE cave_id=? AND user_id=? AND status IN ('member','creator')",[id,userId])) {
+      throw new ApiError('not_found');
+    }
+    const p = pagination(c);
+    const from = `${visibleSubcaves} JOIN caves c ON c.id=link.cave_id
+      WHERE link.parent_cave_id=? AND instr(lower(c.title),lower(?))>0`;
+    const args = [userId,id,p.query];
+    const total = db.get<{n:number}>(`SELECT count(*) AS n ${from}`,args)!.n;
+    const rows = db.all<{id:string;title:string}>(`SELECT c.id,c.title ${from} ORDER BY c.title,c.id LIMIT ? OFFSET ?`,
+      [...args,p.limit,p.offset]);
+    return c.json(p.page(rows.map(row=>({...row,actions:['read']})),total));
+  });
+
   app.post(base + '/:id/accept-invite',async c => {
     const id = field(c.req.param('id'),'id');
     if (c.req.raw.body) strictObject(await json(c),'body',[]);
@@ -275,12 +325,7 @@ export function caveRoutes(app: Hono, store: Store, opts: ManagementOptions) {
       if (current.membership !== 'creator') throw new ApiError('forbidden');
       return change(c,sql,id,user,now,body,() => {
         expectRevision(body.revision,current.revision);
-        if (current.template === template) return 0;
-        const version = caveTemplates[template].version;
-        sql.run('UPDATE caves SET template=?,template_version=? WHERE id=?',[template,version,id]);
-        audit(sql,user,'cave.template.change',id,{ previous_template: current.template,
-          previous_template_version: current.template_version, template, template_version: version, revision: current.revision+1 },iso(now));
-        return 1;
+        return applyCaveTemplate(sql,user,current,template,iso(now));
       });
     }));
   });

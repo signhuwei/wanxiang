@@ -1,4 +1,5 @@
 import { hasLntnPackage } from './cave-package';
+import { visibleSubcaves, workspaceLevel } from './lntn/workspace-hierarchy';
 import { purgeExpiredContent,sessionPermissions } from './session-governance';
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
@@ -132,12 +133,21 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
   workspaceAssignmentRoutes(app, store, now, secret, publish);
 
   app.get('/v1/observe/workspaces', c => {
-    const { db, scope } = reader(c);
+    const { db, scope, userId } = reader(c);
     const p = pagination(c);
     const { where, params } = sessionFilter(c, scope, p.query);
     const groups = `SELECT s.workspace_id, count(*) AS session_count,
       max(coalesce(s.last_event_at, s.started_at)) AS last_active_at
       FROM agent_sessions s ${where} GROUP BY s.workspace_id`;
+    const requested = c.req.query('parent_workspace_id');
+    if (requested !== undefined) {
+      const parent = requested === 'root' ? null : workspaceId(requested);
+      if (db.get(`SELECT 1 ${visibleSubcaves} LIMIT 1`,[userId]) && hasLntnPackage(store,store.dir,db,userId)) {
+        const level = workspaceLevel(db,userId,parent,groups,params,p.limit,p.offset);
+        return c.json(p.page(level.items,level.total));
+      }
+      if (parent) return c.json(p.page([],0));
+    }
     const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM (${groups})`, params)!;
     const rows = db.all<{ id: string; device_id: string | null; display_name: string; session_count: number; last_active_at: string }>(
       `SELECT coalesce(g.workspace_id, ?) AS id, w.device_id,

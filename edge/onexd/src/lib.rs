@@ -4,6 +4,8 @@ pub mod attachment_pdf;
 pub mod capture;
 mod cave_capabilities;
 mod lntn_draft;
+mod lntn_client;
+mod gngn;
 mod cave_progress;
 pub mod chat;
 mod claude_desktop;

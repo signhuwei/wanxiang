@@ -77,6 +77,24 @@ pub struct Directory {
     _ancestors: Vec<File>,
 }
 
+/// A task is one visible directory component on every supported Edge.
+pub fn valid_child_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    !name.is_empty()
+        && name.trim() == name
+        && name.encode_utf16().count() <= 120
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
+        && !name.chars().any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        && !reserved
+}
+
 impl Directory {
     pub fn open(path: &Path) -> Result<Self> {
         ensure!(path.is_absolute() && !path.components().any(|c| c == Component::ParentDir), "请选择本机绝对目录");
@@ -130,6 +148,90 @@ impl Directory {
     }
     pub fn path(&self) -> &Path {
         &self.path
+    }
+    pub fn containing_cave(&self) -> Result<Directory> {
+        self.check_location()?;
+        let mark = crate::lntn::discover(&self.path)?.context("当前目录尚无洞天，请先选择并绑定工作目录")?;
+        let cave = mark.cave_id.context("当前 .lntn 尚未绑定洞天，请先选择并绑定工作目录")?;
+        let root = Self::open(&mark.root)?;
+        root.exact_cave(&cave)?;
+        self.check_location()?;
+        Ok(root)
+    }
+    /// Only an exact local marker can resume an interrupted task start.
+    pub fn exact_cave(&self, cave: &str) -> Result<()> {
+        self.check_location()?;
+        ensure!(
+            crate::lntn::discover(&self.path)?
+                .is_some_and(|m| m.root == self.path && m.cave_id.as_deref() == Some(cave)),
+            "目录缺少匹配的洞天绑定"
+        );
+        self.check_location()
+    }
+    /// Publish a fully marked child without replacing an existing name.
+    pub fn workflow_child(&self, name: &str, parent: &str, cave: &str, active: bool) -> Result<Directory> {
+        ensure!(valid_child_name(name) && crate::lntn::valid_cave_id(cave) && cave != parent, "小洞天的名称或身份无效");
+        self.exact_cave(parent)?;
+        let path = self.path.join(name);
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !active => self.publish_child(name, cave)?,
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        let child = Self::open(&path)?;
+        ensure!(child.path == path, "子目录名称或位置已更换");
+        self.exact_cave(parent)?;
+        child.exact_cave(cave)?;
+        Ok(child)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn publish_child(&self, name: &str, cave: &str) -> Result<()> {
+        use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, unlinkat};
+        let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let scratch = format!(".gngn-{:032x}", rand::random::<u128>());
+        mkdirat(&self.handle, scratch.as_str(), Mode::from_raw_mode(0o700))?;
+        let stage = File::from(openat(&self.handle, scratch.as_str(), flags, Mode::empty())?);
+        let publish = || -> Result<bool> {
+            crate::lntn::bind_open_directory(&stage, cave)?;
+            self.check_location()?;
+            match renameat_with(&self.handle, scratch.as_str(), &self.handle, name, RenameFlags::NOREPLACE) {
+                Ok(()) => Ok(true),
+                Err(rustix::io::Errno::EXIST) => Ok(false),
+                Err(e) => Err(e.into()),
+            }
+        };
+        let result = publish();
+        if !matches!(result, Ok(true)) {
+            // Clean only the known files in our unpublished staging directory.
+            if let Ok(marker) = openat(&stage, ".lntn", flags, Mode::empty()) {
+                let _ = unlinkat(&marker, "binding.json", AtFlags::empty());
+                let _ = unlinkat(&stage, ".lntn", AtFlags::REMOVEDIR);
+            }
+            let _ = unlinkat(&self.handle, scratch.as_str(), AtFlags::REMOVEDIR);
+        }
+        result.map(|_| ())
+    }
+
+    #[cfg(windows)]
+    fn publish_child(&self, name: &str, cave: &str) -> Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+        let stage = tempfile::Builder::new().prefix(".gngn-").tempdir_in(&self.path)?;
+        crate::lntn::bind(stage.path(), cave)?;
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        let from = wide(stage.path());
+        let to = wide(&self.path.join(name));
+        // SAFETY: both terminated UTF-16 path buffers live through the call. MoveFileW requires a fresh destination.
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error.into());
+            }
+        } else {
+            stage.keep();
+        }
+        Ok(())
     }
     pub fn is_process_cwd(&self) -> Result<bool> {
         #[cfg(unix)]
@@ -216,6 +318,54 @@ impl Directory {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn workflow_names_are_visible_portable_single_components() {
+        for name in ["", ".", "..", ".lntn", "a/b", "a\\b", "x:y", "x.", " PRN", "Lpt².txt", "CON", "a\u{202e}b"] {
+            assert!(!valid_child_name(name), "{name}");
+        }
+        assert!(valid_child_name("验收 第1轮"));
+        assert!(!valid_child_name(&"🪷".repeat(61)));
+    }
+
+    #[test]
+    fn workflows_require_a_local_parent_and_resume_only_the_exact_child_marker() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().canonicalize().unwrap();
+        let root = Directory::open(&path).unwrap();
+        let first = "cav_01K4JYZHBRM2AQN64SF7D0V0HB";
+        let second = "cav_01K4JYZHBRM2AQN64SF7D0V0HC";
+        let third = "cav_01K4JYZHBRM2AQN64SF7D0V0HD";
+        fs::create_dir(path.join(".lntn")).unwrap();
+        assert!(root.containing_cave().is_err());
+        assert!(root.workflow_child("one", first, second, false).is_err());
+        assert!(!path.join("one").exists());
+        root.bind(first).unwrap();
+        assert_eq!(root.containing_cave().unwrap().path(), path);
+        fs::create_dir(path.join("ordinary")).unwrap();
+        assert!(root.workflow_child("ordinary", first, second, false).is_err());
+        assert!(!path.join("ordinary/.lntn").exists());
+        assert!(root.workflow_child("absent", first, second, true).is_err());
+        assert!(!path.join("absent").exists());
+
+        let one = root.workflow_child("one", first, second, false).unwrap();
+        let id = one.identity().unwrap();
+        for active in [false, true] {
+            assert_eq!(root.workflow_child("one", first, second, active).unwrap().identity().unwrap(), id);
+        }
+        assert!(root.workflow_child("one", first, third, false).is_err());
+        let two = one.workflow_child("two", second, third, false).unwrap();
+        two.exact_cave(third).unwrap();
+        root.exact_cave(first).unwrap();
+        fs::create_dir(two.path().join("src")).unwrap();
+        let nested = Directory::open(&two.path().join("src")).unwrap();
+        assert_eq!(nested.containing_cave().unwrap().path(), two.path());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(one.path(), path.join("linked")).unwrap();
+            assert!(root.workflow_child("linked", first, second, false).is_err());
+        }
+    }
 
     #[test]
     fn a_replacement_at_the_same_path_cannot_reuse_the_directory_identity() {

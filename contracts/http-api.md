@@ -158,6 +158,21 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 
 灵通 `lntn@1.1.0` 增加只读工具 `lntn_draft_inspect`。平台以 `bun server/src/lntn/tooth.ts --with-draft-inspect --release-metadata` 生成登记信息，运行 `bun server/src/lntn/tooth.ts --with-draft-inspect` 输出对应制品。需要这一能力的成员须签发该版本。1.0.0 的生成命令、制品摘要和工具清单继续生效。
 
+`lntn@1.2.0` 沿用上述只读工具，新增共工启动范围与小洞天的技能说明。使用 `bun server/src/lntn/tooth.ts --with-workflows` 输出制品，追加 `--release-metadata` 输出登记信息。升级的 CLI、Edge 和 Server 向持有有效灵通签发的成员提供下列目录操作。
+
+### 共工启动与小洞天
+
+设备通过 Bearer 及与令牌一致的 `X-OneX-Device-Id` 调用 `POST /v1/edge/lntn/gngn/prepare` 和 `POST /v1/edge/lntn/gngn/start`。两者复核当前签发、已加入的父洞天、该成员和本设备绑定的规范根目录。设备提交 `parent_cave_id,parent_root_hash,parent_directory_id`，分别来自最近的有效标记、规范路径与实际目录对象。
+
+| 范围 | 请求 | 生效条件 |
+| --- | --- | --- |
+| 整个已有洞天 | `scope="cave"` | 创建者在目标设备选择整洞天启动。`start` 启用共工并按需切换到多人评审模板；模板变化时递增洞天修订，已是评审模板时保留修订。 |
+| 其中一项工作 | `scope="task",child_name,child_root_hash` | `prepare` 为该父位置和直接子目录预留稳定的 `cave_id`。Edge 本地创建该子目录及绑定后，`start` 追加 `cave_id,directory_id`，在一个事务内建立独立子洞天、工作区、父子关系、初始创建者成员身份及共工启用记录。 |
+
+成功启动返回 `enabled,cave_id,parent_cave_id,workspace_id`，单项启动另返回 `parent_workspace_id`。网络重试复用相同位置与洞天 ID；位置或目录身份冲突返回 409。小洞天可以继续作为父洞天。创建者将已启用洞天的模板改回个人或讨论时，关闭其共工流程，保留该洞天和工作区层级。
+
+持有灵通签发的已加入成员在 `GET /caves/:id` 可见 `gngn.enabled`、有权查看的 `parent_cave` 及可用动作。按 `read_subcaves` 调用 `GET /caves/:id/subcaves`，分页查询本人同时加入的下级洞天。`GET /observe/work/:id/events` 按所选洞天直接读取；每个事件沿用自己的 `work_id`、原会话阅读权限与审计。
+
 受管会话使用 `POST /v1/edge/lntn/draft-inspect`。Agent 提供 `{cave_id,draft_id}`，onexd 验证本次启动专用的能力凭据，代为附上设备 Bearer、`session_id` 和 `release_id`。Server 核对当前签发的精确 1.1.0 发行、活动会话的设备和所有者、获准宿主、洞天成员及执行位置。随后按所有者、洞天、草稿 ID、作者授权的原生会话 ID 读取一个当前版本，逐次审计，返回草稿详情和 `actions:["read"]`。未授权给该会话的草稿返回 404，撤回有效发行返回 403。创建、编辑、提交和列举草稿通过本人 Web 或 CLI 入口完成。
 
 受管会话的 `POST /v1/edge/cave-progress` 使用设备凭据，输入为 `{release_id,session_id,cave_id}`。Server 逐次核对活动设备、会话所有者、宿主、当期签发的进度组件（`lntn@1.0.0`、`lntn@1.1.0` 或 `onex-dongtian@1.1.0`），以及该成员已加入的洞天与执行位置的绑定。灵通使用已确认的最新启动或恢复事件，可继承该事件已核验的项目根绑定；没有继承标记时按本次实际上报的目录精确匹配。后续恢复、结束、采集缺口和等待回流补齐都会影响位置判断。旧发行继续按会话的核心工作空间精确匹配。成功返回 `{cave_id,revision,task_counts}`。修订为洞天配置修订，任务数量按当前成员参与的任务状态实时统计。凭据无效返回 401，撤权返回 403，会话未就绪、未加入或当前位置无绑定返回 404。响应没有会话正文、任务标题和路径。
@@ -181,6 +196,8 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 ### 工作空间与会话筛选
 
 两个列表先应用当前租户和现有会话摘要权限，再同时应用所有筛选。空间行的 `session_count` 和 `last_active_at` 只统计匹配的可见会话。最近活动取会话的最后事件时间，缺失时取开始时间。零条匹配会话的空间省略。工作空间列表的 `total` 为组数，会话列表的 `total` 为会话数。
+
+工作空间台账可带 `parent_workspace_id=root` 查看顶层，或用具体 `wsp_…` 查看下一层。层级查询先筛选可见会话，再沿当前成员有权查看的父子关系归组；有可见后代的上级可以显示零个直属会话。`session_count` 始终为直属数，层级行的 `last_active_at` 含可见后代活动，`child_count` 计可见的直接子工作区，`read_child_workspaces` 表示可展开。没有可见关系时，使用原有工作区视图。省略该参数的调用者继续获取平表。
 
 | 可选参数 | 语义 |
 | --- | --- |

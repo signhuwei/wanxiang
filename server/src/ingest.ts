@@ -1,4 +1,4 @@
-import { eventWork, workHint } from './lntn/work-attribution';
+import { bindWorkflowWorkspace, eventWork, workHint } from './lntn/work-attribution';
 import { hasLntnPackage } from './cave-package';
 import { bindWorkspace, workspacePayload } from './workspace-binding';
 import { purgeExpiredContent } from './session-governance';
@@ -123,8 +123,11 @@ export async function ingestEvents(store: Store, tenant: string, device: string,
           AND ? > max(coalesce(ended_seq, 0), coalesce(started_seq, 0), coalesce(resumed_seq, 0))`,
           [row.seq, row.at, row.session, row.seq]);
       }
-      bindWorkspace(sql, device, user, row.session, row.kind, row.payload);
       const work = eventWork(sql, device, user, row, row.seq <= contiguous, authorized);
+      if (work && row.workHint && row.workHint.root !== row.workHint.project) {
+        bindWorkflowWorkspace(sql,row.session,work,row.at);
+      }
+      bindWorkspace(sql, device, user, row.session, row.kind, row.payload);
       sql.run(`INSERT INTO session_events (device_id, seq, session_id, kind, at, payload_json, source_offset)
         VALUES (?, ?, ?, ?, ?, ?, ?)`, [device, row.seq, row.session, row.kind, row.at, JSON.stringify(row.payload), row.offset]);
       if (work) sql.run(`INSERT INTO session_event_work(device_id,seq,work_id,binding_workspace_id)

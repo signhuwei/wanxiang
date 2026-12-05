@@ -186,6 +186,30 @@ function caveDetail(pane, api, signal, cave, saved, tasks) {
   }
   if (allowed('accept_invite')) pane.foot.append(action('接受邀请', 'accept-invite', () => ({}), 'primary'))
   if (cave.membership === 'invited') return
+  if (cave.gngn) {
+    const workflow = el('section')
+    workflow.append(el('h3', null, '共工工作流'), el('p', null, cave.gngn.enabled ? '本洞天已启用共工' : '本洞天尚未启用共工'))
+    if (allowed('start_gngn_task') || allowed('start_gngn_cave')) {
+      const instructions = el('details')
+      instructions.append(el('summary', null, '在已绑定的 Edge 目录启动共工'))
+      if (allowed('start_gngn_task')) instructions.append(el('p', null, '为一项工作建立小洞天'), el('code', null, 'onex lntn gngn start --task <新建子目录名>'))
+      if (allowed('start_gngn_cave')) instructions.append(el('p', null, '为整个当前洞天启用'), el('code', null, 'onex lntn gngn start --cave'))
+      workflow.append(instructions)
+    }
+    pane.body.append(workflow)
+  }
+  const openCave = id => { location.hash = caveHome + '&open=' + encodeURIComponent(id) }
+  if (cave.parent_cave?.actions?.includes('read')) {
+    pane.body.append(button('上级洞天 · ' + cave.parent_cave.title, () => openCave(cave.parent_cave.id), 'link'))
+  }
+  if (allowed('read_subcaves')) {
+    const children = el('section')
+    pagedChoice(children, '下级洞天', signal,
+      cursor => api.get(cavePath(cave.id) + '/subcaves', { params:{cursor,limit:30}, signal }),
+      child => child.actions?.includes('read') ? [child.id,child.title] : null,
+      child => { if (child) openCave(child.id) })
+    pane.body.append(children)
+  }
   if (cave.rules) {
     const instructions = el('ul')
     for (const text of cave.rules.instructions) instructions.append(el('li', null, text))
