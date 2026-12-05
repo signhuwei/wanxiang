@@ -5,7 +5,7 @@ export function makeMock(){
   let issued=false,start=0
   const state={version:'0.1.0-demo',phase:'signed_out',user:null,tenant:null,tenants:[],connection:'idle',agents:[],settings:{server_origin:'https://onex.example.invalid',hide_on_close:true}}
   function enterTenant(tenant) {
-    Object.assign(state, { phase: 'ready', tenant, tenants: [], connection: 'connected', agents: [
+    Object.assign(state, { phase: 'ready', lntn_enabled: true, tenant, tenants: [], connection: 'connected', agents: [
       { id: 'claude-code', name: 'Claude Code', version: '演示版', status: 'available', actions: ['launch'],
         cave_capabilities: { read_rules:'configured', call_tools:'unavailable', start_task:'unavailable', resume_session:'unavailable', append_session:'unavailable' } },
       { id: 'demo-preview', name: '示例预览 Agent', version: '演示版', status: 'update_available', actions: [] },

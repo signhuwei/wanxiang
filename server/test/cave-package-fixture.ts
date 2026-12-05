@@ -1,6 +1,8 @@
 import { expect } from 'bun:test';
 import { caveArtifact, caveTool } from '../src/dongtian/tooth';
 
+import { lntnTool, lntnArtifact } from '../src/lntn/tooth';
+
 type SkillRelease = Omit<typeof caveTool, 'version'|'agents'> & { version: string; agents: readonly string[] };
 
 // Use the same release and policy endpoints as the platform UI.
@@ -19,10 +21,10 @@ export function cavePublisher(url: URL, tenant: string, platformToken: string) {
     const uploaded = await request(path+'/artifact?revision='+draft.revision,200,artifact,'PUT');
     return request(path+'/publish',200,{revision:uploaded.revision});
   }
-  async function sign(releases: string[], agents: readonly string[]) {
+  async function sign(releases: string[], agents: readonly string[], terms: Record<string, unknown> = {}) {
     const policy = 'policy/contracts/'+tenant;
     const current = await request(policy,200);
-    const values = {'access.tools':releases,'access.agents':agents,'session.share':true,'seats.limit':10};
+    const values = {'access.tools':releases,'access.agents':agents,'session.share':true,'seats.limit':10, ...terms};
     await request(policy+'/signatures',201,{
       expected_platform_revision:current.platform_revision,expected_policy_revision:current.policy_revision,
       base_revision:current.platform_revision || null,reason:'Test the Dongtian member work flow',
@@ -36,5 +38,13 @@ export async function enableCavePackage(service: {server: {url: URL}}, tenant: s
   const publisher = cavePublisher(service.server.url,tenant,platformToken);
   const release = await publisher.publish(caveTool);
   await publisher.sign([release.id],['codex','claude-code']);
+  return release;
+}
+
+export async function enableLntnPackage(service: {server: {url: URL}}, tenant: string, platformToken: string,
+  terms: Record<string, unknown> = {}) {
+  const publisher = cavePublisher(service.server.url, tenant, platformToken);
+  const release = await publisher.publish(lntnTool, lntnArtifact);
+  await publisher.sign([release.id], ['codex', 'claude-code'], terms);
   return release;
 }

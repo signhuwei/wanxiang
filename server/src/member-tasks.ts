@@ -1,7 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
-import { hasCavePackage, requireTaskCave } from './cave-package';
+import { hasCavePackage, hasLntnPackage, requireTaskCave } from './cave-package';
 import { onStandaloneTaskAccepted } from './cave-creation-rule';
 import { caveTemplates } from './dongtian/tooth';
 import { decodeMemberBundle } from './member-task-bundle';
@@ -10,8 +10,9 @@ import { enumField, expectRevision, int, pagination, tenantActor, type Managemen
 import type { Store, Transaction } from './store';
 
 type Reader = Pick<Transaction, 'all' | 'get'>;
-function canCreateInCave(sql: Reader, cave: string) {
-  const row = sql.get<{template:keyof typeof caveTemplates}>('SELECT template FROM caves WHERE id=?',[cave]);
+export function canCreateInCave(sql: Reader, cave: string, user: string) {
+  const row = sql.get<{template:keyof typeof caveTemplates}>(`SELECT c.template FROM caves c JOIN cave_members m ON m.cave_id=c.id
+    WHERE c.id=? AND m.user_id=? AND m.status IN ('creator','member')`,[cave,user]);
   return !!row && (caveTemplates[row.template].actions as readonly string[]).includes('create_task');
 }
 type TaskStatus = 'assigned' | 'working' | 'submitted' | 'accepted';
@@ -35,10 +36,53 @@ const commands: Record<Command, { by: 'issuer_id' | 'assignee_id'; from: TaskSta
   accept:  { by: 'issuer_id',   from: 'submitted', to: 'accepted' },
 };
 
-function taskText(value: unknown, name: string, max: number, allowEmpty = false): string {
+export function taskText(value: unknown, name: string, max: number, allowEmpty = false): string {
   if (typeof value !== 'string' || value.length > max || (!allowEmpty && !value.trim()) ||
       !value.isWellFormed() || value.includes('\0')) invalid(name);
   return value;
+}
+
+export function dispatchInput(body: Record<string, unknown>) {
+  return {
+    assignee_id: field(body.assignee_id, 'assignee_id'),
+    cave_id: body.cave_id === undefined ? null : field(body.cave_id, 'cave_id'),
+    title: taskText(body.title, 'title', 160),
+    description: taskText(body.description === undefined ? '' : body.description, 'description', 4096, true),
+  };
+}
+
+export type DispatchInput = ReturnType<typeof dispatchInput>;
+
+type DispatchTarget = Pick<DispatchInput,'assignee_id'|'cave_id'>;
+
+function requireDispatchAccess(store: Store, dataDir: string, sql: Reader, user: string, input: DispatchTarget) {
+  if (!hasLntnPackage(store,dataDir,sql,user)) throw new ApiError('forbidden');
+  const {assignee_id: assignee, cave_id: cave} = input;
+  if (assignee === user) invalid('assignee_id');
+  if (!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'",[assignee])) throw new ApiError('not_found');
+  if (cave) {
+    requireTaskCave(store,dataDir,sql,cave,user);
+    requireTaskCave(store,dataDir,sql,cave,assignee);
+  }
+  if (!hasLntnPackage(store,dataDir,sql,assignee)) throw new ApiError('forbidden',{reason:'recipient_lntn_required'});
+}
+
+function requireDispatchTemplate(sql: Reader, user: string, cave: string | null) {
+  if (cave && !canCreateInCave(sql,cave,user)) throw new ApiError('forbidden');
+}
+
+export function requireDispatch(store: Store, dataDir: string, sql: Reader, user: string, input: DispatchTarget) {
+  requireDispatchAccess(store,dataDir,sql,user,input);
+  requireDispatchTemplate(sql,user,input.cave_id);
+}
+
+export function insertMemberDispatch(sql: Transaction, user: string, input: DispatchInput, at: string) {
+  const id = 'task_' + ulid();
+  sql.run(`INSERT INTO member_tasks(id,issuer_id,assignee_id,title,description,status,created_at,updated_at,cave_id)
+    VALUES (?,?,?,?,?,'assigned',?,?,?)`,[id,user,input.assignee_id,input.title,input.description,at,at,input.cave_id]);
+  sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+    ['aud_'+ulid(),user,'member_task.create',id,JSON.stringify({revision:1,delivery_version:0}),at]);
+  return id;
 }
 
 function memberNames(store: Store, ids: string[]) {
@@ -143,7 +187,10 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
     const rows = db.all<{id: string; revision: number}>(`SELECT user_id AS id,revision FROM members WHERE ${where}
       ORDER BY user_id LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
     const names = memberNames(store, rows.map(row => row.id));
-    return c.json(p.page(rows.map(row => ({...row, name: names.get(row.id) ?? row.id, actions: []})), n));
+    const dispatch = c.req.query('purpose') === 'dispatch';
+    if (dispatch && !hasLntnPackage(store,opts.dataDir,db,userId)) throw new ApiError('forbidden');
+    return c.json(p.page(rows.map(row => ({...row, name: names.get(row.id) ?? row.id,
+      actions: dispatch && hasLntnPackage(store,opts.dataDir,db,row.id) ? ['receive_task'] : []})), n));
   });
   app.get(base, (c) => {
     const { db, userId } = tenantActor(store, c, opts.now());
@@ -167,8 +214,9 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
     const rows = db.all<Omit<Task,'description'>>(`SELECT ${taskColumns},${bothActive} ${taskSource}
       WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
     const names = memberNames(store, rows.flatMap(row => [row.issuer_id,row.assignee_id]));
-    const allowed = !cave || canCreateInCave(db,cave);
-    return c.json(p.page(rows.map(row => summary(row, userId, names)), n, allowed ? ['create_member_task'] : []));
+    const actions = hasLntnPackage(store,opts.dataDir,db,userId) ? ['list_member_task_drafts','list_lntn_directories','list_self_requests'] : [];
+    if (actions.length && (!cave || canCreateInCave(db,cave,userId))) actions.push('create_member_task');
+    return c.json(p.page(rows.map(row => summary(row, userId, names)), n, actions));
   });
   app.get(base + '/:id', (c) => {
     const { db, userId } = tenantActor(store, c, opts.now());
@@ -214,26 +262,16 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
           applyCommand(sql, task, action, body, userId, timestamp);
           if (action === 'accept') onStandaloneTaskAccepted(sql,store,opts.dataDir,task,timestamp);
         } else {
-          const assignee = field(body.assignee_id, 'assignee_id');
-          if (assignee === userId) invalid('assignee_id');
-          if (!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [assignee])) throw new ApiError('not_found');
-          const cave = body.cave_id === undefined ? null : field(body.cave_id,'cave_id');
-          if (cave) {
-            requireTaskCave(store, opts.dataDir, sql, cave, userId);
-            requireTaskCave(store, opts.dataDir, sql, cave, assignee);
-          }
+          const input = dispatchInput(body);
+          requireDispatchAccess(store, opts.dataDir, sql, userId, input);
           const replay = op.read(sql);
           if (replay) return replay;
-          if (cave && !canCreateInCave(sql,cave)) throw new ApiError('forbidden');
-          const title = taskText(body.title, 'title', 160);
-          const description = taskText(body.description === undefined ? '' : body.description, 'description', 4096, true);
-          id = 'task_' + ulid();
-          sql.run(`INSERT INTO member_tasks (id,issuer_id,assignee_id,title,description,status,created_at,updated_at,cave_id)
-            VALUES (?,?,?,?,?,'assigned',?,?,?)`, [id, userId, assignee, title, description, timestamp, timestamp,cave]);
+          requireDispatchTemplate(sql,userId,input.cave_id);
+          id = insertMemberDispatch(sql, userId, input, timestamp);
         }
         const task = findTask(sql, id, userId);
-        sql.run(`INSERT INTO audit (id,actor,action,target,detail_json,at) VALUES (?,?,?,?,?,?)`,
-          ['aud_' + ulid(), userId, 'member_task.' + (action ?? 'create'), id,
+        if (action) sql.run(`INSERT INTO audit (id,actor,action,target,detail_json,at) VALUES (?,?,?,?,?,?)`,
+          ['aud_' + ulid(), userId, 'member_task.' + action, id,
             JSON.stringify({revision:task.revision, delivery_version:task.delivery_version}), timestamp]);
         return op.complete(sql, {status: action ? 200 : 201, payload: detail(sql, store, task, userId)});
       });

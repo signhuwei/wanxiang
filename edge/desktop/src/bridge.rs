@@ -125,6 +125,8 @@ pub type Reply = Result<Snapshot, ErrorBody>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub lntn_enabled: bool,
     pub version: String,
     pub phase: String,
     pub user: Option<User>,
@@ -383,7 +385,7 @@ impl Bridge {
 
     async fn open_cave_workspace(&self) -> Reply {
         let state = self.state().await?;
-        if !state.agents.iter().any(|agent| agent.cave_capabilities.is_some()) {
+        if !state.lntn_enabled {
             return Err(forbidden());
         }
         let tenant = state.tenant.as_ref().ok_or_else(forbidden)?;
@@ -1212,6 +1214,7 @@ impl Bridge {
             .unwrap_or_default();
         let local_usage = status.and_then(|status| serde_json::from_value(status["local_usage"].clone()).ok());
         Ok(Snapshot {
+            lntn_enabled: policy.is_some() && status.is_some_and(|s| s["lntn_enabled"] == true && s["policy_blocked"] != true),
             version: self.version.clone(),
             phase,
             user: inner.user_name.clone().map(|name| User { name }),

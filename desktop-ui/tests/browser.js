@@ -32,7 +32,7 @@ try{
   const update = p.locator('.row').filter({hasText:'有可用更新'})
   await update.waitFor()
   const workspaceTab=p.getByRole('tab',{name:'启动',exact:true})
-  const tasksTab=p.getByRole('tab',{name:'工作',exact:true})
+  const tasksTab=p.getByRole('tab',{name:'灵通',exact:true})
   const tasksPanel=p.locator('#tasks-panel')
   const mockDiagnostics=p.locator('#diagnostics')
   const mockStatus=p.locator('#status-bar')
@@ -48,7 +48,8 @@ try{
   await p.locator('main').waitFor()
   await tasksPanel.getByRole('heading',{name:'洞天',exact:true}).waitFor()
   await tasksPanel.getByText('已下发，启动时装配',{exact:true}).waitFor()
-  assert.equal(await tasksPanel.locator('dt').count(),5)
+  assert.equal(await tasksPanel.locator('dt').count(),6)
+  assert.equal(await tasksPanel.locator('dt').filter({hasText:'核对派工草稿'}).locator('+ dd').innerText(),'未提供')
   assert.equal(await tasksPanel.getByText('示例预览 Agent',{exact:false}).count(),0)
   assert.equal(await tasksTab.getAttribute('aria-selected'),'true')
   assert.equal(await update.isVisible(),false)
@@ -246,7 +247,7 @@ try{
       }
       const downloading=!!window.downloadRequested
       return {ok:true,state:{
-        version:'test',phase:'ready',tenant:{id:'ten_demo',name:'示例租户'},user:{name:'林晓'},connection:window.connection||'connected',
+        version:'test',phase:'ready',lntn_enabled:window.lntnEnabled===true,tenant:{id:'ten_demo',name:'示例租户'},user:{name:'林晓'},connection:window.connection||'connected',
         settings:{server_origin:'https://example.invalid',hide_on_close:true},
         local_usage:{cost_milli:2125,model_duration_ms:2000,input_tokens:12,output_tokens:34},
         policy:{policy_revision:7,display:[{id:'lease.budget',title:'租约额度',kind:'money_milli',value:2125}]},
@@ -302,19 +303,26 @@ try{
   const deepseek=workbench.locator('.row').filter({hasText:'DeepSeek Harness'})
   const deepseekLaunch=deepseek.getByRole('button',{name:'启动',exact:true})
   await deepseekLaunch.waitFor()
-  const caveTab=workbench.getByRole('tab',{name:'工作',exact:true})
+  const caveTab=workbench.getByRole('tab',{name:'灵通',exact:true})
   assert.equal(await caveTab.count(),0)
   await workbench.evaluate(()=>{
-    window.codexCave={read_rules:'configured',call_tools:'unavailable',start_task:'supported',
+    window.lntnEnabled=true
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await caveTab.click()
+  assert.equal(await workbench.locator('#cave-hosts').innerText(),'')
+  await workbench.evaluate(()=>{
+    window.codexCave={read_rules:'configured',call_tools:'configured',inspect_draft:'configured',start_task:'supported',
       resume_session:'unavailable',append_session:'unavailable'}
     document.dispatchEvent(new Event('visibilitychange'))
   })
   await caveTab.click()
   await workbench.locator('#tasks-panel').getByText('宿主支持，执行需派工授权',{exact:true}).waitFor()
+  assert.equal(await workbench.locator('#cave-hosts dt').filter({hasText:'核对派工草稿'}).locator('+ dd').innerText(),'已下发，启动时装配')
   await workbench.getByRole('button',{name:'在浏览器打开洞天'}).click()
   assert.deepEqual(await workbench.evaluate(()=>window.desktopCaveRequest),{op:'open_cave_workspace'})
   await workbench.evaluate(()=>{
-    delete window.codexCave
+    window.lntnEnabled=false
     document.dispatchEvent(new Event('visibilitychange'))
   })
   await caveTab.waitFor({state:'hidden'})

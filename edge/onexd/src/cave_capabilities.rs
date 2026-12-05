@@ -13,12 +13,14 @@ pub(crate) struct Qualification {
     arch: String,
     sha256: String,
     pub(crate) progress: bool,
-    delegation: bool,
+    #[serde(default)]
+    pub(crate) draft_inspect: bool,
+    pub(crate) delegation: bool,
 }
 
 pub(crate) fn qualification(host: &AgentRelease) -> Option<&'static Qualification> {
     static HOSTS: LazyLock<Vec<Qualification>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("cave_qualifications.json")).expect("native Dongtian host qualifications")
+        serde_json::from_str(include_str!("../../../server/src/lntn/host-qualifications.json")).expect("native Dongtian host qualifications")
     });
     HOSTS.iter().find(|row| row.agent == host.agent && row.version == host.version && row.os == host.os
         && row.arch == host.arch && row.sha256.eq_ignore_ascii_case(&host.sha256))
@@ -63,6 +65,8 @@ pub(crate) fn for_host(host: &AgentRelease, tools: &[ToolRelease]) -> Option<Cav
     Some(CaveCapabilities {
         read_rules: Configured,
         call_tools: if progress && host_actions.is_some_and(|host| host.progress) { Configured } else { Unavailable },
+        inspect_draft: if host_actions.is_some_and(|host| host.draft_inspect)
+            && selected.iter().any(|tool| crate::cave_progress::is_draft_release(tool)) { Configured } else { Unavailable },
         start_task: if host_actions.is_some_and(|host| host.delegation) { Supported } else { Unavailable },
         resume_session: Unavailable,
         append_session: Unavailable,

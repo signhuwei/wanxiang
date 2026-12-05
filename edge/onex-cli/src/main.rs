@@ -14,6 +14,8 @@
 //! ```
 
 mod login;
+mod lntn_directories;
+mod lntn_draft;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -41,10 +43,22 @@ const USAGE: &str = "usage:
   onex login --tenant <租户 ID 或简称> --username <用户名> [--server <地址>] [--name <设备名>]
   onex login <邮箱或手机号> [--invite <邀请码>] [--tenant <租户>] [--server <地址>] [--name <设备名>]
   onex run <claude-code|codex|kimi-code|deepseek-desktop|workbuddy|codex-desktop|claude-desktop> [--model <模型>] [--managed]
-  onex run codex --delegation <dlg_id> [--model <模型>]
+  onex run codex --delegation <dlg_… 或 sdg_…> [--model <模型>]
   onex update <agent>
   onex status
   onex cave status
+  onex lntn draft list [--cave <cav_id>] [--cursor <cursor>]
+  onex lntn draft show <draft_id>
+  onex lntn draft create <重试键>                  从标准输入读取草稿 JSON
+  onex lntn draft edit <draft_id> <revision>      从标准输入读取变更字段 JSON
+  onex lntn draft submit <draft_id> <revision>
+  onex lntn status [目录]
+  onex lntn init
+  onex lntn bind <cav_id> [目录]
+  onex lntn gngn start --cave                     在当前洞天启动共工
+  onex lntn gngn start --task <子目录名>           在当前洞天创建小洞天并为该项工作启动共工
+  onex lntn directories publish <目录>
+  onex lntn directories clear
   onex token <device_token>
   onex logout
   onex shutdown
@@ -76,6 +90,10 @@ async fn main() -> Result<()> {
             println!("{}", cave_status(&status));
             Ok(())
         }
+        Some("lntn") if args.get(1).map(String::as_str) == Some("draft") => lntn_draft::run(&args[2..]).await,
+        Some("lntn") if args.get(1).is_some_and(|arg| arg == "directories") => lntn_directories::run(&args[2..]).await,
+        Some("lntn") if args.get(1).is_some_and(|arg| arg == "gngn") => cmd_gngn(&args[2..]).await,
+        Some("lntn") => cmd_lntn(&args[1..]),
         Some("token") if args.len() == 2 => {
             print_reply(call(&Request::Login { token: args[1].clone(), server: None, device_id: None }).await?)
         }
@@ -85,6 +103,47 @@ async fn main() -> Result<()> {
         Some("run") if args.len() >= 2 => cmd_run(&args[1], &args[2..]).await,
         _ => bail!("{USAGE}"),
     }
+}
+
+async fn cmd_gngn(args: &[String]) -> Result<()> {
+    use onex_core::{directory::{Directory, valid_child_name}, ipc::GngnScope};
+    let scope = match args {
+        [cmd, flag] if cmd == "start" && flag == "--cave" => GngnScope::Cave,
+        [cmd, flag, name] if cmd == "start" && flag == "--task" && valid_child_name(name) =>
+            GngnScope::Task { child_name: name.clone() },
+        _ => bail!("用法：onex lntn gngn start --cave 或 --task <可显示的单级子目录名>"),
+    };
+    let cwd = Directory::open(&std::env::current_dir()?)?;
+    let parent = cwd.containing_cave()?.identity()?;
+    let status = call(&Request::Status).await?;
+    let device_id = status["device_id"].as_str().context("请先登录当前 Edge")?.to_owned();
+    print_reply(call(&Request::LntnGngnStart { device_id, cwd: cwd.path().into(), parent, scope }).await?)
+}
+
+fn cmd_lntn(args: &[String]) -> Result<()> {
+    use onex_core::lntn;
+
+    match args.first().map(String::as_str) {
+        Some("init") if args.len() == 1 => {
+            println!("已初始化用户目录 {}", lntn::initialize()?.display());
+        }
+        Some("status") if args.len() <= 2 => {
+            let dir = args.get(1).map_or_else(std::env::current_dir, |arg| Ok(PathBuf::from(arg)))?;
+            let marker = lntn::discover(&dir)?;
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "initialized": lntn::is_initialized(),
+                "root": marker.as_ref().map(|marker| &marker.root),
+                "work_id": marker.and_then(|marker| marker.cave_id),
+            }))?);
+        }
+        Some("bind") if (2..=3).contains(&args.len()) => {
+            let dir = args.get(2).map_or_else(std::env::current_dir, |arg| Ok(PathBuf::from(arg)))?;
+            lntn::bind(&dir, &args[1])?;
+            println!("已记录本地洞天 {}。消息归属由服务端核对成员、设备和工作空间绑定。", args[1]);
+        }
+        _ => bail!("{USAGE}"),
+    }
+    Ok(())
 }
 
 fn cave_status(status: &Value) -> String {
@@ -101,7 +160,7 @@ fn cave_status(status: &Value) -> String {
         let Ok(caps) = serde_json::from_value::<CaveCapabilities>(agent["cave_capabilities"].clone()) else { continue };
         let mut lines = vec![format!("{id} · {version}")];
         for (label, capability) in [
-            ("读取规则", caps.read_rules), ("查询洞天进度", caps.call_tools), ("启动委派任务", caps.start_task),
+            ("读取规则", caps.read_rules), ("查询洞天进度", caps.call_tools), ("核对派工草稿", caps.inspect_draft), ("启动委派任务", caps.start_task),
             ("恢复原会话", caps.resume_session), ("向原会话追加消息", caps.append_session),
         ] {
             let value = match capability {
@@ -276,8 +335,9 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     };
     let cwd = std::env::current_dir()?;
     let delegated = delegation.is_some();
+    let self_dispatch = delegation.as_ref().is_some_and(|id|id.starts_with("sdg_"));
     let req = if let Some(delegation_id) = delegation {
-        Request::LaunchDelegatedCodex { delegation_id, cwd: cwd.to_string_lossy().into(), env, private_stdin: true, model }
+        Request::LaunchDelegatedCodex { delegation_id, cwd: cwd.to_string_lossy().into(), env, private_stdin: true, pinned_cwd: self_dispatch, model }
     } else { Request::Launch {
         agent: agent.into(),
         program,
@@ -302,7 +362,10 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
         l["session_id"].as_str().unwrap_or("")
     );
     let mut cmd = std::process::Command::new(l["program"].as_str().context("no program")?);
-    cmd.env_clear().current_dir(l["cwd"].as_str().context("no cwd")?);
+    cmd.env_clear();
+    if !self_dispatch {
+        cmd.current_dir(l["cwd"].as_str().context("no cwd")?);
+    }
     for a in l["args"].as_array().context("no args")? {
         cmd.arg(a.as_str().context("bad arg")?);
     }
@@ -313,7 +376,16 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     // Ctrl+C 交给前台的 Agent；这里只等它退出
     let status = match terminal {
         Ok(terminal) => {
-            let result = run_child(&mut cmd, l["delegation_stdin"].as_str()).with_context(|| format!("启动 {binary} 失败"));
+            let result = (|| {
+                if self_dispatch {
+                    // Inherit the terminal's actual working directory, never re-open
+                    // a formerly approved path to set the child's cwd.
+                    let d = onex_core::directory::Directory::open(&std::env::current_dir()?)?;
+                    anyhow::ensure!(d.is_process_cwd()? && l["directory_identity"] == serde_json::to_value(d.identity()?)?,
+                        "执行目录或洞天在核验后发生变化");
+                }
+                run_child(&mut cmd, l["delegation_stdin"].as_str()).with_context(|| format!("启动 {binary} 失败"))
+            })();
             drop(terminal);
             result
         }

@@ -3,7 +3,11 @@ import { button, detailPanel, el } from './panel.js'
 import { inputField } from './policy-controls.js'
 import { idempotencyKey } from './idempotency.js'
 import { formatDateTime } from './format.js'
+import { eventText } from './observation.js'
 import { memberWorkPage, recipientPicker } from './member-work.js'
+import { draftPage } from './lntn-drafts.js'
+import { directoryPage } from './lntn-directories.js'
+import { selfRequestPage } from './lntn-self-requests.js'
 import { caveSource, pagedChoice } from './cave-source.js'
 import { pendingCaveDraft, saveCaveDraft, dropCaveDraft } from './cave-draft.js'
 
@@ -112,6 +116,41 @@ function creationForm(pane, api, session, signal, saved, existing, rescan) {
   pane.foot.replaceChildren(submit)
 }
 
+function workMessages(host, api, signal, caveId) {
+  const list = el('div'), status = el('p', 'muted')
+  status.setAttribute('role', 'status')
+  const labels = { user_message: '用户', assistant_message: '助手', system_message: '系统' }
+  let cursor
+  const read = button('读取跨端消息', async () => {
+    read.disabled = true
+    status.textContent = '正在读取消息…'
+    try {
+      const page = await api.get('/observe/work/' + encodeURIComponent(caveId) + '/events', {
+        params: { q: 'message', limit: 20, cursor }, signal
+      })
+      if (signal.aborted) return
+      const rows = page.items.map(item => {
+        const row = el('article', 'message')
+        row.append(el('header', 'message-meta', [labels[item.kind] || item.kind, formatDateTime(item.at), item.device_id, item.session_id].join(' · ')),
+          el('div', 'message-body', eventText(item)))
+        return row
+      })
+      list.replaceChildren(...rows)
+      status.textContent = page.total ? '本页 ' + rows.length + ' 条，共 ' + page.total + ' 条可读消息' : '暂无可读消息'
+      cursor = page.next_cursor
+      read.textContent = cursor ? '读取下一页消息' : '重新读取跨端消息'
+    } catch (error) {
+      if (signal.aborted) return
+      status.textContent = error.message
+      if ([401,403,404].includes(error.status)) {
+        list.replaceChildren()
+        read.hidden = true
+      }
+    } finally { read.disabled = false }
+  })
+  host.append(el('h3', null, '跨端消息'), read, status, list)
+}
+
 function caveDetail(pane, api, signal, cave, saved, tasks) {
   pane.setTitle(cave.title)
   const notice = el('p', 'notice')
@@ -147,6 +186,30 @@ function caveDetail(pane, api, signal, cave, saved, tasks) {
   }
   if (allowed('accept_invite')) pane.foot.append(action('接受邀请', 'accept-invite', () => ({}), 'primary'))
   if (cave.membership === 'invited') return
+  if (cave.gngn) {
+    const workflow = el('section')
+    workflow.append(el('h3', null, '共工工作流'), el('p', null, cave.gngn.enabled ? '本洞天已启用共工' : '本洞天尚未启用共工'))
+    if (allowed('start_gngn_task') || allowed('start_gngn_cave')) {
+      const instructions = el('details')
+      instructions.append(el('summary', null, '在已绑定的 Edge 目录启动共工'))
+      if (allowed('start_gngn_task')) instructions.append(el('p', null, '为一项工作建立小洞天'), el('code', null, 'onex lntn gngn start --task <新建子目录名>'))
+      if (allowed('start_gngn_cave')) instructions.append(el('p', null, '为整个当前洞天启用'), el('code', null, 'onex lntn gngn start --cave'))
+      workflow.append(instructions)
+    }
+    pane.body.append(workflow)
+  }
+  const openCave = id => { location.hash = caveHome + '&open=' + encodeURIComponent(id) }
+  if (cave.parent_cave?.actions?.includes('read')) {
+    pane.body.append(button('上级洞天 · ' + cave.parent_cave.title, () => openCave(cave.parent_cave.id), 'link'))
+  }
+  if (allowed('read_subcaves')) {
+    const children = el('section')
+    pagedChoice(children, '下级洞天', signal,
+      cursor => api.get(cavePath(cave.id) + '/subcaves', { params:{cursor,limit:30}, signal }),
+      child => child.actions?.includes('read') ? [child.id,child.title] : null,
+      child => { if (child) openCave(child.id) })
+    pane.body.append(children)
+  }
   if (cave.rules) {
     const instructions = el('ul')
     for (const text of cave.rules.instructions) instructions.append(el('li', null, text))
@@ -200,6 +263,7 @@ function caveDetail(pane, api, signal, cave, saved, tasks) {
       }))
     }
   }
+  if (allowed('read_work_events')) workMessages(pane.body, api, signal, cave.id)
   if (allowed('read_tasks')) pane.foot.append(button('任务与交付', () => tasks(cave), 'primary'))
 }
 
@@ -286,6 +350,9 @@ function caveList(host, api, session, signal, params, initial) {
 }
 
 export async function memberWorkHome(host, api, session, signal, params) {
+  if (params.get('view') === 'self-requests') return selfRequestPage(host, api, signal, params)
+  if (params.get('view') === 'drafts') return draftPage(host, api, signal, params.get('cave'), params.get('open'), recipientPicker)
+  if (params.get('view') === 'directories') return directoryPage(host, api, signal)
   const viewingCaves = params.get('view') === 'caves'
   if (!viewingCaves) memberWorkPage(host, api, signal, undefined, params.get('task'))
   let page

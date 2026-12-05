@@ -1,5 +1,9 @@
 # OneX 移交说明
 
+## 2026-12-05 灵通开发分支
+
+`feat/lntn-foundation` 已接入成员派工草稿、本人 Agent 执行请求、共工启用和多级工作区回流。在目标 Edge 上，`onex lntn gngn start --task <新子目录名>` 先验证最近的父洞天，再为这项工作创建带独立 `.lntn` 的小洞天；创建者可用 `--cave` 对整个现有洞天启用共工。监察的工作空间台账支持逐级查看直属会话，灵通 1.2.0 提供对应操作说明。后续规划公共材料、私人宝地、项目记忆与桌面小精灵。跨系统双实体设备仍待验收。[开发计划与复验入口](docs/plan/lntn-foundation.md#第四批开发进度2026-12-05)
+
 ## 2026-12-04 洞天与 Agent 发行交接
 
 生产代码维护在 GitHub 的 `deploy/colima-release`。本批 Windows x64 构建及发布步骤、测试环境和公开制品验收见 [Windows 发布指南](deploy/windows/README.md)。macOS 与 Linux 同批发行方式见 [构建与发布](deploy/README.md#github-原生发布构建)。

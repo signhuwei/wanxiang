@@ -49,8 +49,24 @@ export function ipc(home: string, request: object): Promise<any> {
     });
   });
 }
+
+export async function runNative(home:string, cwd:string, agent:typeof hosts[number], prompt:string) {
+  const launch = await ipc(home,{cmd:'launch',agent,cwd,model,env:{PATH:env.PATH, TERM:'xterm-256color'}});
+  const args = agent === 'codex' ? ['exec','--json',prompt] : ['-p',prompt];
+  const proc = Bun.spawn([launch.program,...launch.args,...args], {env:launch.env,cwd:launch.cwd,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
+  const timeout = setTimeout(() => proc.kill('SIGKILL'), 75000);
+  try {
+    const [code,output,errors] = await Promise.all([proc.exited,proc.stdout.text(),proc.stderr.text()]);
+    assert.equal(code,0,agent + ' ' + errors.slice(-300));
+    assert.ok(output.includes('Hello from OneX.'),agent + ' response missing');
+  } finally {
+    clearTimeout(timeout);
+    await ipc(home,{cmd:'launch_done',launch_id:launch.launch_id,exit_code:proc.exitCode ?? 1});
+  }
+}
+
 export async function foundation(root: string, origin: string, cleanup: (() => unknown)[],
-  selectedHosts: readonly (keyof typeof cliPaths)[] = hosts) {
+  selectedHosts: readonly (keyof typeof cliPaths)[] = hosts, edgeEndpoint?: (url:URL)=>Promise<string>) {
   const home = join(root, 'edge');
   const dataDir = join(root, 'server');
   const daemon = realpathSync(process.env.ONEX_POC_DAEMON!);
@@ -115,23 +131,35 @@ export async function foundation(root: string, origin: string, cleanup: (() => u
       entries: Object.entries(terms).map(([id, adjustment]) => ({ clause_ref: { id, version: 1 }, template_ref: null, adjustment })) });
   }
 
+  const endpoint = edgeEndpoint ? await edgeEndpoint(service.server.url) : 'ws://' + service.server.url.host + '/v1/edge/ws';
   const proc = Bun.spawn([daemon], { env: { ...env, HOME: root, ONEX_HOME: home, ONEX_ROUTER_PORT: '0',
-    ONEX_SERVER: 'ws://' + service.server.url.host + '/v1/edge/ws' }, stdout: 'ignore', stderr: 'inherit' });
+    ONEX_SERVER: endpoint }, stdout: 'ignore', stderr: 'inherit' });
   cleanup.push(async () => { proc.kill(); await proc.exited; });
   const info = await until(() => ipc(home, { cmd: 'device_info' }), x => !!x.public_key, 'device key');
   const dev = await api('/devices', scoped.token, { name: 'workspace', os: 'darwin', arch: 'arm64', public_key: info.public_key });
   const owner = await api('/auth/select-tenant', token, {tenant_id:tenantId});
-  async function enableCaveReview() {
+  async function enableLntn(version: '1.0.0' | '1.1.0' | '1.2.0' = '1.0.0') {
+    const { cavePublisher } = await import('../../server/test/cave-package-fixture');
+    const { lntnArtifact, lntnTool, lntnDraftArtifact, lntnDraftTool, lntnWorkflowArtifact, lntnWorkflowTool } = await import('../../server/src/lntn/tooth');
+    const publisher = cavePublisher(service.server.url, tenantId, token);
+    const packages = { '1.0.0': [lntnTool, lntnArtifact], '1.1.0': [lntnDraftTool, lntnDraftArtifact],
+      '1.2.0': [lntnWorkflowTool, lntnWorkflowArtifact] } as const;
+    const [tool, artifact] = packages[version];
+    const release = await publisher.publish(tool, artifact);
+    await sign([release.id], true);
+    return release;
+  }
+  async function enableCaveReview(name: 'lntn' | 'onex-dongtian' = 'lntn') {
     const { enableCavePackage } = await import('../../server/test/cave-package-fixture');
     const target = 'reviewer@workspace.test';
     await api('/auth/code', undefined, { target });
     const account = await api('/auth/login', undefined, { target, code: codes.get(target), invite_code: inviteCode, kind:'desktop' });
     const reviewer = await api('/auth/select-tenant', account.token, { tenant_id: tenantId });
-    const release = await enableCavePackage(service, tenantId, token);
+    const release = name === 'lntn' ? await enableLntn() : await enableCavePackage(service, tenantId, token);
     return { user: account.user.id as string, token: reviewer.token as string, release: release.id, port: service.server.port! };
   }
-  return { version, home, db, cli, sign, platformToken:token as string, owner: owner.token as string, worker: scoped.token as string,
-    workerId: employee.user.id as string, api, request, enableCaveReview, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
+  return { version, home, db, cli, sign, origin: service.server.url.origin, platformToken:token as string, owner: owner.token as string, worker: scoped.token as string,
+    workerId: employee.user.id as string, api, request, enableCaveReview, enableLntn, deviceId: dev.device_id as string, list: (path: string) => api(path, scoped.token),
     login: () => ipc(home, {cmd: 'login',token: dev.device_token}) };
 }
 // Run with the freshly built onexd and real macOS arm64 Claude Code and Codex binaries.
@@ -163,19 +191,8 @@ try {
     mkdirSync(cwd);
     run(['git','init','-q'],cwd);
     for (const agent of hosts) {
-      const launch = await ipc(f.home,{cmd:'launch',agent,cwd,model,env:{PATH:env.PATH, TERM:'xterm-256color'}});
       const prompt = createCave ? privateMarker + ' ' + agent + '. ' + excerpt : 'Greet the reader in one sentence.';
-      const args = agent === 'codex' ? ['exec','--json',prompt] : ['-p',prompt];
-      const proc = Bun.spawn([launch.program,...launch.args,...args], {env:launch.env,cwd:launch.cwd,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
-      const timeout = setTimeout(() => proc.kill('SIGKILL'), 75000);
-      try {
-        const [code,output,errors] = await Promise.all([proc.exited,new Response(proc.stdout).text(),new Response(proc.stderr).text()]);
-        assert.equal(code,0,agent + ' ' + errors.slice(-300));
-        assert.ok(output.includes('Hello from OneX.'),agent + ' response missing');
-      } finally {
-        clearTimeout(timeout);
-        await ipc(f.home,{cmd:'launch_done',launch_id:launch.launch_id,exit_code:proc.exitCode ?? 1});
-      }
+      await runNative(f.home,cwd,agent,prompt);
     }
   }
   const groups = await until(() => f.list('/observe/workspaces'), r => r.items.length === directories.length && r.items.every((w:WorkspaceRow) => w.session_count === 2), 'workspace aggregation');

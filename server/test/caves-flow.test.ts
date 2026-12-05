@@ -16,7 +16,7 @@ test('a selected private excerpt starts a cave once; two workspaces and a review
     expect(mac).not.toBe(linux);
     expect(await call('caves',200,issuer.token)).toMatchObject({items:[],total:0,actions:[]});
     await call('caves',403,issuer.token,{title:'尚未启用',template:'review'});
-    const {release,platformToken}=await f.enable();
+    const {release,platformToken}=await f.enable('lntn');
     for (const who of [issuer,worker,bystander]) expect(await call('caves',200,who.token)).toMatchObject({total:0,actions:['create']});
     const events='observe/sessions/'+src+'/events';
     const original=await call(events,200,issuer.token);

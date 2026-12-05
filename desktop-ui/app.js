@@ -565,7 +565,7 @@ function renderMessages() {
 
 const workspaceTabs=['workspace','tasks']
 let selectedWorkspace='workspace'
-const caveActions={read_rules:'读取规则',call_tools:'查询洞天进度',start_task:'启动委派任务',resume_session:'恢复原会话',append_session:'向原会话追加消息'}
+const caveActions={read_rules:'读取规则',call_tools:'查询洞天进度',inspect_draft:'核对派工草稿',start_task:'启动委派任务',resume_session:'恢复原会话',append_session:'向原会话追加消息'}
 const caveStates={configured:'已下发，启动时装配',supported:'宿主支持，执行需派工授权',unavailable:'未提供'}
 let caveHostsKey=''
 function paintCaveHosts(agents) {
@@ -596,13 +596,14 @@ function paintCaveHosts(agents) {
 function paintWorkspaceTabs() {
   const ready=state?.phase==='ready'
   const agents=ready?state.agents.filter(agent=>agent.cave_capabilities):[]
+  const enabled=ready && state.lntn_enabled === true
   const tasksTab=$('tasks-tab')
-  const returnFocus=!agents.length&&(document.activeElement===tasksTab||$('tasks-panel').contains(document.activeElement))
+  const returnFocus=!enabled&&(document.activeElement===tasksTab||$('tasks-panel').contains(document.activeElement))
   $('workspace-tabs').hidden=!ready
-  tasksTab.hidden=!agents.length
+  tasksTab.hidden=!enabled
   $('open-cave-workspace').disabled=demo
-  if (!agents.length) selectedWorkspace='workspace'
-  paintCaveHosts(agents)
+  if (!enabled) selectedWorkspace='workspace'
+  paintCaveHosts(enabled ? agents : [])
   for (const name of workspaceTabs) {
     const tab=$(name+'-tab'),selected=selectedWorkspace===name
     tab.setAttribute('aria-selected',String(selected))

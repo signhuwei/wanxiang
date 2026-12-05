@@ -56,6 +56,23 @@ async fn release_version_is_available_without_a_daemon() {
     assert_eq!(std::str::from_utf8(&output.stdout).unwrap().trim(), format!("onex {expected}"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn lntn_cli_initializes_the_user_home_and_inspects_a_nested_binding() {
+    let home = TestHome::new();
+    let project = home.0.join("项目");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let cave = "cav_01K4JYZHBRM2AQN64SF7D0V0HB";
+    for args in [vec!["lntn", "init"], vec!["lntn", "bind", cave, "项目"]] {
+        let output = home.command().env("HOME", &home.0).args(args).output().await.unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let output = home.command().env("HOME", &home.0).args(["lntn", "status", "项目/src"]).output().await.unwrap();
+    assert!(output.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"initialized":true,"root":project.canonicalize().unwrap(),"work_id":cave}));
+}
+
 #[tokio::test]
 async fn update_guard_uses_expected_pid_and_preserves_exit_contract() {
     let home = TestHome::new();

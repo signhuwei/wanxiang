@@ -1,0 +1,12 @@
+{
+  "name": "lntn",
+  "version": "1.0.0",
+  "kind": "skill",
+  "agents": [
+    "claude-code",
+    "codex",
+    "kimi-code"
+  ],
+  "delivery": "selected",
+  "sha256": "82fca04cfd4e127a30aff928a361abf3e512e3d38bbd67ea12f5b1b2b8eb75f7"
+}

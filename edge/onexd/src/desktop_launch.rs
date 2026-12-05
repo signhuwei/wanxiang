@@ -580,20 +580,7 @@ pub(crate) fn publish(directory: &Path, name: &str, content: &[u8]) -> Result<()
     result
 }
 
-pub(crate) fn path_text(path: &Path) -> Result<String> {
-    let path = path.to_str().context("desktop path is not UTF-8")?;
-    #[cfg(windows)]
-    {
-        // canonicalize() uses extended Windows path prefixes that Electron and file URLs do not consume.
-        if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
-            return Ok(format!(r"\\{unc}"));
-        }
-        if let Some(drive) = path.strip_prefix(r"\\?\").filter(|path| path.as_bytes().get(1) == Some(&b':')) {
-            return Ok(drive.into());
-        }
-    }
-    Ok(path.into())
-}
+pub(crate) use onex_core::directory::path_text;
 
 pub(crate) fn workspace_hash(path: &str) -> String {
     crate::capture::hex(&Sha256::digest(path.as_bytes()))

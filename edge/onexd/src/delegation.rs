@@ -50,7 +50,7 @@ impl Binding {
         home: &Path,
         launch: &str,
     ) -> Result<Self, &'static str> {
-        let suffix = id.strip_prefix("dlg_").ok_or("委派 ID 不正确")?;
+        let suffix = id.strip_prefix("dlg_").or_else(||id.strip_prefix("sdg_")).ok_or("委派 ID 不正确")?;
         if suffix.len() != 26 || !suffix.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)) {
             return Err("委派 ID 不正确");
         }
@@ -92,6 +92,52 @@ impl Binding {
             body["root_hash"] = json!(hash);
         }
         let data = self.post("bind", token, &body).await?;
+        self.decode_prompt(id,device,root_hash,&data)
+    }
+
+    pub(crate) async fn self_prompt(&self, id: &str, device: &str, token: &str, directory: &onex_core::directory::Directory,
+        identity: &onex_core::directory::DirectoryIdentity, release: &str, attempt: &str) -> Result<Prompt,&'static str> {
+        let mut body = json!({"agent":"codex","session_id":self.session,"root_hash":identity.root_hash,
+            "directory_id":identity.directory_id,"release_id":release,"attempt_id":attempt});
+        let receipt = self.post("prepare",token,&body).await?;
+        let cave = receipt["cave_id"].as_str().filter(|id|onex_core::lntn::valid_cave_id(id)).ok_or("目标洞天无效")?;
+        let allow_bind = receipt["bind_if_missing"].as_bool().ok_or("缺少工作区绑定决定")?;
+        let verify = || {
+            let current = directory.identity().map_err(|_|"无法复核目标目录")?;
+            if current.root_hash != identity.root_hash || current.directory_id != identity.directory_id {
+                return Err("目标目录已变化");
+            }
+            match current.cave_id.as_deref() {
+                Some(id) if id == cave => Ok(()),
+                None if allow_bind => Ok(()),
+                Some(_) => Err("目标目录已归属其他洞天"),
+                None => Err("本次授权未允许初始化目标目录"),
+            }
+        };
+        verify()?;
+        if allow_bind {
+            directory.bind(cave).map_err(|_| "本机洞天标记写入失败或目录已变化，未登记执行位置")?;
+        }
+        if directory.identity().map_err(|_| "无法复核目录标记")?.cave_id.as_deref() != Some(cave) {
+            return Err("最终确认前目录洞天已变化");
+        }
+        body["cave_id"] = json!(cave);
+        // The first write may have committed before its response disappeared.
+        // Replay only this attempt, never a new process or grant.
+        let data = match self.request("bind",token,&body).await {
+            Ok(data) => data,
+            Err(failure) if !failure.denied => self.post("bind",token,&body).await?,
+            Err(failure) => return Err(failure.message),
+        };
+        if data["cave"]["id"].as_str() != Some(cave) { return Err("授权工作区的洞天发生变化"); }
+        let prompt = self.decode_prompt(id,device,Some(&identity.root_hash),&data)?;
+        if directory.identity().map_err(|_| "无法复核目录标记")?.cave_id.as_deref() != Some(cave) {
+            return Err("执行位置已登记，但本地标记随后变化；未启动 Agent");
+        }
+        Ok(prompt)
+    }
+
+    fn decode_prompt(&self,id: &str,device: &str,root_hash: Option<&str>,data: &Value) -> Result<Prompt,&'static str> {
         if data["id"] != id
             || data["device_id"] != device
             || data["session_id"] != self.session
@@ -338,6 +384,52 @@ mod tests {
         let Prompt::Task(plain) = binding.prompt(id, "device", "token", None).await.unwrap() else { panic!("expected ordinary task") };
         assert_eq!(plain,"任务：review\n\nread");
         assert_eq!(received.recv().await.unwrap(), json!({"session_id":"session","agent":"codex"}));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn self_dispatch_retries_the_same_attempt_and_leaves_no_marker_after_denial() {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        use std::sync::{Arc,Mutex};
+        let id = "sdg_00000000000000000000000001";
+        let cave = "cav_01K4JYZHBRM2AQN64SF7D0V0HB";
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let app = Router::new()
+            .route(&format!("/v1/edge/task-delegations/{id}/prepare"),post(move |Json(body):Json<Value>|async move {
+                if body["attempt_id"] == "denied" { return (StatusCode::FORBIDDEN,Json(json!({}))); }
+                (StatusCode::OK,Json(json!({"cave_id":cave,"bind_if_missing":true})))
+            }))
+            .route(&format!("/v1/edge/task-delegations/{id}/bind"),post(move |Json(body):Json<Value>| {
+                let calls = seen.clone();
+                async move {
+                    if body["attempt_id"] == "denied" { return (StatusCode::FORBIDDEN,Json(json!({}))); }
+                    let mut calls = calls.lock().unwrap();
+                    calls.push(body);
+                    if calls.len() == 1 { return (StatusCode::BAD_GATEWAY,Json(json!({}))); }
+                    (StatusCode::OK,Json(json!({"id":id,"session_id":"session","device_id":"dev","agent":"codex",
+                        "workspace_id":"wsp_a","title":"test","description":"private","cave":{"id":cave,"template":"review",
+                        "template_version":1,"rules":{"purpose":"Review","instructions":[]},"excerpt":""}})))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}",listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener,app).await.unwrap(); });
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        let d = onex_core::directory::Directory::open(&project).unwrap();
+        let identity = d.identity().unwrap();
+        let bind = Binding::new(&origin,id,"session","dev",&root,"launch").unwrap();
+        assert!(bind.self_prompt(id,"dev","token",&d,&identity,"release","denied").await.is_err());
+        assert!(!project.join(".lntn").exists());
+        assert!(matches!(bind.self_prompt(id,"dev","token",&d,&identity,"release","attempt").await,Ok(Prompt::Cave(_))));
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(),2);
+        assert_eq!(calls[0],calls[1]);
+        assert_eq!(calls[1]["directory_id"],identity.directory_id);
+        assert_eq!(d.identity().unwrap().cave_id.as_deref(),Some(cave));
         server.abort();
     }
 

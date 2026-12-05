@@ -98,6 +98,10 @@ async fn status_login_shutdown() {
     assert_eq!(state.token.borrow().as_deref(), Some("dev_tok"));
     assert_eq!(c.call(r#"{"cmd":"status"}"#).await["logged_in"], true);
 
+    let legacy = c.call(r#"{"cmd":"launch_delegated_codex","delegation_id":"sdg_00000000000000000000000001","cwd":"/","env":{},"private_stdin":true}"#).await;
+    assert_eq!(legacy["error"]["code"], "invalid");
+    assert!(legacy["error"]["message"].as_str().unwrap().contains("新版 CLI"));
+
     // 只暴露公钥，与 daemon 内存里的私钥对应
     let d = c.call(r#"{"cmd":"device_info"}"#).await;
     assert_eq!(d["public_key"], state.device_key.public_b64());
@@ -362,7 +366,7 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
     let dir = tempfile::tempdir().unwrap();
     let (state, mut client, _shutdown) = start(dir.path(), None).await;
     let hosts = [("claude-code", "2.1.116"), ("codex", "0.164.0"), ("kimi-code", "2.3.0")];
-    let qualified: Vec<Value> = serde_json::from_str(include_str!("../src/cave_qualifications.json")).unwrap();
+    let qualified: Vec<Value> = serde_json::from_str(include_str!("../../../server/src/lntn/host-qualifications.json")).unwrap();
     let os = onex_core::ipc::os_name();
     let arch = onex_core::ipc::arch_name();
     let tool: ToolRelease = serde_json::from_value(json!({
@@ -391,7 +395,7 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
     assert!(hidden(&client.call(status_cmd).await));
     assert_eq!(client.call(r#"{"cmd":"login","token":"test-device"}"#).await["ok"], true);
     let status = client.call(status_cmd).await;
-    let mut expected = json!({"read_rules":"configured", "call_tools":"unavailable", "start_task":"unavailable",
+    let mut expected = json!({"read_rules":"configured", "call_tools":"unavailable", "inspect_draft":"unavailable", "start_task":"unavailable",
         "resume_session":"unavailable", "append_session":"unavailable"});
     assert_eq!(caps(&status, "claude-code"), Some(expected.clone()));
     assert!(caps(&status, "kimi-code").is_none()); // 1.0.0 did not qualify Kimi.
@@ -435,6 +439,18 @@ async fn status_reports_cave_actions_from_the_selected_issuance_and_host() {
     let changed = caps(&client.call(status_cmd).await, "claude-code").unwrap();
     assert_eq!(changed["read_rules"], "configured");
     assert_eq!(changed["call_tools"], "unavailable");
+    let mut draft: Value = serde_json::from_str(include_str!("../../../server/src/lntn/releases/1.1.0/release.json")).unwrap();
+    draft["id"] = json!(tool.id);
+    draft["size"] = json!(1024);
+    {
+        let mut cfg = state.config.write().unwrap();
+        cfg.agents[1].version = "0.164.0".into();
+        cfg.tools = vec![serde_json::from_value(draft).unwrap()];
+    }
+    let status = client.call(status_cmd).await;
+    assert_eq!(caps(&status, "codex").unwrap()["inspect_draft"],
+        if (os, arch) == ("darwin", "arm64") { "configured" } else { "unavailable" });
+    assert_eq!(caps(&status, "kimi-code").unwrap()["inspect_draft"], "unavailable");
     state.config.write().unwrap().tools.clear();
     assert!(hidden(&client.call(status_cmd).await));
 }

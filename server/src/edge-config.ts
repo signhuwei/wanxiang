@@ -1,3 +1,4 @@
+import { hasLntnPackage } from './cave-package';
 import { ulid } from 'ulid';
 import { readContract } from './capability-data';
 import { commerceDisplay, commerceRates, rateKeys, readPlan, type ModelRate } from './commerce-data';
@@ -229,6 +230,7 @@ export function configPublisher(store: Store, dataDir: string, now: () => number
         policy: { abi: runtimeRequired ? 2 : 1, ...(runtimeRequired && {runtime}), ...(policy.commerce_plan_id && {commerce_plan_id:policy.commerce_plan_id}), tenant_id: sub.tenant, user_id: participant.user_id, device_id: device,
           platform_revision: policy.platform_revision, policy_revision: policy.policy_revision,
           tenant_revision: policy.tenant_revision, groups: policy.groups.slice(-maxPolicyScopeRefs), member: policy.member,
+          ...(hasLntnPackage(store, dataDir, db, participant.user_id) && { lntn_granted: true }),
           display, notices, secrets, ...(searchTools.length && { search_tools: searchTools }),
           ...(mode && { balance: { mode, aliases } }) } });
       targets.set(device, { subscription: sub, revision, policyRevision: policy.policy_revision });

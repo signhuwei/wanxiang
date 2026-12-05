@@ -1,0 +1,22 @@
+{
+  "tool": "lntn_draft_inspect",
+  "description": "核对用户点名并授权当前原生会话读取的下发草稿，返回其当前修订与材料范围。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "cave_id": {
+        "type": "string",
+        "pattern": "^cav_[0-9A-HJKMNP-TV-Z]{26}$"
+      },
+      "draft_id": {
+        "type": "string",
+        "pattern": "^draft_[0-9A-HJKMNP-TV-Z]{26}$"
+      }
+    },
+    "required": [
+      "cave_id",
+      "draft_id"
+    ],
+    "additionalProperties": false
+  }
+}

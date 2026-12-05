@@ -261,15 +261,14 @@ async fn handle(stream: Connection, ipc: &Arc<Ipc>, socket: &Path) -> Result<()>
     loop {
         line.clear();
         let mut n = (&mut r).take(MAX_LINE).read_until(b'\n', &mut line).await?;
-        // Only the dedicated attachment command needs a larger bounded frame.
-        let limit =
-            if n as u64 == MAX_LINE && !line.ends_with(&[b'\n']) && line.starts_with(br#"{"cmd":"issue_submit","#) {
-                let limit = 4_400_000;
-                n += (&mut r).take(limit - MAX_LINE).read_until(b'\n', &mut line).await?;
-                limit
-            } else {
-                MAX_LINE
-            };
+        let limit = if line.starts_with(br#"{"cmd":"issue_submit","#) {
+            4_400_000
+        } else if line.starts_with(br#"{"cmd":"lntn_directory_snapshot","#) {
+            256 * 1024
+        } else { MAX_LINE };
+        if n as u64 == MAX_LINE && !line.ends_with(&[b'\n']) && limit > MAX_LINE {
+            n += (&mut r).take(limit - MAX_LINE).read_until(b'\n', &mut line).await?;
+        }
         if n == 0 {
             return Ok(());
         }
@@ -311,6 +310,10 @@ async fn handle(stream: Connection, ipc: &Arc<Ipc>, socket: &Path) -> Result<()>
 async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) {
     match req {
         Request::Status => (ok(status(ipc)), false),
+        Request::LntnGngnStart { device_id, cwd, parent, scope } => (crate::gngn::start(ipc, &device_id, &cwd, parent, scope).await, false),
+        Request::LntnDraft { device_id, operation } => (crate::lntn_draft::execute(ipc, &device_id, operation).await, false),
+        Request::LntnDirectorySnapshot { device_id, snapshot } =>
+            (directory_snapshot(ipc,&device_id,snapshot).await,false),
         Request::IssueSubmit { device_id, text, images, logs } => {
             let body = json!({"text": text, "images": images, "logs": logs});
             (issue_request(ipc, &device_id, IssueRequest::Submit(body)).await, false)
@@ -342,7 +345,9 @@ async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) 
                 .await,
             false,
         ),
-        Request::LaunchDelegatedCodex { delegation_id, cwd, env, model, private_stdin } => (
+        Request::LaunchDelegatedCodex { ref delegation_id, pinned_cwd: false, .. } if delegation_id.starts_with("sdg_") =>
+            (err("invalid","本人委派需要能核验目录身份的新版 CLI"), false),
+        Request::LaunchDelegatedCodex { delegation_id, cwd, env, model, private_stdin, .. } => (
             launch(ipc, socket, "codex", None, &cwd, &env, model.as_deref(), None, Some((&delegation_id, private_stdin))).await,
             false,
         ),
@@ -351,7 +356,10 @@ async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) 
             (hosted_search(ipc, &launch_id, &capability, &release_id, &query, limit, &call_key).await, false)
         }
         Request::CaveProgress { launch_id, capability, release_id, cave_id } => {
-            (cave_progress(ipc,&launch_id,&capability,&release_id,&cave_id).await, false)
+            (cave_tool(ipc,&launch_id,&capability,&release_id,&cave_id,None).await, false)
+        }
+        Request::LntnDraftInspect { launch_id, capability, release_id, cave_id, draft_id } => {
+            (cave_tool(ipc,&launch_id,&capability,&release_id,&cave_id,Some(&draft_id)).await, false)
         }
         Request::LaunchDone { launch_id, exit_code } => {
             let _identity = ipc.identity_transition.lock().await;
@@ -428,6 +436,77 @@ enum IssueRequest {
     Submit(Value),
     Detail { id: String, before_revision: Option<u64> },
     Comment { id: String, body: Value, request_id: String },
+}
+
+/// Publishing is explicit and infrequent. Verify the actual executable bytes,
+/// using the same installed-version selection as launch, without fetching anything.
+async fn published_codex(ipc: &Ipc) -> Option<onex_core::ws::AgentRelease> {
+    let ctx = ipc.launch.as_ref()?;
+    let release = {
+        let pool = ipc.state.pool_launch_config();
+        let config = ipc.state.config.read().unwrap();
+        let config = pool.as_ref().unwrap_or(&config);
+        if config.policy_blocked || !config.policy.as_ref().is_some_and(|p| p.summary.lntn_granted == Some(true)) { return None; }
+        let target = crate::managed_runtime::select(&config.agents,"codex",onex_core::ipc::os_name(),onex_core::ipc::arch_name()).ok()?;
+        let release = if crate::agent_install::pending(&ctx.home.join("agents/codex"),target) {
+            crate::managed_runtime::installed_authorized(&ctx.home,&config.agents,target)?
+        } else { target };
+        if !crate::cave_capabilities::qualification(release).is_some_and(|host|host.delegation)
+            || (config.agent_cache && !crate::managed_runtime::is_server_artifact(release)) { return None; }
+        release.clone()
+    };
+    let path = crate::managed_runtime::cache_path(&ctx.home,"codex",&release);
+    tokio::task::spawn_blocking(move || {
+        crate::managed_runtime::verify(&path,release.size,&release.sha256).ok()?;
+        Some(release)
+    }).await.ok().flatten()
+}
+
+async fn directory_snapshot(ipc: &Ipc, device: &str, snapshot: Option<onex_core::ipc::DirectorySnapshot>) -> Value {
+    let _identity = ipc.identity_transition.lock().await;
+    let current = ipc.state.expected_device_id.read().unwrap().clone()
+        .or_else(|| ipc.state.conn.lock().unwrap().device_id.clone());
+    if current.as_deref() != Some(device) {
+        return err("conflict", "本机登录设备已变化");
+    }
+    let Some(token) = ipc.state.token.borrow().clone() else { return err("unauthenticated", "设备未登录") };
+    let Some(origin) = ipc.server_url.as_deref().and_then(normalize_origin) else { return err("invalid","服务地址无效") };
+    let Ok(client) = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10)).build() else { return err("internal","连接初始化失败") };
+    let url = format!("{origin}/v1/edge/lntn/directories");
+    let send = |request: reqwest::RequestBuilder| request.bearer_auth(&token).header("X-OneX-Device-Id",device).send();
+    let response = match snapshot {
+        Some(body) => {
+            if !onex_core::lntn::is_initialized() { return err("forbidden", "请先初始化本机灵通"); }
+            let mut payload = json!(body);
+            if let Some(release) = published_codex(ipc).await {
+                payload["codex_release"] = json!({"id":release.id,"version":release.version,"sha256":release.sha256});
+            }
+            match send(client.post(&url).json(&payload)).await {
+                Ok(reply) if reply.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY => {
+                    let error = reply.json::<Value>().await.unwrap_or_default();
+                    let legacy = error.pointer("/error/detail/fields").and_then(Value::as_array).is_some_and(|fields|
+                        !fields.is_empty() && fields.iter().all(|f| matches!(f.as_str(), Some("body.codex_release" | "body.root_hashes"))));
+                    if !legacy { return err("invalid","服务端拒绝了目录快照字段"); }
+                    // Previous Servers can still publish this selection for browsing.
+                    let names = json!({"root_name":body.root_name,"names":body.names,"captured_at_ms":body.captured_at_ms});
+                    send(client.post(&url).json(&names)).await
+                }
+                reply => reply,
+            }
+        }
+        None => send(client.delete(url)).await,
+    };
+    let Ok(response) = response else { return err("unavailable","无法连接服务端") };
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        return err(match status {401=>"unauthenticated",403=>"forbidden",409=>"conflict",422=>"invalid",_=>"unavailable"},
+            &format!("目录快照请求未完成（HTTP {status}）"));
+    }
+    match response.json::<Value>().await {
+        Ok(receipt) => json!({"ok":true,"snapshot":receipt}),
+        Err(_) => err("unavailable","目录快照回执格式错误"),
+    }
 }
 
 async fn issue_request(ipc: &Ipc, device: &str, route: IssueRequest) -> Value {
@@ -773,8 +852,9 @@ fn start_download(ipc: &Arc<Ipc>, agent: &str) -> Value {
     json!({"ok": true, "version": version})
 }
 
-async fn cave_progress(ipc: &Ipc, launch_id: &str, capability: &str, release: &str, cave: &str) -> Value {
+async fn cave_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str, cave: &str, draft: Option<&str>) -> Value {
     use subtle::ConstantTimeEq;
+    if draft.is_some_and(|id| !crate::cave_progress::valid_draft_id(id)) { return err("invalid","草稿 ID 无效"); }
     if !crate::cave_progress::valid_id(cave) {
         return err("invalid", "洞天 ID 无效");
     }
@@ -784,7 +864,8 @@ async fn cave_progress(ipc: &Ipc, launch_id: &str, capability: &str, release: &s
     let (agent, model_token, stop) = {
         let running = ctx.running.lock().unwrap();
         let Some(run) = running.get(launch_id).filter(|run| run.progress.as_ref().is_some_and(|grant|
-            grant.release_id == release && bool::from(grant.capability.as_bytes().ct_eq(capability.as_bytes())))) else {
+            grant.release_id == release && (draft.is_none() || grant.mode == crate::hosted_search::McpMode::LntnDrafts)
+                && bool::from(grant.capability.as_bytes().ct_eq(capability.as_bytes())))) else {
             return err("forbidden","当前受管启动没有洞天进度权限");
         };
         (run.agent.clone(),run.token.clone(),run.stop.clone())
@@ -792,7 +873,9 @@ async fn cave_progress(ipc: &Ipc, launch_id: &str, capability: &str, release: &s
     {
         let cfg = ipc.state.config.read().unwrap();
         let selected = crate::tools::select(&cfg.tools,&agent,onex_core::ipc::os_name(),onex_core::ipc::arch_name());
-        if cfg.policy_blocked || !selected.iter().any(|r| r.id == release && crate::cave_progress::is_release(r)) {
+        if cfg.policy_blocked || !selected.iter().any(|r| r.id == release && if draft.is_some() {
+            crate::cave_progress::is_draft_release(r)
+        } else { crate::cave_progress::is_release(r) }) {
             return err("forbidden","洞天包授权已变化");
         }
     }
@@ -807,12 +890,14 @@ async fn cave_progress(ipc: &Ipc, launch_id: &str, capability: &str, release: &s
         biased;
         _ = stop.cancelled() => return err("forbidden","受管启动已结束"),
         _ = ipc.shutdown.cancelled() => return err("forbidden","设备连接已结束"),
-        response = crate::cave_progress::forward(origin,&token,release,&session,cave) => response,
+        response = crate::cave_progress::forward(origin,&token,release,&session,cave,draft) => response,
     };
     match result {
-        Ok((reqwest::StatusCode::OK, progress)) if progress["cave_id"] == cave && progress["revision"].is_u64() && progress["task_counts"].is_object() =>
+        Ok((reqwest::StatusCode::OK, detail)) if draft.is_some() && detail["id"].as_str() == draft && detail["cave_id"] == cave =>
+            json!({"ok":true,"draft":detail}),
+        Ok((reqwest::StatusCode::OK, progress)) if draft.is_none() && progress["cave_id"] == cave && progress["revision"].is_u64() && progress["task_counts"].is_object() =>
             json!({"ok":true,"progress":progress}),
-        Ok((reqwest::StatusCode::NOT_FOUND,_)) => err("not_found","当前会话对应的工作空间中找不到该洞天"),
+        Ok((reqwest::StatusCode::NOT_FOUND,_)) => err("not_found","当前会话找不到获准的目标"),
         Ok((reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::UNAUTHORIZED,_)) => err("forbidden","当前没有查询洞天的权限"),
         Ok((status, _)) => {
             warn!(http_status = status.as_u16(), "unexpected cave progress response");
@@ -1255,17 +1340,22 @@ async fn launch(
                 capability: &access.capability,
                 releases: &search_releases,
             });
-            let progress_host = approved.as_ref().and_then(crate::cave_capabilities::qualification).is_some_and(|host| host.progress);
-            let progress = tool_releases.iter().find(|r| progress_host && crate::cave_progress::is_release(r)).map(|r| crate::hosted_search::McpConfig {
-                socket: socket.into(), launch_id: l.launch_id.clone(), release_id: r.id.clone(), name: r.name.clone(),
-                capability: crate::id::token(), mode: crate::hosted_search::McpMode::CaveProgress,
-            });
+            let host = approved.as_ref().and_then(crate::cave_capabilities::qualification);
+            let progress = host.is_some_and(|h| h.progress).then(|| tool_releases.iter().filter(|r| crate::cave_progress::is_release(r))
+                .max_by_key(|r| crate::cave_progress::is_draft_release(r))).flatten()
+                .map(|r| crate::hosted_search::McpConfig {
+                    socket: socket.into(), launch_id: l.launch_id.clone(), release_id: r.id.clone(), name: r.name.clone(),
+                    capability: crate::id::token(), mode: if host.is_some_and(|h| h.draft_inspect) && crate::cave_progress::is_draft_release(r) {
+                        crate::hosted_search::McpMode::LntnDrafts
+                    } else { crate::hosted_search::McpMode::CaveProgress },
+                });
             if let Err(error) = crate::tools::apply(agent, &mut l, &installed_tools, search_config, progress.as_ref()) {
                 let _ = crate::launch::finish(&ctx.home, &l.launch_id);
                 warn!(agent, %error, "could not prepare managed tools");
                 return err("invalid", "无法加载受管工具");
             }
             let mut delegation_stdin = None;
+            let mut checked_directory = None;
             let delegation = if let Some((id, private_stdin)) = delegation_id {
                 let origin = ipc.server_url.as_deref().unwrap_or("");
                 let device = ipc.state.conn.lock().unwrap().device_id.clone().unwrap_or_default();
@@ -1274,9 +1364,26 @@ async fn launch(
                 let setup = async {
                     let binding = crate::delegation::Binding::new(origin, id, &l.session_id, &device, &ctx.home, &l.launch_id)?;
                     if binding.send_pending(token).await? { return Ok(None); }
-                    l.cwd = l.cwd.canonicalize().map_err(|_| "无法核验委派工作目录")?;
-                    let workspace = if private_stdin { crate::workspace::Workspace::for_capture(&l.cwd, &ipc.outbox) } else { None };
-                    let prompt = binding.prompt(id, &device, token, workspace.as_ref().map(|w| w.root_hash())).await?;
+                    let prompt = if id.starts_with("sdg_") {
+                        let host = approved.as_ref().filter(|r|crate::cave_capabilities::qualification(r).is_some_and(|h|h.delegation))
+                            .ok_or("本机受管 Codex 发行缺少委派资格")?;
+                        if !private_stdin || !onex_core::lntn::is_initialized() { return Err("本人委派需要初始化灵通和支持私有输入的 CLI"); }
+                        if ctx.running.lock().unwrap().values().any(|run| run.session_id == l.session_id) {
+                            return Err("这项本人委派已在运行");
+                        }
+                        let dir = onex_core::directory::Directory::open(Path::new(cwd)).map_err(|_|"目标目录无效或包含链接")?;
+                        let ws = crate::workspace::Workspace::for_capture(dir.path(),&ipc.outbox).ok_or("目标位置不是可用工作区")?;
+                        let identity = dir.identity().map_err(|_|"无法核对目录身份或洞天")?;
+                        if ws.root_hash() != identity.root_hash { return Err("目标位置已变化"); }
+                        let prompt = binding.self_prompt(id,&device,token,&dir,&identity,&host.id,&l.launch_id).await?;
+                        l.cwd = dir.path().into();
+                        checked_directory = Some(dir.identity().map_err(|_|"目标目录绑定后发生变化")?);
+                        prompt
+                    } else {
+                        l.cwd = l.cwd.canonicalize().map_err(|_| "无法核验委派工作目录")?;
+                        let workspace = if private_stdin { crate::workspace::Workspace::for_capture(&l.cwd, &ipc.outbox) } else { None };
+                        binding.prompt(id, &device, token, workspace.as_ref().map(|w| w.root_hash())).await?
+                    };
                     let output = binding.prepare_output()?;
                     let argument = match prompt {
                         crate::delegation::Prompt::Task(text) => text,
@@ -1408,6 +1515,7 @@ async fn launch(
             *ipc.state.active_session.write().unwrap() = Some(l.session_id.clone());
             let mut response = json!({"ok": true, "launch_id": l.launch_id, "session_id": l.session_id, "program": l.program,
                 "args": l.args, "env": l.env, "cwd": l.cwd, "model": model, "run_dir": l.run_dir});
+            if let Some(directory) = checked_directory { response["directory_identity"] = json!(directory); }
             if let Some(text) = delegation_stdin { response["delegation_stdin"] = text.into(); }
             response
         }
@@ -1787,6 +1895,9 @@ fn status(ipc: &Ipc) -> Status {
         })
         .unwrap_or_default();
     Status {
+        lntn_enabled: logged_in && !policy_blocked
+            && policy.as_ref().is_some_and(|p| p.lntn_granted == Some(true))
+            && onex_core::lntn::is_initialized(),
         agent_cache,
         ws_last_error: conn.last_error.as_ref().map(|(r, _)| r.clone()),
         ws_last_error_at: conn.last_error.as_ref().map(|(_, at)| format_ms(*at)),
@@ -1820,7 +1931,7 @@ fn ok(s: Status) -> Value {
     v
 }
 
-fn err(code: &str, message: &str) -> Value {
+pub(crate) fn err(code: &str, message: &str) -> Value {
     json!({"ok": false, "error": ErrorBody { code: code.into(), message: message.into(), detail: None }})
 }
 

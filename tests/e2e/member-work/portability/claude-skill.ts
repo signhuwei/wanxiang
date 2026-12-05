@@ -22,7 +22,7 @@ try {
   }});
   cleanup.push(() => proxy.stop(true));
   const f = await foundation(root, proxy.url.origin, cleanup, ['claude-code']);
-  const signed = await f.enableCaveReview();
+  const signed = await f.enableCaveReview('onex-dongtian');
   await f.sign([signed.release]);
   await f.login();
   cleanup.push(() => ipc(f.home, {cmd: 'logout'}));

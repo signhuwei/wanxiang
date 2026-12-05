@@ -21,7 +21,7 @@ UI 是本地静态 HTML/ESM，不直连 Server、daemon socket 或上游。edge 
 | `select_tenant` | `tenant_id` | 只能选择返回的稳定 ID。原生层换取租户会话，再验证或恢复设备 |
 | `download` | `agent_id` | 后台下载及校验当前获准的发行。onexd 自行确定版本、来源和摘要，接受后通过快照报告实际进度 |
 | `launch` | `agent_id` | 原生层验证设备与授权。CLI Agent 通过系统窗口选择工作目录后交给随包 CLI，桌面 Agent 使用自己的工作区选择器。下载及校验由 onexd 完成。重复点击不另启进程 |
-| `open_cave_workspace` | 无 | 原生层重新读取当前设备的洞天能力。存在获配宿主时，用系统浏览器打开 OneX Server 上该租户的成员洞天页。浏览器通过自己的登录会话访问，不传递设备令牌。 |
+| `open_cave_workspace` | 无 | 原生层重新核对本机灵通启用状态。成员获签且本系统用户已初始化时，用系统浏览器打开 OneX Server 上该租户的成员洞天页。浏览器通过自己的登录会话访问，不传递设备令牌。 |
 | `settings` | `hide_on_close:boolean` | 设置关闭窗口时是否隐藏到托盘。只改此偏好；Server 地址在 S1 UI 中只读 |
 | `reconnect` | `force?:boolean` | 设置页重启本机 onexd，确认后台重新就绪后读取新状态。保留当前设备凭据和历史。后台有 Agent、请求或准备工作时返回 `reconnect_busy`。只有用户在风险提示中确认后，才发送 `force:true` |
 | `logout` | 无 | 受管 Agent 退出并完成回流后，移除当前本机设备令牌并清空显示状态。系统凭据库保留归属已验证的设备密钥 |
@@ -36,7 +36,7 @@ UI 是本地静态 HTML/ESM，不直连 Server、daemon socket 或上游。edge 
 
 从 Desktop 启动 CLI Agent 时，选中的工作目录由原生层传给终端，取消选择返回 `launch_cancelled`。通过终端运行 `onex run` 时，沿用该终端的工作目录。
 
-本机有受管 Agent 获配洞天包时，Desktop 显示「工作」，CLI 可运行 `onex cave status`。每个宿主的 `cave_capabilities` 分别列出 `read_rules`、`call_tools`、`start_task`、`resume_session`、`append_session`。值 `configured` 表示已下发、将在受管启动时装配，`supported` 表示宿主实现了该动作、实际执行仍须派工授权，`unavailable` 表示未提供。旧 daemon 或未获配的宿主可以省略此字段。
+本机状态的 `lntn_enabled` 要求当前身份的已应用策略包含 `lntn_granted`，且系统用户目录存在已初始化的 `.lntn`。Desktop 显示「灵通」，无合格 Agent 的成员也可进入人工网页入口。CLI 可运行 `onex cave status`。每个宿主的 `cave_capabilities` 分别列出 `read_rules`、`call_tools`、`inspect_draft`、`start_task`、`resume_session`、`append_session`。值 `configured` 表示已下发、将在受管启动时装配，`supported` 表示宿主实现了该动作、实际执行仍须派工授权，`unavailable` 表示未提供。旧 daemon 或未获配的宿主可以省略此字段。
 
 `phase`：`signed_out | choose_tenant | ready`。登录前 `user/tenant` 为 null，目录为空。选择态 `tenants:[{id,name}]`、`tenant:null`；包括单租户，用户确认后再进入。`ready` 目录仅含当前身份允许查看的 Agent。`connection: idle | connecting | connected | backoff`；短时失联不是注销。顶层 `version` 是 Desktop 的完整打包版本，所有阶段均返回，设置页展示。原生窗口启动时也会提供同一版本，Logo 下方无需等待 daemon 即可显示。`agents[].status: available | update_available | update_required | update_after_exit | not_downloaded | downloading | verifying | starting | running | download_failed | policy_pending | failed`；`update_available` 可同时提供 `launch` 和 `download`：启动沿用已安装且仍获准的 `installed_version`，更新才安装目标 `version`。`update_required` 表示旧版已失去授权，`update_after_exit` 表示等待当前 Agent 退出。失败可带中文 `message`。快照不含验证码、令牌、安装路径、Provider 密钥、对话内容或完整日志；`server_origin` 无用户信息/query/fragment。错误用契约码及可展示中文，桥不可将敏感原始异常转发给 UI。
 

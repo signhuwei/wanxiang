@@ -41,7 +41,7 @@ try {
   }});
   cleanup.push(() => proxy.stop(true));
   const f = await foundation(root, proxy.url.origin, cleanup, ['codex']);
-  await f.sign([]);
+  await f.enableLntn();
   await f.login();
   cleanup.push(() => ipc(f.home, {cmd: 'logout'}));
   await until(() => ipc(f.home, {cmd: 'status'}), r => r.lease?.state === 'active', 'active device lease');

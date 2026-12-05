@@ -17,3 +17,10 @@ export async function seedWorkMember(store: Store, tenantId: string, username: s
     sql.run("INSERT INTO members (user_id,role,status) VALUES (?,'member','active')", [user.id]));
   return { id: user.id, tenant: tenantId, username, password };
 }
+
+export async function seedWorkModel(store: Store, id: string) {
+  await store.system.write(sql => {
+    sql.run("INSERT INTO providers(id,name,protocol,base_url,secret_ciphertext,status) VALUES('prv_test','Fixture','anthropic','https://fixture.invalid',?,'active')", [new Uint8Array(1)]);
+    sql.run("INSERT INTO models(id,provider_id,upstream_name,display_name,status,context_window) VALUES(?,'prv_test',?,?,'active',4096)", [id,id,id]);
+  });
+}

@@ -16,6 +16,27 @@ pub use crate::ws::ErrorBody;
 
 pub const SOCKET_NAME: &str = "onexd.sock";
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LntnDraftFields {
+    pub assignee_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub cave_id: Option<String>,
+    pub inspect_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LntnDraftCommand {
+    List { cursor: Option<String>, cave_id: Option<String> },
+    Show { id: String },
+    Create { key: String, fields: LntnDraftFields },
+    Edit { id: String, revision: u64, changes: serde_json::Map<String, Value> },
+    Submit { id: String, revision: u64 },
+}
+
 /// `onexd`、`onex-cli`、Desktop 三处都要用同一套默认数据目录；显式设了 `ONEX_HOME` 一律优先。
 /// macOS 用 `~/Library/Application Support/OneX`，Windows 用 `%LOCALAPPDATA%\OneX`
 /// （每用户、不漫游，和受管 Agent 缓存、设备凭据的体量相符）。
@@ -41,9 +62,28 @@ pub fn default_home() -> Result<PathBuf, &'static str> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectorySnapshot {
+    pub root_name: String,
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub root_hashes: std::collections::BTreeMap<String, crate::directory::DirectoryIdentity>,
+    pub captured_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GngnScope {
+    Cave,
+    Task { child_name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Status,
+    LntnDirectorySnapshot { device_id: String, snapshot: Option<DirectorySnapshot> },
+    LntnDraft { device_id: String, operation: LntnDraftCommand },
+    LntnGngnStart { device_id: String, cwd: PathBuf, parent: crate::directory::DirectoryIdentity, scope: GngnScope },
     IssueSubmit {
         device_id: String,
         text: String,
@@ -122,6 +162,9 @@ pub enum Request {
         /// The caller can deliver a private task prompt over the child's stdin.
         #[serde(default)]
         private_stdin: bool,
+        /// The launcher checks the approved directory identity and inherits its actual cwd.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pinned_cwd: bool,
         #[serde(default)]
         model: Option<String>,
     },
@@ -148,6 +191,13 @@ pub enum Request {
         capability: String,
         release_id: String,
         cave_id: String,
+    },
+    LntnDraftInspect {
+        launch_id: String,
+        capability: String,
+        release_id: String,
+        cave_id: String,
+        draft_id: String,
     },
     /// Upgrade the daemon only after active launches, artifact work and inference have finished.
     /// A rejected request leaves the process and its children untouched.
@@ -213,6 +263,8 @@ mod tests {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     #[serde(default)]
+    pub lntn_enabled: bool,
+    #[serde(default)]
     pub agent_cache: bool,
     pub version: String,
     pub logged_in: bool,
@@ -266,9 +318,10 @@ pub struct ManagedAgent {
     pub cave_capabilities: Option<CaveCapabilities>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaveActionStatus {
+    #[default]
     Unavailable,
     Configured,
     Supported,
@@ -278,6 +331,8 @@ pub enum CaveActionStatus {
 pub struct CaveCapabilities {
     pub read_rules: CaveActionStatus,
     pub call_tools: CaveActionStatus,
+    #[serde(default)]
+    pub inspect_draft: CaveActionStatus,
     pub start_task: CaveActionStatus,
     pub resume_session: CaveActionStatus,
     pub append_session: CaveActionStatus,

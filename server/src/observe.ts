@@ -1,3 +1,5 @@
+import { hasLntnPackage } from './cave-package';
+import { visibleSubcaves, workspaceLevel } from './lntn/workspace-hierarchy';
 import { purgeExpiredContent,sessionPermissions } from './session-governance';
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
@@ -131,12 +133,21 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
   workspaceAssignmentRoutes(app, store, now, secret, publish);
 
   app.get('/v1/observe/workspaces', c => {
-    const { db, scope } = reader(c);
+    const { db, scope, userId } = reader(c);
     const p = pagination(c);
     const { where, params } = sessionFilter(c, scope, p.query);
     const groups = `SELECT s.workspace_id, count(*) AS session_count,
       max(coalesce(s.last_event_at, s.started_at)) AS last_active_at
       FROM agent_sessions s ${where} GROUP BY s.workspace_id`;
+    const requested = c.req.query('parent_workspace_id');
+    if (requested !== undefined) {
+      const parent = requested === 'root' ? null : workspaceId(requested);
+      if (db.get(`SELECT 1 ${visibleSubcaves} LIMIT 1`,[userId]) && hasLntnPackage(store,store.dir,db,userId)) {
+        const level = workspaceLevel(db,userId,parent,groups,params,p.limit,p.offset);
+        return c.json(p.page(level.items,level.total));
+      }
+      if (parent) return c.json(p.page([],0));
+    }
     const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM (${groups})`, params)!;
     const rows = db.all<{ id: string; device_id: string | null; display_name: string; session_count: number; last_active_at: string }>(
       `SELECT coalesce(g.workspace_id, ?) AS id, w.device_id,
@@ -175,6 +186,42 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
         ...(grants.share&&actor.userId===row.user_id?['share']:[])] : readable;
       return { ...row, actions: has_target ? [...actions, 'reassign_workspace'] : actions };
     }), n));
+  });
+
+  app.get('/v1/observe/work/:id/events', async c => {
+    const { db } = reader(c, true);
+    const work = field(c.req.param('id'), 'work_id');
+    const p = pagination(c);
+    const page = await db.write(sql => {
+      const actor = reader(c, true);
+      if (!hasLntnPackage(store, store.dir, sql, actor.userId)) throw new ApiError('forbidden');
+      if (!sql.get("SELECT 1 FROM cave_members WHERE cave_id=? AND user_id=? AND status IN ('member','creator')",
+        [work, actor.userId])) throw new ApiError('not_found');
+      const scope = scoped(actor.scope, 's.user_id');
+      const at = iso(now());
+      // Work membership never widens a session's content permissions. Apply scope,
+      // sharing and retention before counting or paging across devices.
+      const from = `FROM session_event_work w JOIN session_events e USING(device_id,seq)
+        JOIN agent_sessions s ON s.id=e.session_id
+        JOIN ingest_cursors i ON i.device_id=e.device_id AND e.seq<=i.ack_seq
+        LEFT JOIN policy_effective policy ON policy.scope='member' AND policy.subject_id=s.user_id
+        WHERE w.work_id=? AND s.content_purged_at IS NULL
+          AND coalesce(julianday(s.ended_at)+json_extract(json_extract(policy.document_json,'$.hot.runtime_rules_json'),
+            '$."session.retention_days"')>julianday(?),1)
+          AND ((1 ${scope.sql}) OR (json_extract(json_extract(policy.document_json,'$.hot.runtime_rules_json'),
+            '$."session.share"')=1 AND EXISTS (SELECT 1 FROM session_shares WHERE session_id=s.id AND recipient=?)))
+          AND instr(lower(e.kind),lower(?))>0`;
+      const params = [work, at, ...scope.params, actor.userId, p.query];
+      const { n } = sql.get<{n:number}>(`SELECT count(*) AS n ${from}`, params)!;
+      const rows = sql.all<{payload_json:string} & Record<string, unknown>>(`SELECT w.work_id,e.device_id,
+        e.seq,e.session_id,e.kind,e.at,e.payload_json ${from} ORDER BY e.at,e.device_id,e.seq LIMIT ? OFFSET ?`,
+        [...params,p.limit,p.offset]);
+      sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES (?,?,?,?,?,?)',
+        ['aud_'+ulid(),actor.userId,'observe.work.events.read',work,JSON.stringify({count:rows.length,offset:p.offset}),at]);
+      return p.page(rows.map(({payload_json,...row}) => ({...row,payload:JSON.parse(payload_json),actions:readable})), n);
+    });
+    c.header('Cache-Control','no-store');
+    return c.json(page);
   });
 
   app.get('/v1/observe/sessions/:id/events', async (c) => {

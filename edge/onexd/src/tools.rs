@@ -487,9 +487,14 @@ pub(crate) fn apply(
     };
     let mut servers = install(bundles, &root, &skills)?;
     if let Some(progress) = progress {
-        let config = root.join("onex_dongtian.json");
+        let name = if progress.mode == crate::hosted_search::McpMode::LntnDrafts {
+            "onex_lntn"
+        } else {
+            "onex_dongtian"
+        };
+        let config = root.join(format!("{name}.json"));
         crate::launch::write_private(&config, &serde_json::to_vec(progress)?)?;
-        servers.push(Mcp { name: "onex_dongtian".into(), command: std::env::current_exe()?,
+        servers.push(Mcp { name: name.into(), command: std::env::current_exe()?,
             args: vec!["tooth-mcp-stdio".into(), path_text(&config)?.into()] });
     }
     if let Some(search) = search {

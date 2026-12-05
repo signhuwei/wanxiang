@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { MemoryPresence } from '../src/presence';
 import { seedTenant } from '../src/seed';
 import { createServer } from '../src/server';
+import { enableLntnPackage } from './cave-package-fixture';
 import { reviewBundles } from './member-bundle-fixture';
 import { seedWorkMember } from './member-work-fixture';
 
@@ -37,11 +38,17 @@ async function fixture() {
   try {
     app = await start();
     const target = 'owner@work.test';
-    const { tenantId } = await seedTenant(app.store, { target });
-    async function loginOwner() {
+    const { tenantId } = await seedTenant(app.store, { target, platformAdmin:true });
+    let platformToken: string;
+    async function loginPlatform() {
+      if (platformToken) return platformToken;
       await call('auth/code', 202, undefined, { target });
       const { token } = await call('auth/login', 200, undefined, { target, code: codes.get(target), kind: 'web' });
-      return (await call('auth/select-tenant', 200, token, { tenant_id: tenantId })).token as string;
+      platformToken = token;
+      return platformToken;
+    }
+    async function loginOwner() {
+      return (await call('auth/select-tenant', 200, await loginPlatform(), { tenant_id: tenantId })).token as string;
     }
     async function member(username: string, tenant = tenantId) {
       const account = await seedWorkMember(app!.store, tenant, username);
@@ -51,7 +58,10 @@ async function fixture() {
       return { id: account.id, token: token as string };
     }
     return { dataDir, get app() { return app!; }, tenantDb: () => app!.store.tenant(tenantId),
-      close, loginOwner, member, request, call, async restart() { await app!.close(); app = await start(); } };
+      close, loginOwner, member, request, call,
+      async authorize() {
+        await enableLntnPackage(app!,tenantId,await loginPlatform());
+      }, async restart() { await app!.close(); app = await start(); } };
   } catch (error) {
     await close();
     throw error;
@@ -68,6 +78,9 @@ test('member work preserves the exact reviewed revision across failed writes, re
     const base = 'member-tasks';
     const initial = { assignee_id: worker.id, title: '成本复核', description: '请提交计算过程' };
     await call(base, 401);
+    expect((await call(base,200,issuer.token)).actions).toEqual([]);
+    await call(base,403,issuer.token,initial);
+    await f.authorize();
     await call(base, 422, issuer.token, { ...initial, assignee_id: issuer.id });
     await call(base, 404, issuer.token, { ...initial, assignee_id: foreign.id });
     const created = await call(base, 201, issuer.token, initial, 'dispatch');
@@ -166,6 +179,7 @@ test('tenant owner and admin only see and act on their own member tasks', async 
     expect((await f.call('me', 200, admin.token)).role).toBe('admin');
 
     const issuer = await f.member('issuer'), worker = await f.member('worker');
+    await f.authorize();
     const unrelated = await submitForReview(f, issuer.token, worker);
     const own = await f.call('member-tasks', 201, owner, { assignee_id: admin.id, title: '负责人委派' });
     for (const [token, box] of [[owner, 'sent'], [admin.token, 'inbox']]) {
@@ -188,6 +202,7 @@ test('a stale review tab cannot accept the returned draft or its replacement', a
   const f = await fixture();
   try {
     const issuer = await f.member('issuer'), worker = await f.member('worker');
+    await f.authorize();
     const { path, review } = await submitForReview(f, issuer.token, worker);
     const tab = await f.call(path, 200, issuer.token);
     const stale = { revision: tab.revision, delivery_version: tab.delivery_version };
@@ -210,6 +225,7 @@ test('concurrent acceptance and return commit exactly one review decision', asyn
   try {
     const issuer = await f.member('issuer'), worker = await f.member('worker');
     const reason = '补充计算依据';
+    await f.authorize();
     for (const order of [['accept', 'return'], ['return', 'accept']] as const) {
       const { taskId, path, review } = await submitForReview(f, issuer.token, worker);
       const decisions = await Promise.all(order.map(async action => ({
