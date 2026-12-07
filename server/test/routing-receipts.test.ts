@@ -96,20 +96,22 @@ test('a device rejection is kept on the target, folds to rejected and leaves the
   expect(f.db.get("SELECT config_revision FROM policy_device_applications WHERE device_id = 'dev_fix'")).toEqual({ config_revision: 91 });
 });
 
-test('a registered device without the capability is gated: needs_upgrade, cutoff, and no legacy lease or config', async () => {
+test('a registered device without the capability degrades to the legacy config and is observed as needs_upgrade', async () => {
   const f = await wsSetup();
   await f.service().projection!.runRollout('rol_v7');
   const edge = f.connect('dev_lin');
   const welcome = await edge.hello({});
   expect(welcome).not.toHaveProperty('capabilities');
   const frames = await edge.quiet(150);
-  expect(frames).toEqual([{ type: 'ack', re: 'h1', ok: false, error: expect.objectContaining({ code: 'unsupported_capability' }) },
-    { type: 'cutoff', id: expect.any(String), reason: 'contract' }]);
-  for (const type of ['lease_request', 'lease_renew', 'config_applied']) {
-    expect(await edge.request({ ...applied(type), type, lease_id: 'lse_x', used_milli: 0 }))
-      .toMatchObject({ re: type, ok: false, error: { code: 'unsupported_capability' } });
-  }
-  expect(f.db.get<{ n: number }>("SELECT count(*) AS n FROM leases")!.n).toBe(0);
+  // Negotiation never rejects: the device keeps the legacy handshake and
+  // receives its routes in the old config shape (rework-v2 P1).
+  expect(frames.some(frame => frame.type === 'lease' || frame.type === 'cutoff')).toBe(true);
+  const config = frames.find(frame => frame.type === 'config');
+  expect(config).toBeDefined();
+  expect(config).not.toHaveProperty('route_pool');
+  // New-protocol receipt fields are still refused on the legacy path.
+  expect(await edge.request(applied('legacy'))).toMatchObject({ re: 'legacy', ok: false,
+    error: { code: 'unsupported_capability' } });
   const ledger = await f.http('/model-pool-rollouts/rol_v7');
   expect(ledger.body).toMatchObject({ total: 1, job_status: 'done', counts: { needs_upgrade: 1, pending: 0, applied: 0 } });
   expect((await f.http('/model-pool-rollouts/rol_v7/targets')).body.items[0]).toMatchObject({ state: 'needs_upgrade', reason: 'unsupported_capability' });

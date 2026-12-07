@@ -18,7 +18,7 @@ import { requiresPolicyRuntime, type ConfigPublisher } from './edge-config';
 import type { Presence } from './presence';
 import { applyReceipt, observeUnsupported, parseReceipt, ROUTE_POOL_CAPABILITY, ROUTE_POOL_EXECUTION_CAPABILITY, ROUTE_POOL_NATIVE_PROTOCOLS_CAPABILITY,
   ROUTE_POOL_PROTOCOL_AUTH_CAPABILITY, routePoolLeasePending, selectsRoutePool,
-  sendCurrentTarget, unsupportedRoutePool } from './route-pool-session';
+  sendCurrentTarget } from './route-pool-session';
 import { meteredRouteExecution, ProjectionFailure, type RoutingProjector } from './route-projection';
 import type { Device, Store } from './store';
 import { parseDesktopToolTargets, type DesktopToolTargets } from './tool-releases';
@@ -70,7 +70,6 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
     const awaiting = new Set<string>();
     let heartbeatBusy = false;
     let routePoolSelected = false;
-    let routePoolGated = false;
     let awaitingConfig: { id: string; revision: number } | undefined;
 
     const live = () => state !== 'closed' && current.get(deviceId)?.socket === socket;
@@ -223,14 +222,12 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
               return;
             }
             if (routePool.observedUnsupported) {
-              // Registered for the isolated stage but the hello lacks the capability: never fall back to the legacy
-              // lease or config path for this device.
-              routePoolGated = true;
+              // Capability negotiation degrades, it does not reject: a
+              // cohort device whose Edge predates the pool keeps the legacy
+              // config and lease path, and the observation still surfaces
+              // needs_upgrade. Both shapes live in the same projection, so
+              // the old Edge simply ignores the route_pool block.
               await observeUnsupported(store, tenantId, deviceId, now());
-              send({ type: 'ack', re: msg.id, ok: false, error: unsupportedRoutePool().body() });
-              send({ type: 'cutoff', id: `msg_${ulid()}`, reason: 'contract' });
-              if (live()) diag.connect(deviceId, tenantId, send, live);
-              return;
             }
             if (msg.lease_id == null) {
               const reply = await initialLease(store, tenantId, deviceId, userId, now(), canWrite,
@@ -269,7 +266,6 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
             }
             return;
           }
-          if (routePoolGated && ['lease_renew', 'lease_request', 'config_applied', 'usage'].includes(String(msg.type)) && isText(msg.id)) throw unsupportedRoutePool();
           if (routePoolSelected && projector?.inputs.leaseGate && msg.type === 'lease_request' && isText(msg.id)) {
             if (!isText(msg.op_id)) throw new ApiError('invalid', { fields: ['op_id'] });
             const reply = await requestRouteLease(store, projector.inputs, tenantId, deviceId, userId, now(), canWrite);

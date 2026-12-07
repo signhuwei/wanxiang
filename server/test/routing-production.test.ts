@@ -23,17 +23,21 @@ test('the runtime cohort parses only explicit tenant and device IDs and boots fr
     return edge;
   }
   try {
-    const legacy = socket();
-    expect(await legacy.hello()).not.toHaveProperty('capabilities');
-    expect(await legacy.nextOf('ack')).toMatchObject({ ok: false, error: { detail: { reason: 'route_pool_required' } } });
-    legacy.close();
-
     const ordinary = await api('/devices', { name: 'another device', os: 'darwin', arch: 'arm64',
       public_key: x25519PublicKey(Buffer.alloc(32, 8)) }, undefined, info.owner_session);
     const outside = socket(ordinary.device_token);
     expect(await outside.hello({ capabilities })).not.toHaveProperty('capabilities');
     expect(await outside.nextOf('lease')).toMatchObject({ budget_milli: 20_375 });
     outside.close();
+
+    const legacy = socket();
+    expect(await legacy.hello()).not.toHaveProperty('capabilities');
+    // A cohort device whose Edge does not declare the execution capability is
+    // degraded, not rejected: it keeps the legacy config path, so the routes
+    // still arrive (rework-v2 P1, capability negotiation). The tenant budget is
+    // already reserved by the lease above, so only the config is asserted here.
+    expect((await legacy.nextOf('config')).routes.length).toBeGreaterThan(0);
+    legacy.close();
 
     await api(`/platform/policy/contracts/${info.tenant_id}/recharges`, { amount_milli: 20_375 }, 'projected-device-funds');
     const edge = socket();
