@@ -510,6 +510,7 @@ pub(crate) fn apply(
                 name: release.name.clone(),
                 capability: search.capability.to_owned(),
                 mode: crate::hosted_search::McpMode::Search,
+                work: false,
             };
             crate::launch::write_private(&config, &serde_json::to_vec(&payload)?)?;
             servers.push(Mcp {

@@ -26,6 +26,9 @@ pub(crate) struct McpConfig {
     pub name: String,
     #[serde(default)]
     pub mode: McpMode,
+    /// L1 work verbs are exposed only when this host qualified for them.
+    #[serde(default)]
+    pub work: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -160,7 +163,7 @@ pub(crate) async fn serve_stdio(
                             "serverInfo":{"name":match config.mode {McpMode::Search => "OneX Hosted Search", McpMode::CaveProgress => "OneX Dongtian", McpMode::LntnDrafts => "OneX Lntn"},"version":env!("CARGO_PKG_VERSION")}})
                     }
                     Some("ping") => json!({}),
-                    Some("tools/list") if config.mode != McpMode::Search => crate::cave_progress::tools(config.mode),
+                    Some("tools/list") if config.mode != McpMode::Search => crate::cave_progress::tools(config),
                     Some("tools/call") if config.mode != McpMode::Search => crate::cave_progress::call(config,&request["params"]).await,
                     Some("tools/list") => json!({"tools":[{"name":"search",
                         "description":format!("通过 OneX 使用受管搜索服务 {}。成功的搜索按次扣费。", config.name),

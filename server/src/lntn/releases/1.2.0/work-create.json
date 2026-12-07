@@ -1,0 +1,26 @@
+{
+  "tool": "lntn_work_create",
+  "description": "在当前受管成员名下建一份草稿工作项，收件人是本人。只在用户已经说明要做的事上使用；需要跨人派工时停下来让用户确认。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "body": {
+        "type": "string",
+        "maxLength": 4096
+      },
+      "cave_id": {
+        "type": "string",
+        "pattern": "^cav_[0-9A-HJKMNP-TV-Z]{26}$"
+      }
+    },
+    "required": [
+      "title"
+    ],
+    "additionalProperties": false
+  }
+}

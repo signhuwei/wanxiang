@@ -1,0 +1,17 @@
+{
+  "tool": "lntn_work_submit",
+  "description": "把刚建好的草稿提交给本人。重复提交不会产生第二份工作项。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "work_item_id": {
+        "type": "string",
+        "pattern": "^wi_[0-9A-HJKMNP-TV-Z]{26}$"
+      }
+    },
+    "required": [
+      "work_item_id"
+    ],
+    "additionalProperties": false
+  }
+}

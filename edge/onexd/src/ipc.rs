@@ -361,6 +361,9 @@ async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) 
         Request::LntnDraftInspect { launch_id, capability, release_id, cave_id, draft_id } => {
             (cave_tool(ipc,&launch_id,&capability,&release_id,&cave_id,Some(&draft_id)).await, false)
         }
+        Request::WorkItemTool { launch_id, capability, release_id, action, input } => {
+            (work_tool(ipc,&launch_id,&capability,&release_id,action,&input).await, false)
+        }
         Request::LaunchDone { launch_id, exit_code } => {
             let _identity = ipc.identity_transition.lock().await;
             let Some(ctx) = &ipc.launch else { return (err("invalid", "这个 onexd 不支持启动 Agent"), false) };
@@ -911,6 +914,60 @@ async fn cave_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str, 
     }
 }
 
+async fn work_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str,
+    action: onex_core::ipc::WorkItemAction, input: &Value) -> Value {
+    use subtle::ConstantTimeEq;
+    let (Some(ctx), Some(origin), Some(token)) = (&ipc.launch, &ipc.server_url, ipc.state.token.borrow().clone()) else {
+        return err("unauthenticated", "请连接 OneX 后重试");
+    };
+    let (agent, model_token, stop) = {
+        let running = ctx.running.lock().unwrap();
+        let Some(run) = running.get(launch_id).filter(|run| run.progress.as_ref().is_some_and(|grant|
+            grant.release_id == release && grant.work
+                && bool::from(grant.capability.as_bytes().ct_eq(capability.as_bytes())))) else {
+            return err("forbidden", "当前受管启动没有工作项动作权限");
+        };
+        (run.agent.clone(), run.token.clone(), run.stop.clone())
+    };
+    {
+        let cfg = ipc.state.config.read().unwrap();
+        let selected = crate::tools::select(&cfg.tools, &agent, onex_core::ipc::os_name(), onex_core::ipc::arch_name());
+        if cfg.policy_blocked || !selected.iter().any(|r| r.id == release && crate::cave_progress::is_work_release(r)) {
+            return err("forbidden", "工作项动作授权已变化");
+        }
+    }
+    let session = ipc.state.launch_tokens.read().unwrap().get(&model_token).and_then(|binding| {
+        match &binding.first_native_session {
+            Some(first) => first.borrow().clone(),
+            None => Some(binding.session_id.clone()),
+        }
+    });
+    let Some(session) = session else { return err("not_found", "原生会话尚未登记，请稍后重试") };
+    let result = tokio::select! {
+        biased;
+        _ = stop.cancelled() => return err("forbidden", "受管启动已结束"),
+        _ = ipc.shutdown.cancelled() => return err("forbidden", "设备连接已结束"),
+        response = crate::cave_progress::forward_work(origin, &token, release, &session, action, input) => response,
+    };
+    match result {
+        Ok((reqwest::StatusCode::OK, detail)) if detail["id"].as_str().is_some() => json!({"ok": true, "work": detail}),
+        Ok((reqwest::StatusCode::NOT_FOUND, _)) => err("not_found", "当前会话找不到这件工作项"),
+        Ok((reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::UNAUTHORIZED, _)) => {
+            err("forbidden", "当前没有操作这件工作项的权限")
+        }
+        Ok((reqwest::StatusCode::CONFLICT, _)) => err("conflict", "工作项状态已变化，请重新读取后再试"),
+        Ok((status, _)) => {
+            warn!(http_status = status.as_u16(), "unexpected work item response");
+            err("unavailable", "OneX 服务当前无法处理工作项动作")
+        }
+        Err(error) => {
+            let stage = if error.is::<reqwest::Error>() { "transport" } else { "response" };
+            warn!(stage, "work item request failed");
+            err("unavailable", "OneX 服务当前无法处理工作项动作")
+        }
+    }
+}
+
 async fn hosted_search(
     ipc: &Ipc,
     launch_id: &str,
@@ -1348,6 +1405,7 @@ async fn launch(
                     capability: crate::id::token(), mode: if host.is_some_and(|h| h.draft_inspect) && crate::cave_progress::is_draft_release(r) {
                         crate::hosted_search::McpMode::LntnDrafts
                     } else { crate::hosted_search::McpMode::CaveProgress },
+                    work: host.is_some_and(|h| h.work_actions) && crate::cave_progress::is_work_release(r),
                 });
             if let Err(error) = crate::tools::apply(agent, &mut l, &installed_tools, search_config, progress.as_ref()) {
                 let _ = crate::launch::finish(&ctx.home, &l.launch_id);
@@ -2289,6 +2347,7 @@ mod hosted_search_tests {
                 release_id: release.into(),
                 name: "approved".into(),
                 mode: crate::hosted_search::McpMode::Search,
+                work: false,
             };
             crate::hosted_search::serve_stdio(&config, BufReader::new(reader), writer).await.unwrap();
         });

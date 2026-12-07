@@ -37,6 +37,7 @@ const transitions = {
   cancel:  { from: ['draft','submitted'], by: 'owner', to: 'cancelled' },
 } as const satisfies Record<string, { from: readonly Status[]; by: 'owner' | 'executor' | 'either'; to: Status }>;
 type Action = keyof typeof transitions;
+export type WorkItem = Item;
 
 function findItem(sql: Reader, id: string): Item {
   const item = sql.get<Item>(`SELECT ${columns} FROM work_items WHERE id=?`, [id]);
@@ -59,6 +60,10 @@ function findVisible(sql: Reader, id: string, user: string) {
   const item = findItem(sql, id);
   if (!canRead(sql, item, user)) throw new ApiError('not_found');
   return item;
+}
+
+export function visibleWorkItem(sql: Reader, id: string, user: string) {
+  return findVisible(sql, id, user);
 }
 
 function activeClaim(sql: Reader, id: string) {
@@ -138,7 +143,8 @@ function summary(sql: Reader, store: Store, item: Item, user: string) {
 function createInput(body: Record<string, unknown>, owner: string) {
   const executor_kind = enumField(body.executor_kind, 'executor_kind', ['member','member_agent','open'] as const);
   const executor_id = executor_kind === 'open' ? null : field(body.executor_id, 'executor_id');
-  if (executor_id === owner) invalid('executor_id');
+  // The owner may execute their own work (P3: an agent submits a draft to the
+  // member who owns the session, then starts it in that member's workspace).
   const agent_role = executor_kind === 'member_agent' ? field(body.agent_role, 'agent_role', 64) : null;
   if (executor_kind !== 'member_agent' && body.agent_role !== undefined) invalid('agent_role');
   return {
@@ -175,8 +181,58 @@ function audit(sql: Transaction, actor: string, action: string, id: string, revi
     ['aud_' + ulid(), actor, 'work_item.' + action, id, JSON.stringify({ revision }), at]);
 }
 
-export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions) {
-  const base = '/v1/work-items';
+export function createWorkItem(store: Store, opts: ManagementOptions, sql: Transaction, user: string, at: number,
+  body: Record<string, unknown>, keyText: string | null): { status: 200 | 201; item: Item } {
+  const timestamp = iso(at);
+  const input = createInput(body, user);
+  requireTaskCave(store, opts.dataDir, sql, input.cave_id, user);
+  requireParent(sql, input.parent_id, user);
+  requireWorkspace(sql, input.workspace_id);
+  if (input.executor_id) {
+    if (!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [input.executor_id])) throw new ApiError('not_found');
+    if (input.cave_id) requireTaskCave(store, opts.dataDir, sql, input.cave_id, input.executor_id);
+  }
+  if (input.cave_id && input.executor_kind === 'open' && !isCaveMember(sql, input.cave_id, user)) {
+    throw new ApiError('not_found');
+  }
+  const key = keyText === null ? null : hash(keyText);
+  const fingerprint = hash(JSON.stringify(body));
+  if (key) {
+    const known = sql.get<{ id: string; create_fingerprint: string | null }>(
+      'SELECT id,create_fingerprint FROM work_items WHERE owner_id=? AND create_key_hash=?', [user, key]);
+    if (known) {
+      if (known.create_fingerprint !== fingerprint) throw new ApiError('conflict');
+      return { status: 200, item: findItem(sql, known.id) };
+    }
+  }
+  const id = 'wi_' + ulid();
+  sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,agent_role,cave_id,parent_id,workspace_id,
+    title,body,status,revision,create_key_hash,create_fingerprint,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,'draft',1,?,?,?,?)`,
+    [id,user,input.executor_kind,input.executor_id,input.agent_role,input.cave_id,input.parent_id,
+      input.workspace_id,input.title,input.body,key,fingerprint,timestamp,timestamp]);
+  audit(sql, user, 'create', id, 1, timestamp);
+  return { status: 201, item: findItem(sql, id) };
+}
+
+export function performWorkItemTransition(store: Store, opts: ManagementOptions, sql: Transaction,
+  { item, action, body, user, at }: { item: Item; action: Action; body: Record<string, unknown>; user: string; at: string }) {
+  const rule = transitions[action];
+  if (!(rule.from as readonly Status[]).includes(item.status)) throw new ApiError('conflict', { revision: item.revision, status: item.status });
+  if (rule.by === 'owner' && item.owner_id !== user) throw new ApiError('forbidden');
+  if (rule.by === 'executor' && !(action === 'claim' ? mayClaim(sql, item, user) : executes(sql, item, user))) {
+    throw new ApiError('forbidden');
+  }
+  if (rule.by === 'either' && item.owner_id !== user && !executes(sql, item, user)) throw new ApiError('forbidden');
+  applyTransition(sql, store, opts, { item, action, body, user, at });
+  return findItem(sql, item.id);
+}
+
+export function workItemDetail(sql: Reader, store: Store, item: Item, user: string) {
+  return detail(sql, store, item, user);
+}
+
+export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions) {  const base = '/v1/work-items';
   app.get(base, (c) => {
     const { db, userId } = tenantActor(store, c, opts.now());
     const p = pagination(c);
@@ -214,37 +270,11 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
     const actor = tenantActor(store, c, opts.now());
     const op = operation(c, opts.codeSecret, opts.now(), actor.userId, body);
     return actor.db.write((sql) => {
-      const at = opts.now(), { userId } = tenantActor(store, c, at), timestamp = iso(at);
-      const input = createInput(body, userId);
+      const at = opts.now(), { userId } = tenantActor(store, c, at);
       const replay = op.read(sql);
       if (replay) return replay;
-      requireTaskCave(store, opts.dataDir, sql, input.cave_id, userId);
-      requireParent(sql, input.parent_id, userId);
-      requireWorkspace(sql, input.workspace_id);
-      if (input.executor_id) {
-        if (!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [input.executor_id])) throw new ApiError('not_found');
-        if (input.cave_id) requireTaskCave(store, opts.dataDir, sql, input.cave_id, input.executor_id);
-      }
-      if (input.cave_id && input.executor_kind === 'open' && !isCaveMember(sql, input.cave_id, userId)) {
-        throw new ApiError('not_found');
-      }
-      const key = hash(c.req.header('Idempotency-Key')!);
-      const fingerprint = hash(JSON.stringify(body));
-      const known = sql.get<{ id: string; create_fingerprint: string | null }>(
-        'SELECT id,create_fingerprint FROM work_items WHERE owner_id=? AND create_key_hash=?', [userId, key]);
-      if (known) {
-        if (known.create_fingerprint !== fingerprint) throw new ApiError('conflict');
-        const item = findItem(sql, known.id);
-        return op.complete(sql, { status: 200, payload: detail(sql, store, item, userId) });
-      }
-      const id = 'wi_' + ulid();
-      sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,agent_role,cave_id,parent_id,workspace_id,
-        title,body,status,revision,create_key_hash,create_fingerprint,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,'draft',1,?,?,?,?)`,
-        [id,userId,input.executor_kind,input.executor_id,input.agent_role,input.cave_id,input.parent_id,
-          input.workspace_id,input.title,input.body,key,fingerprint,timestamp,timestamp]);
-      audit(sql, userId, 'create', id, 1, timestamp);
-      return op.complete(sql, { status: 201, payload: detail(sql, store, findItem(sql, id), userId) });
+      const { status, item } = createWorkItem(store, opts, sql, userId, at, body, c.req.header('Idempotency-Key')!);
+      return op.complete(sql, { status, payload: detail(sql, store, item, userId) });
     });
   });
 
@@ -299,15 +329,8 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
         const item = findVisible(sql, c.req.param('id')!, userId);
         const replay = op.read(sql);
         if (replay) return replay;
-        const rule = transitions[action];
         expectRevision(body.revision, item.revision);
-        if (!(rule.from as readonly Status[]).includes(item.status)) throw new ApiError('conflict', { revision: item.revision, status: item.status });
-        if (rule.by === 'owner' && item.owner_id !== userId) throw new ApiError('forbidden');
-        if (rule.by === 'executor' && !(action === 'claim' ? mayClaim(sql, item, userId) : executes(sql, item, userId))) {
-          throw new ApiError('forbidden');
-        }
-        if (rule.by === 'either' && item.owner_id !== userId && !executes(sql, item, userId)) throw new ApiError('forbidden');
-        applyTransition(sql, store, opts, { item, action, body, user: userId, at: timestamp });
+        performWorkItemTransition(store, opts, sql, { item, action, body, user: userId, at: timestamp });
         const payload = detail(sql, store, findItem(sql, item.id), userId) as Record<string, unknown>;
         if (action === 'start') {
           // The launch receipt carries the work item into the delegation bind,

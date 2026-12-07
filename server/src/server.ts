@@ -13,7 +13,9 @@ import { selfRequestRoutes } from './lntn/self-requests';
 import { lntnDraftRoutes } from './lntn/drafts';
 import { memberTaskRoutes } from './member-tasks';
 import { materialRoutes } from './materials';
-import { workItemReadinessRoutes, workItemRoutes } from './work-items';import { caveRoutes } from './caves';
+import { workItemReadinessRoutes, workItemRoutes } from './work-items';
+import { edgeWorkActionRoutes } from './edge-work-actions';
+import { caveRoutes } from './caves';
 import { directoryRoutes } from './lntn/directories';
 import { gngnRoutes } from './lntn/gngn';
 import { caveCreationRuleRoutes } from './cave-creation-rule';
@@ -163,6 +165,7 @@ export async function createServer(opts: Options) {
     memberTaskRoutes(app, store, management);
     workItemRoutes(app, store, management);
     workItemReadinessRoutes(app, store, management);
+    edgeWorkActionRoutes(app, store, management);
     materialRoutes(app, store, management);
     caveRoutes(app, store, management);
     directoryRoutes(app, store, management, opts.presence);

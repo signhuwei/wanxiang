@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
 use onex_core::{ipc::Request, ws::ToolRelease};
+use onex_core::ipc::WorkItemAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -20,6 +21,12 @@ static DRAFT_DESCRIPTOR: LazyLock<Value> = LazyLock::new(|| serde_json::from_str
     "../../../server/src/lntn/releases/1.1.0/draft-inspect.json")).expect("built-in lntn draft descriptor"));
 static DESCRIPTOR: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
     "../../../server/src/dongtian/plugin/skills/onex-dongtian/cave-progress.json")).expect("built-in progress descriptor"));
+static WORK_CREATE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
+    "../../../server/src/lntn/releases/1.2.0/work-create.json")).expect("built-in work create descriptor"));
+static WORK_SUBMIT: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
+    "../../../server/src/lntn/releases/1.2.0/work-submit.json")).expect("built-in work submit descriptor"));
+static WORK_START: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
+    "../../../server/src/lntn/releases/1.2.0/work-start.json")).expect("built-in work start descriptor"));
 
 fn matches_release(tool: &ToolRelease, release: &Release) -> bool {
     tool.name == release.name && tool.version == release.version && tool.kind == release.kind
@@ -52,10 +59,15 @@ pub(crate) fn valid_draft_id(id: &str) -> bool {
         tail.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)))
 }
 
-pub(crate) fn tools(mode: McpMode) -> Value {
+pub(crate) fn is_work_release(tool: &ToolRelease) -> bool {
+    is_workflow_release(tool)
+}
+
+pub(crate) fn tools(config: &McpConfig) -> Value {
     let entry = |desc: &Value| json!({"name":desc["tool"],"description":desc["description"],"inputSchema":desc["inputSchema"]});
     let mut tools = vec![entry(&DESCRIPTOR)];
-    if mode == McpMode::LntnDrafts { tools.push(entry(&DRAFT_DESCRIPTOR)); }
+    if config.mode == McpMode::LntnDrafts { tools.push(entry(&DRAFT_DESCRIPTOR)); }
+    if config.work { for desc in [&*WORK_CREATE, &*WORK_SUBMIT, &*WORK_START] { tools.push(entry(desc)); } }
     json!({"tools":tools})
 }
 
@@ -81,8 +93,84 @@ pub(crate) async fn forward(origin: &str, token: &str, release: &str, session: &
     Ok((status,serde_json::from_slice(&body)?))
 }
 
+fn work_id(id: &str) -> bool {
+    id.strip_prefix("wi_").is_some_and(|tail| tail.len() == 26 &&
+        tail.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)))
+}
+
+fn work_input(action: WorkItemAction, arguments: &Value) -> Option<Value> {
+    let object = arguments.as_object()?;
+    let allowed: &[&str] = match action { WorkItemAction::Create => &["title", "body", "cave_id"], _ => &["work_item_id"] };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) { return None; }
+    match action {
+        WorkItemAction::Create => {
+            let title = object.get("title")?.as_str()?;
+            if title.is_empty() || title.chars().count() > 160 { return None; }
+            if object.get("body").is_some_and(|body| !body.is_string()) { return None; }
+            let body = object.get("body").and_then(Value::as_str).unwrap_or("");
+            if body.len() > 4096 { return None; }
+            let mut input = json!({"title":title,"body":body});
+            if let Some(cave) = object.get("cave_id") {
+                if !cave.as_str().is_some_and(valid_id) { return None; }
+                input["cave_id"] = cave.clone();
+            }
+            Some(input)
+        }
+        _ => {
+            let id = object.get("work_item_id")?.as_str()?;
+            work_id(id).then(|| json!({"work_item_id":id}))
+        }
+    }
+}
+
+pub(crate) async fn forward_work(origin: &str, token: &str, release: &str, session: &str,
+    action: WorkItemAction, input: &Value) -> anyhow::Result<(reqwest::StatusCode, Value)> {
+    let mut args = json!({"session_id":session,"release_id":release});
+    let endpoint = match action {
+        WorkItemAction::Create => {
+            for (key, value) in input.as_object().into_iter().flatten() { args[key.as_str()] = value.clone(); }
+            "work-items".to_string()
+        }
+        WorkItemAction::Submit => format!("work-items/{}/submit", input["work_item_id"].as_str().unwrap_or("")),
+        WorkItemAction::Start => format!("work-items/{}/start", input["work_item_id"].as_str().unwrap_or("")),
+    };
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
+    let mut reply = client.post(format!("{origin}/v1/edge/{endpoint}")).bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(8))
+        .json(&args).send().await?;
+    let status = reply.status();
+    if !status.is_success() { return Ok((status, Value::Null)); }
+    let mut body = Vec::new();
+    while let Some(chunk) = reply.chunk().await? {
+        anyhow::ensure!(body.len() + chunk.len() <= 128 * 1024, "oversized work tool response");
+        body.extend_from_slice(&chunk);
+    }
+    Ok((status,serde_json::from_slice(&body)?))
+}
+
 pub(crate) async fn call(config: &McpConfig, params: &Value) -> Value {
+    let name = params["name"].as_str().unwrap_or("");
     let arguments = &params["arguments"];
+    let work = if config.work {
+        [&*WORK_CREATE, &*WORK_SUBMIT, &*WORK_START].iter()
+            .find(|desc| desc["tool"] == name).map(|_| match name {
+                "lntn_work_create" => WorkItemAction::Create,
+                "lntn_work_submit" => WorkItemAction::Submit,
+                _ => WorkItemAction::Start,
+            })
+    } else { None };
+    if let Some(action) = work {
+        let Some(input) = work_input(action, arguments) else {
+            return tool_error("请检查工作项参数。");
+        };
+        let request = Request::WorkItemTool { launch_id: config.launch_id.clone(), capability: config.capability.clone(),
+            release_id: config.release_id.clone(), action, input };
+        return match tokio::time::timeout(std::time::Duration::from_secs(12), ipc_call(config,request)).await {
+            Ok(Ok(reply)) if reply["ok"] == true => json!({"content":[{"type":"text","text":reply["work"].to_string()}]}),
+            Ok(Ok(reply)) => tool_error(reply["error"]["message"].as_str().unwrap_or("无法操作该工作项。")),
+            _ => tool_error("无法连接当前受管会话。"),
+        };
+    }
     let id = arguments["cave_id"].as_str().unwrap_or("");
     let count = arguments.as_object().map(|o| o.len());
     let draft = params["name"] == DRAFT_DESCRIPTOR["tool"] && config.mode == McpMode::LntnDrafts;
@@ -126,5 +214,29 @@ mod tests {
         release.name = RELEASE.name.clone();
         release.version = RELEASE.version.clone();
         assert!(!is_lntn_release(&release) && is_release(&release));
+    }
+
+    #[test]
+    fn work_verbs_are_listed_only_for_a_qualified_workflow_release() {
+        let config = |work| McpConfig { socket: "/tmp/onex.sock".into(), launch_id: "l".into(), capability: "c".into(),
+            release_id: "tool_test".into(), name: "onex_lntn".into(), mode: McpMode::CaveProgress, work };
+        let names = |value: &Value| value["tools"].as_array().unwrap().iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(names(&tools(&config(false))), ["cave_progress"]);
+        assert_eq!(names(&tools(&config(true))),
+            ["cave_progress", "lntn_work_create", "lntn_work_submit", "lntn_work_start"]);
+    }
+
+    #[test]
+    fn work_input_rejects_extra_or_malformed_arguments() {
+        assert_eq!(work_input(WorkItemAction::Create, &json!({"title":"修好登录"})),
+            Some(json!({"title":"修好登录","body":""})));
+        assert_eq!(work_input(WorkItemAction::Create, &json!({"title":""})), None);
+        assert_eq!(work_input(WorkItemAction::Create, &json!({"title":"x","owner_id":"u"})), None);
+        assert_eq!(work_input(WorkItemAction::Create, &json!({"title":"x","cave_id":"cave"})), None);
+        let id = "wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y2";
+        assert_eq!(work_input(WorkItemAction::Submit, &json!({"work_item_id":id})),
+            Some(json!({"work_item_id":id})));
+        assert_eq!(work_input(WorkItemAction::Start, &json!({"work_item_id":"wi_bad"})), None);
     }
 }

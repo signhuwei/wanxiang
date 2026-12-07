@@ -21,6 +21,12 @@ export function isDraftSkill(skill: IssuedSkill) {
   return matchesLntn(skill, lntnDraftTool, lntnDraftArtifactSha) || matchesLntn(skill, lntnWorkflowTool, lntnWorkflowArtifactSha);
 }
 
+// The workflow skill is the one that carries the L1 verbs; the older draft-only
+// skill can read an inspected draft but must not write work items.
+export function isWorkflowSkill(skill: IssuedSkill) {
+  return matchesLntn(skill, lntnWorkflowTool, lntnWorkflowArtifactSha);
+}
+
 function isLntn(skill: IssuedSkill) {
   return matchesLntn(skill, lntnTool, lntnArtifactSha) || isDraftSkill(skill);
 }

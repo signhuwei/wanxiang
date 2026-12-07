@@ -1,0 +1,17 @@
+{
+  "tool": "lntn_work_start",
+  "description": "在本次受管会话自己的工作空间里启动这件工作。仅限本人工作；重复启动返回同一位置。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "work_item_id": {
+        "type": "string",
+        "pattern": "^wi_[0-9A-HJKMNP-TV-Z]{26}$"
+      }
+    },
+    "required": [
+      "work_item_id"
+    ],
+    "additionalProperties": false
+  }
+}

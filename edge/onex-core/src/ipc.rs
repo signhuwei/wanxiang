@@ -199,6 +199,15 @@ pub enum Request {
         cave_id: String,
         draft_id: String,
     },
+    /// L1 work verbs for the member who owns this managed session (contracts/work-item.md §2.5).
+    /// Input is the raw tool arguments; the daemon re-checks the session and workspace before forwarding.
+    WorkItemTool {
+        launch_id: String,
+        capability: String,
+        release_id: String,
+        action: WorkItemAction,
+        input: Value,
+    },
     /// Upgrade the daemon only after active launches, artifact work and inference have finished.
     /// A rejected request leaves the process and its children untouched.
     ShutdownWhenIdle {
@@ -206,6 +215,14 @@ pub enum Request {
         expected_pid: Option<u32>,
     },
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkItemAction {
+    Create,
+    Submit,
+    Start,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

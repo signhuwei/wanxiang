@@ -15,6 +15,9 @@ pub(crate) struct Qualification {
     pub(crate) progress: bool,
     #[serde(default)]
     pub(crate) draft_inspect: bool,
+    /// L1 work verbs (create/submit/start in the session's own workspace).
+    #[serde(default)]
+    pub(crate) work_actions: bool,
     pub(crate) delegation: bool,
 }
 
