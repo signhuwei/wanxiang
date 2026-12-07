@@ -5,6 +5,7 @@ import { purgeExpiredContent } from './session-governance';
 import { ApiError, field, invalid } from './api';
 import { deviceAllowed, reconcileUsage } from './billing';
 import { toolEvent } from './commerce-tools';
+import { usageWorkspace } from './usage-attribution';
 import { int } from './management';
 import type { Store, Transaction } from './store';
 
@@ -178,11 +179,19 @@ export async function ingestUsage(store: Store, tenant: string, device: string, 
       if (!markSequence(sql, device, row.seq)) continue;
       const lease = row.lease && sql.get<{ budget_milli: number }>('SELECT budget_milli FROM leases WHERE id = ? AND device_id = ?', [row.lease, device]);
       const leaseId = lease ? row.lease : null;
+      // Every usage row must name where it happened. The binding is written by
+      // the session_start/session_resume event, so a row that arrives before
+      // it (or from a session that never reported one) is refused here and
+      // stays in the Edge outbox until the binding can be resolved. Writing a
+      // placeholder would silently destroy the cost attribution.
+      const workspaceId = usageWorkspace(sql, device, row.session);
+      if (!workspaceId) throw new ApiError('invalid', { reason: 'workspace_required' });
       const settlement = !row.complete ? 'pending' : leaseId ? 'pending' : 'unverified';
       sql.run(`INSERT INTO usage (device_id, seq, request_id, session_id, lease_id, provider_id, model_id, model, input_tokens, output_tokens,
-        cache_read_tokens, cache_write_tokens, cost_milli, status, at, complete, settlement_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        cache_read_tokens, cache_write_tokens, cost_milli, status, at, complete, settlement_status, workspace_id, work_item_id, cave_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
         [device, row.seq, row.request, row.session, leaseId, row.provider, row.modelId, row.model, row.input, row.output, row.cacheRead,
-          row.cacheWrite, row.cost, row.status, row.at, Number(row.complete), settlement]);
+          row.cacheWrite, row.cost, row.status, row.at, Number(row.complete), settlement, workspaceId]);
       if (leaseId && row.complete) reconcile = true;
       if (row.session) {
         sql.run('UPDATE agent_sessions SET revision = revision + 1 WHERE id = ? AND device_id = ?', [row.session, device]);

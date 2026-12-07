@@ -32,7 +32,12 @@ test('036 grants, bindings, live holds, reconciled usage, tombstones and results
     const before=snapshots();
     files.filter(f=>Number(f.slice(0,3))>36).forEach(run);
     const after=snapshots();
-    expect(after.slice(1)).toEqual(before.slice(1));
+    // Later migrations may add attribution columns (040); the data that existed
+    // at 036 must survive unchanged in the columns it already had. New columns
+    // are checked separately below.
+    const shared = (rows: Record<string,unknown>[], reference: Record<string,unknown>[]) =>
+      rows.map((row,i)=>Object.fromEntries(Object.keys(reference[i]!).map(key=>[key,row[key]])));
+    for (let t=1;t<tables.length;t++) expect(shared(after[t]!,before[t]!)).toEqual(before[t]!);
     expect(after[0][0]).toMatchObject({...before[0][0]!,self_request_id:null});
     expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.query("SELECT actual_milli,usage_seq FROM task_request_holds WHERE request_id='paid'").get())

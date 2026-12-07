@@ -54,9 +54,13 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     const wrong = (await request('/devices',worker.token,{name:'other-device',os:'darwin',arch:'arm64'})).data;
     const edge = '/edge/task-delegations/'+id;
     const session_id=crypto.randomUUID(), native_session_id=crypto.randomUUID();
-    const bound = await request(edge+'/bind',device.device_token,{session_id,agent:'codex'});
+    const root_hash=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+    // A cave-less delegation still runs in a workspace; the root hash is what
+    // makes its usage attributable (contracts/work-item.md §2.6).
+    expect((await request(edge+'/bind',device.device_token,{session_id,agent:'codex'})).status).toBe(403);
+    const bound = await request(edge+'/bind',device.device_token,{session_id,agent:'codex',root_hash});
     expect(bound.data).toMatchObject({id,device_id:device.device_id,title:assigned.data.title,description:'返回合计',session_id});
-    expect((await request(edge+'/bind',wrong.device_token,{session_id,agent:'codex'})).status).toBe(403);
+    expect((await request(edge+'/bind',wrong.device_token,{session_id,agent:'codex',root_hash})).status).toBe(403);
     ws=connectDeviceSocket(app.server.url.href.replace(/^http:/,'ws:')+'v1/edge/ws',device.device_token);
     await ws.hello({capabilities:[]});
     const lease=await ws.nextOf('lease');
@@ -106,7 +110,7 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     const second=(await request(grants,worker.token,{...params,revision:(await current()).revision})).data;
     const secondEdge = '/edge/task-delegations/'+second.id;
     const sid2 = crypto.randomUUID();
-    const bind2 = await request(secondEdge+'/bind',device.device_token,{session_id:sid2,agent:'codex'});
+    const bind2 = await request(secondEdge+'/bind',device.device_token,{session_id:sid2,agent:'codex',root_hash});
     expect(bind2.status).toBe(200);
     const resultBody = {session_id:sid2,content:'最终合计 25'};
     expect((await request(secondEdge+'/result',device.device_token,resultBody)).status).toBe(403);

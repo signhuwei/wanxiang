@@ -136,24 +136,61 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
     const { db, scope, userId } = reader(c);
     const p = pagination(c);
     const { where, params } = sessionFilter(c, scope, p.query);
-    const groups = `SELECT s.workspace_id, count(*) AS session_count,
-      max(coalesce(s.last_event_at, s.started_at)) AS last_active_at
-      FROM agent_sessions s ${where} GROUP BY s.workspace_id`;
+    // Cost per workspace comes from usage.workspace_id, not from a session
+    // join: delegation receipts name a native session that never appears in
+    // agent_sessions, and the plan makes the written attribution the single
+    // source for the personal (cave-less) workspace view. The same filter also
+    // keeps a workspace visible after its sessions are purged or deleted.
+    const usageScope = scoped(scope, 'w.user_id');
+    const usageClauses = [`WHERE 1 ${usageScope.sql}`];
+    const usageParams = [...usageScope.params];
+    const device = c.req.query('device_id');
+    if (device) { usageClauses.push('AND u.device_id = ?'); usageParams.push(field(device, 'device_id')); }
+    const onlyWorkspace = c.req.query('workspace_id');
+    if (onlyWorkspace === unassigned) usageClauses.push('AND 0');
+    else if (onlyWorkspace !== undefined) { usageClauses.push('AND u.workspace_id = ?'); usageParams.push(workspaceId(onlyWorkspace)); }
+    const from = c.req.query('started_from'), to = c.req.query('started_to');
+    const start = from === undefined ? null : utcTime(from, 'started_from');
+    const end = to === undefined ? null : utcTime(to, 'started_to');
+    if (start) { usageClauses.push('AND u.at >= ?'); usageParams.push(start); }
+    if (end) { usageClauses.push('AND u.at < ?'); usageParams.push(end); }
+    const groups = `SELECT workspace_id, sum(session_count) AS session_count, max(last_active_at) AS last_active_at FROM (
+      SELECT s.workspace_id, count(*) AS session_count,
+        max(coalesce(s.last_event_at, s.started_at)) AS last_active_at
+        FROM agent_sessions s ${where} GROUP BY s.workspace_id
+      UNION ALL
+      SELECT u.workspace_id, 0 AS session_count, max(u.at) AS last_active_at
+        FROM usage u JOIN workspaces w ON w.id = u.workspace_id ${usageClauses.join(' ')} GROUP BY u.workspace_id
+      ) GROUP BY workspace_id`;
+    const groupParams = [...params, ...usageParams];
     const requested = c.req.query('parent_workspace_id');
     if (requested !== undefined) {
       const parent = requested === 'root' ? null : workspaceId(requested);
       if (db.get(`SELECT 1 ${visibleSubcaves} LIMIT 1`,[userId]) && hasLntnPackage(store,store.dir,db,userId)) {
-        const level = workspaceLevel(db,userId,parent,groups,params,p.limit,p.offset);
+        const level = workspaceLevel(db,userId,parent,groups,groupParams,p.limit,p.offset);
         return c.json(p.page(level.items,level.total));
       }
       if (parent) return c.json(p.page([],0));
     }
-    const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM (${groups})`, params)!;
-    const rows = db.all<{ id: string; device_id: string | null; display_name: string; session_count: number; last_active_at: string }>(
+    const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM (${groups})`, groupParams)!;
+    const usageGroups = `SELECT u.workspace_id, total(u.cost_milli) AS cost_milli,
+      total(u.input_tokens) AS input_tokens, total(u.output_tokens) AS output_tokens,
+      total(u.cache_read_tokens) AS cache_read_tokens, total(u.cache_write_tokens) AS cache_write_tokens,
+      count(CASE WHEN u.settlement_status IN ('pending', 'unverified') THEN 1 END) AS pending_usage_count,
+      max(u.at) AS last_usage_at
+      FROM usage u JOIN workspaces w ON w.id = u.workspace_id ${usageClauses.join(' ')} GROUP BY u.workspace_id`;
+    const rows = db.all<{ id: string; device_id: string | null; display_name: string; session_count: number; last_active_at: string;
+      cost_milli: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number;
+      pending_usage_count: number }>(
       `SELECT coalesce(g.workspace_id, ?) AS id, w.device_id,
         CASE WHEN g.workspace_id IS NULL THEN '未关联工作空间' ELSE ${workspaceName} END AS display_name,
-        g.session_count, g.last_active_at FROM (${groups}) g LEFT JOIN workspaces w ON w.id = g.workspace_id
-        ORDER BY g.last_active_at DESC, id LIMIT ? OFFSET ?`, [unassigned, ...params, p.limit, p.offset]);
+        g.session_count, max(coalesce(g.last_active_at, ''), coalesce(x.last_usage_at, '')) AS last_active_at,
+        coalesce(x.cost_milli, 0) AS cost_milli, coalesce(x.input_tokens, 0) AS input_tokens,
+        coalesce(x.output_tokens, 0) AS output_tokens, coalesce(x.cache_read_tokens, 0) AS cache_read_tokens,
+        coalesce(x.cache_write_tokens, 0) AS cache_write_tokens, coalesce(x.pending_usage_count, 0) AS pending_usage_count
+        FROM (${groups}) g LEFT JOIN workspaces w ON w.id = g.workspace_id
+        LEFT JOIN (${usageGroups}) x ON x.workspace_id = g.workspace_id
+        ORDER BY last_active_at DESC, id LIMIT ? OFFSET ?`, [unassigned, ...groupParams, ...usageParams, p.limit, p.offset]);
     return c.json(p.page(rows.map(row => ({ ...row, actions: readable })), n));
   });
 

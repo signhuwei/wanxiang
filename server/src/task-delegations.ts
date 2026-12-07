@@ -10,7 +10,7 @@ import { expectRevision, int, pagination, tenantActor, type ManagementOptions } 
 import { readPolicyHot } from './policy-data';
 import type { Store, Transaction } from './store';
 import { bindSelfWorkspace, checkDeviceTarget, ownRequest, requireSelfExecution, type SelfRequest } from './lntn/self-requests';
-import { directoryHash } from './workspace-binding';
+import { bindDeviceWorkspace, directoryHash } from './workspace-binding';
 
 type Reader = Pick<Transaction, 'get' | 'all'>;
 type Work = { id: string; issuer_id: string; assignee_id: string; status: string; revision: number;
@@ -207,6 +207,15 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
               throw new ApiError('forbidden',{ reason: 'cave_workspace_required' });
             }
             workspace = bound.workspace_id;
+          } else {
+            // No cave, but the directory is still a workspace (rework-v2 §3.1).
+            // Without a root hash the usage could never be attributed, so the
+            // bind is refused instead of accepting an unbillable grant.
+            const root = directoryHash(body.root_hash);
+            if (!root) throw new ApiError('forbidden',{ reason: 'workspace_required' });
+            const bound = bindDeviceWorkspace(sql,device,user,root);
+            if (grant.workspace_id && grant.workspace_id !== bound) throw new ApiError('forbidden',{ reason: 'workspace_mismatch' });
+            workspace = grant.workspace_id ?? bound;
           }
           if (!grant.device_id) {
             if (sql.get('SELECT 1 FROM task_delegations WHERE device_id=? AND session_id=?',[device,sid])) throw new ApiError('conflict');

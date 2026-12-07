@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { ingestUsage, usageItems } from '../src/ingest';
 import { caveFlowFixture } from './cave-flow-fixture';
 import { cavePublisher } from './cave-package-fixture';
 
@@ -83,5 +84,54 @@ test('workspace and cave navigation page one authorized level, preserve direct s
     expect(await level('root')).toEqual(flat);
     expect((await level(root.ws)).total).toBe(0);
     await call('caves/'+root.cave+'/subcaves',403,alice.token);
+  } finally {await f.close();}
+});
+
+test('a cave-less workspace reports its own cost per device and stays scoped to its owner',async()=>{
+  const f = await caveFlowFixture();
+  try {
+    const {call,tenantId} = f;
+    const alice = await f.member('cost-alice',tenantId), bob = await f.member('cost-bob',tenantId);
+    const laptop = (await call('devices',201,alice.token,{name:'cost-laptop',os:'darwin',arch:'arm64'})).device_id;
+    const desktop = (await call('devices',201,alice.token,{name:'cost-desktop',os:'linux',arch:'x64'})).device_id;
+    const db = f.store.tenant(tenantId), at = Date.now(), stamp = new Date(at).toISOString();
+    const fixtures = [{device:laptop,cost:7},{device:desktop,cost:11}].map((row,i)=>{
+      const hash = String(i+7).repeat(64), ws = 'wsp_'+String(i+7).repeat(32), session = 'cost-session-'+i;
+      return {...row,hash,ws,session};
+    });
+    await db.write(sql=>{
+      for (const row of fixtures) {
+        sql.run('INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES(?,?,?,?,?)',
+          [row.ws,row.device,alice.id,'/work/'+row.device,row.hash]);
+        sql.run('INSERT INTO workspace_locations(device_id,user_id,root_hash,workspace_id) VALUES(?,?,?,?)',
+          [row.device,alice.id,row.hash,row.ws]);
+        sql.run(`INSERT INTO agent_sessions(id,device_id,user_id,agent,agent_version,started_at,workspace_id,workspace_source)
+          VALUES(?,?,?,?,?,?,?,'edge_root')`,[row.session,row.device,alice.id,'codex','test',stamp,row.ws]);
+      }
+    });
+    for (const [i,row] of fixtures.entries()) {
+      await ingestUsage(f.store,tenantId,row.device,alice.id,at,()=>true,usageItems([{
+        seq:1,request_id:'cost-request-'+i,session_id:row.session,provider_id:'prv_test',model:'fake',model_id:'mod_test',
+        input_tokens:100,output_tokens:20,cache_read_tokens:0,cache_write_tokens:0,cost_milli:row.cost,
+        at:stamp,status:'ok',complete:true }]),()=>{});
+    }
+    const flat = await call('observe/workspaces',200,alice.token);
+    expect(flat.items).toHaveLength(2);
+    // Usage without a lease stays 'unverified' until it is reconciled, so the
+    // pending count is 1 per workspace; the cost itself is already final.
+    expect(flat.items.map((row:any)=>({device_id:row.device_id,cost_milli:row.cost_milli,input_tokens:row.input_tokens,
+      session_count:row.session_count,pending_usage_count:row.pending_usage_count})).sort((a:any,b:any)=>a.cost_milli-b.cost_milli))
+      .toEqual([{device_id:laptop,cost_milli:7,input_tokens:100,session_count:1,pending_usage_count:1},
+        {device_id:desktop,cost_milli:11,input_tokens:100,session_count:1,pending_usage_count:1}]);
+    // Each device's own workspace is filterable, and another member sees none of it.
+    const one = await call('observe/workspaces?device_id='+desktop,200,alice.token);
+    expect(one.items.map((row:any)=>({id:row.id,cost_milli:row.cost_milli})))
+      .toEqual([{id:fixtures[1]!.ws,cost_milli:11}]);
+    expect(await call('observe/workspaces',200,bob.token)).toMatchObject({total:0,items:[]});
+    // usage.workspace_id is the source: a cost still counts after its session
+    // row is gone (delegation receipts name native sessions that never exist).
+    await db.write(sql=>sql.run(`DELETE FROM agent_sessions WHERE id=?`,[fixtures[0]!.session]));
+    expect((await call('observe/workspaces',200,alice.token)).items
+      .find((row:any)=>row.device_id===laptop)).toMatchObject({cost_milli:7,session_count:0});
   } finally {await f.close();}
 });

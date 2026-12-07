@@ -132,7 +132,9 @@ test('signed execution controls preview, restore, private providers, sharing and
     const desktopEvent = (seq: number, kind: string, payload = {}, eventAt = at) =>
       ingestEvents(store, tenantId, device, userId, at, () => true,
         eventItems([{ seq, session_id: desktop, kind, at: iso(eventAt), payload }]), () => {});
-    await desktopEvent(5, 'session_start', { agent: 'workbuddy' });
+    // Metering requires a workspace attribution (contracts/work-item.md §2.6);
+    // the Edge sends it with session_start.
+    await desktopEvent(5, 'session_start', { agent: 'workbuddy', workspace: { root_hash: 'a'.repeat(64), name: 'desktop' } });
     await desktopEvent(6, 'user_message', { content: 'first dialogue' });
     await ingestUsage(store, tenantId, device, userId, at, () => true, usageItems([{
       seq: 7, session_id: desktop, request_id: 'workbuddy-usage', provider_id: 'prv', model: 'model', model_id: 'model',

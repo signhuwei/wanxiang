@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { startOneChain } from '../../tests/e2e/routing/one-chain-server';
 import { iso } from '../src/credentials';
 import { applied, connectDeviceSocket } from './routing-ws-fixture';
@@ -9,6 +10,17 @@ test('the same signed sale stays fixed across distinct reconciled supplier costs
   const fixture = await startOneChain({ production: true });
   const { info, api, service } = fixture;
   const edge = connectDeviceSocket(info.ws_url, info.device_token);
+  // Route receipts must carry a workspace (contracts/work-item.md §2.6); the
+  // fixture session supplies one before any usage is sent.
+  const sessionId = randomUUID();
+  const workspaceId = 'wsp_' + randomUUID().replaceAll('-', '');
+  await service.store.tenant(info.tenant_id).write(sql => {
+    sql.run('INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES(?,?,?,?,?)',
+      [workspaceId, info.device_id, info.user_id, 'statement fixture', null]);
+    sql.run(`INSERT INTO agent_sessions(id,device_id,user_id,agent,agent_version,model,started_at,workspace_id,workspace_source)
+      VALUES(?,?,?,?,?,?,?,?,'edge_root')`,
+      [sessionId, info.device_id, info.user_id, 'codex', 'test', info.model_id, iso(Date.now()), workspaceId]);
+  });
   const tenantPath = '/commerce/statement';
   const platformPath = `/platform/commerce/tenants/${info.tenant_id}/statement`;
   try {
@@ -37,7 +49,7 @@ test('the same signed sale stays fixed across distinct reconciled supplier costs
       const attempt_id = `att_statement_${index}`;
       const seq = index + 1;
       const { lease_id } = lease;
-      const item = { seq, request_id, attempt_id, lease_id, session_id: null, provider_id: route.provider_id,
+      const item = { seq, request_id, attempt_id, lease_id, session_id: sessionId, provider_id: route.provider_id,
         model: info.model_id, model_id: info.model_id, deployment_id: route.deployment_id,
         deployment_revision: route.deployment_revision, config_revision: config.revision,
         projection_id: config.route_pool.projection_id, rate_version_id: config.rates[0].rate_version_id,

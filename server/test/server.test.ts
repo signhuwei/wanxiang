@@ -1381,9 +1381,17 @@ test('event and usage acknowledgments share a durable cursor, and observation is
     a.send({ type: 'usage', id: 'usage', batch: [{ seq: 2, request_id: 'req_test', session_id,
       provider_id: 'prv_test', model: 'fake', model_id: 'mod_test', input_tokens: 5, output_tokens: 2,
       cache_read_tokens: 0, cache_write_tokens: 0, at, status: 'client_cancelled', complete: false, cost_milli: 3 }] });
-    expect(await a.nextOf('events_ack')).toMatchObject({ ack_seq: 0 });
-    const start = { seq: 1, session_id, kind: 'session_start', at, source_offset: 0, payload: { agent: 'claude-code', agent_version: 'test', model: 'fake' } };
+    // The session has not announced a workspace yet, so the receipt is refused
+    // and stays in the Edge outbox (contracts/work-item.md §2.6). The cursor is
+    // shared with events: seq 2 is still missing until the retry below.
+    expect(await a.nextOf('ack')).toMatchObject({ ok: false, error: { detail: { reason: 'workspace_required' } } });
+    const start = { seq: 1, session_id, kind: 'session_start', at, source_offset: 0,
+      payload: { agent: 'claude-code', agent_version: 'test', model: 'fake', workspace: { root_hash: 'b'.repeat(64) } } };
     a.send({ type: 'events', id: 'complete', batch: [start, input] });
+    expect(await a.nextOf('events_ack')).toMatchObject({ ack_seq: 1 });
+    a.send({ type: 'usage', id: 'usage-retry', batch: [{ seq: 2, request_id: 'req_test', session_id,
+      provider_id: 'prv_test', model: 'fake', model_id: 'mod_test', input_tokens: 5, output_tokens: 2,
+      cache_read_tokens: 0, cache_write_tokens: 0, at, status: 'client_cancelled', complete: false, cost_milli: 3 }] });
     expect(await a.nextOf('events_ack')).toMatchObject({ ack_seq: 3 });
     a.send({ type: 'events', id: 'gap', batch: [{ seq: 4, session_id, kind: 'gap', at, payload: { reason: 'bad_line', offset: 55 } }] });
     expect(await a.nextOf('events_ack')).toMatchObject({ ack_seq: 4 });
@@ -1600,6 +1608,16 @@ test('lost renewal response replays the same lease and device-level usage can sp
   await fund(f, global, 100);
   const a = await linkedEdge(f, scoped);
   const original = await a.nextOf('lease');
+  // Device-level usage still needs a workspace; the fixture session provides it.
+  const sessionId = randomUUID();
+  const workspaceId = 'wsp_' + randomUUID().replaceAll('-', '');
+  await f.store.tenant(f.tenantId).write(sql => {
+    sql.run('INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES(?,?,?,?,?)',
+      [workspaceId, a.device_id, f.userId, 'spanning fixture', null]);
+    sql.run(`INSERT INTO agent_sessions(id,device_id,user_id,agent,agent_version,started_at,workspace_id,workspace_source)
+      VALUES(?,?,?,?,?,?,?,'edge_root')`,
+      [sessionId, a.device_id, f.userId, 'codex', 'test', iso(f.now()), workspaceId]);
+  });
   const op = { type: 'lease_renew', id: 'before-loss', op_id: `${original.lease_id}:2`, lease_id: original.lease_id, used_milli: 2 };
   a.send(op);
   const first = await a.nextOf('lease');
@@ -1616,6 +1634,7 @@ test('lost renewal response replays the same lease and device-level usage can sp
   b.send({ type: 'lease_renew', id: 'next', lease_id: first.lease_id, used_milli: 3 });
   await b.nextOf('lease');
   b.send({ type: 'usage', id: 'spanning-usage', batch: [{ seq: 1, request_id: 'req_spanning', lease_id: original.lease_id,
+    session_id: sessionId,
     provider_id: 'prv_fake', model: 'fake', model_id: 'mod_fake', input_tokens: 5, output_tokens: 2,
     cache_read_tokens: 0, cache_write_tokens: 0, at: new Date(f.now()).toISOString(), status: 'ok', complete: true, cost_milli: 5 }] });
   expect(await b.nextOf('events_ack')).toMatchObject({ ack_seq: 1 });
@@ -1631,6 +1650,15 @@ test('an offline lease is settled on return and late usage reconciles without a 
   const a = await linkedEdge(f, scoped);
   const lease = await a.next();
   expect(lease).toMatchObject({ type: 'lease', budget_milli: 5 });
+  const sessionId = randomUUID();
+  const workspaceId = 'wsp_' + randomUUID().replaceAll('-', '');
+  await f.store.tenant(f.tenantId).write(sql => {
+    sql.run('INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES(?,?,?,?,?)',
+      [workspaceId, a.device_id, f.userId, 'offline fixture', null]);
+    sql.run(`INSERT INTO agent_sessions(id,device_id,user_id,agent,agent_version,started_at,workspace_id,workspace_source)
+      VALUES(?,?,?,?,?,?,?,'edge_root')`,
+      [sessionId, a.device_id, f.userId, 'codex', 'test', iso(f.now()), workspaceId]);
+  });
   a.ws.close();
   await a.closed;
   f.advance(11 * 60_000);
@@ -1643,7 +1671,7 @@ test('an offline lease is settled on return and late usage reconciles without a 
   expect(await b.next()).toMatchObject({ type: 'welcome' });
   b.send({ type: 'lease_renew', id: 'offline-renew', lease_id: lease.lease_id, used_milli: 3 });
   expect(await b.nextOf('lease')).toMatchObject({ type: 'lease', seq: 2 });
-  const usage = { request_id: 'req_1', lease_id: lease.lease_id, session_id: null, provider_id: 'prv_fake', model: 'fake', model_id: 'mod_fake',
+  const usage = { request_id: 'req_1', lease_id: lease.lease_id, session_id: sessionId, provider_id: 'prv_fake', model: 'fake', model_id: 'mod_fake',
     input_tokens: 5, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0, at: new Date(f.now()).toISOString(), status: 'ok' };
   b.send({ type: 'usage', id: 'offline-batch', batch: [{ ...usage, seq: 1, complete: true, cost_milli: 3 },
     { ...usage, request_id: 'req_2', seq: 2, complete: false, cost_milli: 2 }] });
@@ -2325,4 +2353,42 @@ test('the qualified DeepSeek NSIS release reaches only authorized Windows x64 Ed
   expect((await authorized.arrayBuffer()).byteLength).toBe(7);
   expect((await signGrant(1, [])).status).toBe(201);
   expect((await resume()).status).toBe(404);
+});
+
+test('usage is attributed to a workspace at write time and refused when no workspace can be determined', async () => {
+  const f = await fixture();
+  const scoped = await f.select(await f.login());
+  const a = await linkedEdge(f, scoped);
+  await a.nextOf('cutoff');
+  const db = f.store.tenant(f.tenantId);
+  const at = new Date(f.now()).toISOString();
+  const bound = randomUUID();
+  const root = createHash('sha256').update('usage-attribution').digest('hex');
+  a.send({ type: 'events', id: 'bind', batch: [{ seq: 1, session_id: bound, kind: 'session_start', at, source_offset: 0,
+    payload: { agent: 'codex', agent_version: 'test', model: 'fake', workspace: { root_hash: root, name: 'demo' } } }] });
+  expect(await a.nextOf('events_ack')).toMatchObject({ ack_seq: 1 });
+  const workspace = db.get<{ workspace_id: string }>('SELECT workspace_id FROM agent_sessions WHERE id = ?', [bound])!.workspace_id;
+  expect(workspace).toMatch(/^wsp_[0-9a-f]{32}$/);
+
+  const row = { request_id: 'req_ws', session_id: bound, provider_id: 'prv_test', model: 'fake', model_id: 'mod_test',
+    input_tokens: 5, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0, complete: true, status: 'ok', cost_milli: 3, at };
+  a.send({ type: 'usage', id: 'attributed', batch: [{ ...row, seq: 2 }] });
+  expect(await a.nextOf('events_ack')).toMatchObject({ ack_seq: 2 });
+  expect(db.get('SELECT workspace_id, work_item_id, cave_id FROM usage WHERE seq = 2')).toEqual({
+    workspace_id: workspace, work_item_id: null, cave_id: null });
+
+  // A session without a workspace hint must not be metered blind: the row is
+  // refused so the Edge keeps it and retries once the binding is known.
+  const orphan = randomUUID();
+  a.send({ type: 'events', id: 'orphan-start', batch: [{ seq: 3, session_id: orphan, kind: 'session_start', at, source_offset: 0,
+    payload: { agent: 'codex', agent_version: 'test', model: 'fake' } }] });
+  expect(await a.nextOf('events_ack')).toMatchObject({ ack_seq: 3 });
+  a.send({ type: 'usage', id: 'unattributed', batch: [{ ...row, seq: 4, request_id: 'req_orphan', session_id: orphan }] });
+  expect(await a.next()).toMatchObject({ type: 'ack', ok: false, error: { code: 'invalid', detail: { reason: 'workspace_required' } } });
+  expect(db.get('SELECT count(*) AS n FROM usage WHERE seq = 4')).toEqual({ n: 0 });
+
+  // Usage with no session at all has no possible attribution either.
+  a.send({ type: 'usage', id: 'sessionless', batch: [{ ...row, seq: 5, request_id: 'req_null', session_id: null }] });
+  expect(await a.next()).toMatchObject({ type: 'ack', ok: false, error: { code: 'invalid', detail: { reason: 'workspace_required' } } });
+  expect(db.get('SELECT count(*) AS n FROM usage WHERE seq = 5')).toEqual({ n: 0 });
 });

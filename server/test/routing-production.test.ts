@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { startOneChain } from '../../tests/e2e/routing/one-chain-server';
 import { iso } from '../src/credentials';
 import { configuredRoutePoolDevices } from '../src/route-production';
@@ -53,7 +54,19 @@ test('the runtime cohort parses only explicit tenant and device IDs and boots fr
     const lease = await edge.call({ type: 'lease_request', id: 'request', op_id: 'request' });
     expect(lease).toMatchObject({ type: 'lease', budget_milli: 20_375, config_revision: info.config_revision, projection_id: info.projection_id });
     const route = config.routes.find((item: { deployment_id: string }) => item.deployment_id === info.backup_deployment_id);
-    const item = { seq: 1, request_id: 'req_fixture', session_id: null, lease_id: lease.lease_id, provider_id: route.provider_id,
+    // Usage is only accepted with a workspace attribution (contracts/work-item.md
+    // §2.6), so the fixture session is bound to one before metering.
+    const db = service.store.tenant(info.tenant_id);
+    const sessionId = randomUUID();
+    const workspaceId = 'wsp_' + randomUUID().replaceAll('-', '');
+    await db.write(sql => {
+      sql.run('INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES(?,?,?,?,?)',
+        [workspaceId, info.device_id, info.user_id, 'fixture', null]);
+      sql.run(`INSERT INTO agent_sessions(id,device_id,user_id,agent,agent_version,model,started_at,workspace_id,workspace_source)
+        VALUES(?,?,?,?,?,?,?,?,'edge_root')`,
+        [sessionId, info.device_id, info.user_id, 'codex', 'test', info.model_id, iso(Date.now()), workspaceId]);
+    });
+    const item = { seq: 1, request_id: 'req_fixture', session_id: sessionId, lease_id: lease.lease_id, provider_id: route.provider_id,
       model: info.model_id, model_id: info.model_id, deployment_id: route.deployment_id, deployment_revision: route.deployment_revision,
       rate_version_id: config.rates[0].rate_version_id, config_revision: info.config_revision, projection_id: info.projection_id,
       attempt_id: 'att_fixture', attempts: [{ attempt_id: 'att_fixture', deployment_id: route.deployment_id,
@@ -67,7 +80,6 @@ test('the runtime cohort parses only explicit tenant and device IDs and boots fr
     const renew = { type: 'lease_renew', id: 'settle', op_id: 'settle', lease_id: lease.lease_id, used_milli: 64,
       ...(lease.model_budgets && { model_used_milli: { [info.model_id]: 64 } }), usage_through_seq: 1 };
     expect(await edge.call(renew)).toMatchObject({ settled_lease_id: lease.lease_id });
-    const db = service.store.tenant(info.tenant_id);
     expect(db.get("SELECT count(*) n, sum(amount_milli) amount FROM ledger WHERE kind='settle' AND lease_id=?", [lease.lease_id]))
       .toEqual({ n: 1, amount: 64 });
     const channel = await api(info.backup_channel);

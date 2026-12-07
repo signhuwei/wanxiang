@@ -1381,7 +1381,10 @@ async fn launch(
                         prompt
                     } else {
                         l.cwd = l.cwd.canonicalize().map_err(|_| "无法核验委派工作目录")?;
-                        let workspace = if private_stdin { crate::workspace::Workspace::for_capture(&l.cwd, &ipc.outbox) } else { None };
+                        // Every directory is a workspace, cave or not: without
+                        // a root hash the server cannot attribute the usage the
+                        // delegation is about to produce (contract §2.6).
+                        let workspace = crate::workspace::Workspace::for_capture(&l.cwd, &ipc.outbox);
                         binding.prompt(id, &device, token, workspace.as_ref().map(|w| w.root_hash())).await?
                     };
                     let output = binding.prepare_output()?;

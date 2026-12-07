@@ -40,6 +40,21 @@ export function workspacePayload(kind: string, payload: Record<string, unknown>)
 
 type Location = {id: string; canonical_root_hash: string | null};
 
+// A device-reported root hash is enough to attribute work even when the
+// directory has no cave: the workspace is the location, the cave is only an
+// aggregate (rework-v2 §3.1). Delegations use this before they have any
+// agent_session to carry the binding.
+export function bindDeviceWorkspace(sql: Transaction, device: string, user: string, root: string, name?: string | null) {
+  const known = sql.get<{ workspace_id: string }>(
+    'SELECT workspace_id FROM workspace_locations WHERE device_id=? AND user_id=? AND root_hash=?', [device, user, root]);
+  if (known) return known.workspace_id;
+  const id = 'wsp_' + randomUUID().replaceAll('-', '');
+  sql.run('INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES (?,?,?,?,?)',
+    [id, device, user, name ?? null, root]);
+  sql.run('INSERT INTO workspace_locations(device_id,user_id,root_hash,workspace_id) VALUES (?,?,?,?)', [device, user, root, id]);
+  return id;
+}
+
 export function bindWorkspace(sql: Transaction, device: string, user: string, session: string, kind: string, payload: Record<string, unknown>, mode: 'ingest' | 'backfill' = 'ingest') {
   if (kind !== 'session_start' && kind !== 'session_resume') return;
   const explicit = Object.hasOwn(payload, 'workspace');
