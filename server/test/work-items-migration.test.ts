@@ -97,3 +97,28 @@ test('cave workspace bindings become released location evidence of their work it
     expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
   } finally { db.close(); }
 });
+
+test('an existing cave excerpt becomes a cave-member material with its content intact', () => {
+  const db = new Database(':memory:');
+  const dir = join(import.meta.dir, '../migrations/tenant');
+  const run = (file: string) => db.transaction(() => db.exec(readFileSync(join(dir, file), 'utf8')))();
+  try {
+    db.exec('PRAGMA foreign_keys=ON');
+    readdirSync(dir).filter(f => /^\d+_/.test(f) && Number(f.slice(0, 3)) <= 43).sort().forEach(run);
+    db.exec(`INSERT INTO members(user_id,role,status) VALUES('owner','member','active');
+      INSERT INTO devices(id,user_id,name,os,arch,public_key,token_hash,token_expires_at,status)
+        VALUES('dev_1','owner','laptop','darwin','arm64','pk','tok','2027-01-01','active');
+      INSERT INTO agent_sessions(id,device_id,user_id,agent,agent_version,started_at)
+        VALUES('ses_1','dev_1','owner','codex','1','2026-01-01');
+      INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at,source_session_id,source_seq,excerpt)
+        VALUES('cav_1','owner','Shared excerpt','discussion',1,'2026-01-01','2026-01-01','ses_1',3,'原摘录');`);
+    run('044_materials.sql');
+    expect(db.query('SELECT id,cave_id,owner_id,kind,title,revision,sha256,content FROM materials').all()).toEqual([
+      { id: 'mat_cav_1', cave_id: 'cav_1', owner_id: 'owner', kind: 'excerpt', title: 'Shared excerpt',
+        revision: 1, sha256: null, content: '原摘录' },
+    ]);
+    expect(db.query('SELECT material_id,audience FROM material_audiences').all())
+      .toEqual([{ material_id: 'mat_cav_1', audience: 'cave_members' }]);
+    expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
+  } finally { db.close(); }
+});

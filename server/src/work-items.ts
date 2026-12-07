@@ -397,8 +397,13 @@ export function readiness(store: Store, dataDir: string, sql: Reader, item: Item
       ? (() => { const row = sql.get<{ device_id: string }>('SELECT device_id FROM workspaces WHERE id=?', [item.workspace_id]);
           return row ? { workspace_id: item.workspace_id, device_id: row.device_id, source: 'managed_launch' } : null; })()
       : null;
+  const materials = item.cave_id
+    ? { count: sql.get<{ n: number }>('SELECT count(*) AS n FROM materials WHERE cave_id=?', [item.cave_id])!.n,
+        audiences: sql.all<{ audience: string }>(`SELECT DISTINCT a.audience FROM material_audiences a
+          JOIN materials m ON m.id=a.material_id WHERE m.cave_id=? ORDER BY a.audience`, [item.cave_id]).map(row => row.audience) }
+    : { count: 0, audiences: [] as string[] };
   return { eligible, blocked, budget: { total_milli: total, used_milli: used, by_owner: { [item.owner_id]: used } },
-    materials: { count: 0, audiences: [] as string[] }, location };
+    materials, location };
 }
 
 export function workItemReadinessRoutes(app: Hono, store: Store, opts: ManagementOptions) {

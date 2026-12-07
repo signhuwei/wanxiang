@@ -176,3 +176,45 @@ test('readiness names the fixed blocked reasons for a device-less member and rep
     expect(ready.materials).toEqual({ count: 0, audiences: [] });
   } finally { await f.close(); }
 });
+
+test('materials separate the private stash from shared material and audit every read', async () => {
+  const f = await fixture();
+  try {
+    const worker = await f.member('worker');
+    const stranger = await f.member('stranger');
+    await f.grant();
+    await f.db().write(sql => {
+      sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at)
+        VALUES('cav_m',?,'Materials','discussion',1,'2026-01-01','2026-01-01')`, [f.ownerId]);
+      sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_m',?,'creator','2026-01-01','2026-01-01')", [f.ownerId]);
+      sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_m',?,'member','2026-01-01','2026-01-01')", [worker.id]);
+    });
+    const privateNote = await f.call('materials', 201, f.owner, { kind: 'note', title: '我的宝地', content: '私人草稿' });
+    // Private material: only the owner sees it, and a denied read looks missing.
+    expect((await f.call(`materials/${privateNote.id}`, 200, f.owner)).content).toBe('私人草稿');
+    await f.call(`materials/${privateNote.id}`, 404, worker.token);
+    await f.call('materials', 422, f.owner, { kind: 'note', title: 'T', content: 'x', audience: 'everyone' });
+
+    const shared = await f.call('materials', 201, f.owner, { kind: 'note', title: '公共材料', content: '共享内容',
+      cave_id: 'cav_m', audience: 'cave_members' });
+    expect((await f.call(`materials/${shared.id}?purpose=readiness`, 200, worker.token)).content).toBe('共享内容');
+    await f.call(`materials/${shared.id}`, 404, stranger.token);
+
+    const explicit = await f.call('materials', 201, f.owner, { kind: 'note', title: '定向材料', content: '只给陌生人',
+      cave_id: 'cav_m', audience: 'explicit', readers: [stranger.id] });
+    await f.call(`materials/${explicit.id}`, 404, worker.token);
+    expect((await f.call(`materials/${explicit.id}`, 200, stranger.token)).content).toBe('只给陌生人');
+    await f.call('materials', 422, f.owner, { kind: 'note', title: 'T', content: 'x', cave_id: 'cav_m',
+      audience: 'explicit', readers: [] });
+
+    const audits = f.db().all<{ actor: string }>(`SELECT actor FROM audit WHERE action='material.read' ORDER BY at,rowid`);
+    expect(audits.map(row => row.actor)).toEqual([f.ownerId, worker.id, stranger.id].sort((a, b) => {
+      const order = [f.ownerId, worker.id, stranger.id];
+      return order.indexOf(a) - order.indexOf(b);
+    }));
+    // Readiness reports the cave's material inventory.
+    const item = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, cave_id: 'cav_m', title: 'T' });
+    expect((await f.call(`${base}/${item.id}/readiness`, 200, f.owner)).materials)
+      .toEqual({ count: 2, audiences: ['cave_members', 'explicit'] });
+  } finally { await f.close(); }
+});
