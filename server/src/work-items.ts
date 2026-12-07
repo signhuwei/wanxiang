@@ -303,7 +303,15 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
         }
         if (rule.by === 'either' && item.owner_id !== userId && !executes(sql, item, userId)) throw new ApiError('forbidden');
         applyTransition(sql, store, opts, { item, action, body, user: userId, at: timestamp });
-        return op.complete(sql, { status: 200, payload: detail(sql, store, findItem(sql, item.id), userId) });
+        const payload = detail(sql, store, findItem(sql, item.id), userId) as Record<string, unknown>;
+        if (action === 'start') {
+          // The launch receipt carries the work item into the delegation bind,
+          // where usage attribution picks it up (contracts/work-item.md §2.6).
+          const claim = activeClaim(sql, item.id);
+          payload.launch = { work_item_id: item.id,
+            ...(claim && { workspace_id: claim.workspace_id, device_id: claim.device_id }) };
+        }
+        return op.complete(sql, { status: 200, payload });
       });
     };
   }

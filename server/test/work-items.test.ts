@@ -101,7 +101,8 @@ test('a work item moves through draft, submitted, claimed, running, returned and
     await f.call(`${base}/${created.id}/deliver`, 404, stranger.token, { revision: 3, content: 'x' });
     const running = await f.call(`${base}/${created.id}/start`, 200, worker.token, { revision: 3 });
     expect(running).toMatchObject({ status: 'running', revision: 4,
-      location: { workspace_id: workspaceId, source: 'managed_launch' } });
+      location: { workspace_id: workspaceId, source: 'managed_launch' },
+      launch: { work_item_id: created.id, workspace_id: workspaceId, device_id: 'dev_w' } });
     const delivered = await f.call(`${base}/${created.id}/deliver`, 200, worker.token, { revision: 4, content: '计算过程' });
     expect(delivered).toMatchObject({ status: 'returned', revision: 5 });
     expect(delivered.deliveries).toHaveLength(1);

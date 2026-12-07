@@ -16,7 +16,8 @@ type Reader = Pick<Transaction, 'get' | 'all'>;
 type Work = { id: string; issuer_id: string; assignee_id: string; status: string; revision: number;
   title: string; description: string; both_active: number; cave_id: string | null };
 type Grant = { id: string; task_id: string|null; self_request_id:string|null; agent: string; budget_milli: number; device_id: string | null;
-  session_id: string | null; native_session_id: string | null; workspace_id: string | null; created_at: string; stopped_at: string | null };
+  session_id: string | null; native_session_id: string | null; workspace_id: string | null; work_item_id: string | null;
+  created_at: string; stopped_at: string | null };
 type Amounts = { used_milli: number; reserved_milli: number };
 const base = '/v1/member-tasks/:id/delegations';
 const deviceBase = '/v1/edge/task-delegations/:id';
@@ -217,17 +218,31 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
             if (grant.workspace_id && grant.workspace_id !== bound) throw new ApiError('forbidden',{ reason: 'workspace_mismatch' });
             workspace = grant.workspace_id ?? bound;
           }
+          const workItem = body.work_item_id === undefined ? null : field(body.work_item_id, 'work_item_id');
+          if (workItem) {
+            const item = sql.get<{ owner_id: string; executor_id: string | null; cave_id: string | null }>(
+              'SELECT owner_id,executor_id,cave_id FROM work_items WHERE id=?', [workItem]);
+            if (!item) throw new ApiError('not_found');
+            const claim = sql.get<{ user_id: string }>(
+              'SELECT user_id FROM work_item_locations WHERE work_item_id=? AND released_at IS NULL', [workItem]);
+            if (item.owner_id !== user && item.executor_id !== user && claim?.user_id !== user) throw new ApiError('forbidden');
+            if (task.cave_id && item.cave_id !== task.cave_id) throw new ApiError('forbidden', { reason: 'work_item_cave_mismatch' });
+            if (grant.work_item_id && grant.work_item_id !== workItem) throw new ApiError('forbidden', { reason: 'work_item_mismatch' });
+          }
           if (!grant.device_id) {
             if (sql.get('SELECT 1 FROM task_delegations WHERE device_id=? AND session_id=?',[device,sid])) throw new ApiError('conflict');
-            sql.run('UPDATE task_delegations SET device_id=?,session_id=?,workspace_id=? WHERE id=?',[device,sid,workspace,grant.id]);
+            sql.run('UPDATE task_delegations SET device_id=?,session_id=?,workspace_id=?,work_item_id=? WHERE id=?',
+              [device,sid,workspace,workItem,grant.id]);
             if (self) {
               sql.run('UPDATE lntn_self_requests SET revision=revision+1,updated_at=?,launch_attempt=? WHERE id=?',[iso(at),field(body.attempt_id,'attempt_id'),self.id]);
               sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
                 ['aud_'+ulid(),user,'lntn.self.bound',self.id,JSON.stringify({delegation_id:grant.id,workspace_id:workspace}),iso(at)]);
             }
           }
+          const boundItem = grant.work_item_id ?? workItem;
           return c.json({id:grant.id,...(self ? {self_request_id:task.id} : {task_id:task.id}),title:task.title,description:task.description,
-            session_id:sid,agent:grant.agent,device_id:device,...(workspace && task.cave_id && { workspace_id: workspace,
+            session_id:sid,agent:grant.agent,device_id:device,...(boundItem && {work_item_id:boundItem}),
+            ...(workspace && task.cave_id && { workspace_id: workspace,
               cave: readCaveContext(sql,task.cave_id,user,iso(at),{ purpose:'delegation.bind',delegation_id:grant.id }) })});
         }
         if (!grant.device_id) throw new ApiError('forbidden');

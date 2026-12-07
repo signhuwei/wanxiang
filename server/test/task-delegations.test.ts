@@ -41,6 +41,11 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     await enableLntnPackage(app,tenantId,platform.data.token,{'access.models':['mod_a'],'lease.budget':1000});
     const assigned = await request('/member-tasks',issuer.token,{title:'检查三份凭据',assignee_id:worker.id,description:'返回合计'});
     expect(assigned.status).toBe(201);
+    // The work item shares the migrated task id; the delegation carries it from
+    // the launch receipt so usage is attributed to the work item (§2.6).
+    await db.write(sql => sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,title,body,status,created_at,updated_at)
+      VALUES(?,?,'member',?,'检查三份凭据','返回合计','running',?,?)`,
+      [assigned.data.id,issuer.id,worker.id,new Date().toISOString(),new Date().toISOString()]));
     const task = '/member-tasks/'+assigned.data.id;
     const claimed = await request(task+'/claim',worker.token,{revision:1});
     const grants = task+'/delegations';
@@ -58,8 +63,11 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     // A cave-less delegation still runs in a workspace; the root hash is what
     // makes its usage attributable (contracts/work-item.md §2.6).
     expect((await request(edge+'/bind',device.device_token,{session_id,agent:'codex'})).status).toBe(403);
-    const bound = await request(edge+'/bind',device.device_token,{session_id,agent:'codex',root_hash});
-    expect(bound.data).toMatchObject({id,device_id:device.device_id,title:assigned.data.title,description:'返回合计',session_id});
+    expect((await request(edge+'/bind',device.device_token,{session_id,agent:'codex',root_hash,work_item_id:'wi_missing'})).status).toBe(404);
+    const bound = await request(edge+'/bind',device.device_token,
+      {session_id,agent:'codex',root_hash,work_item_id:assigned.data.id});
+    expect(bound.data).toMatchObject({id,device_id:device.device_id,title:assigned.data.title,description:'返回合计',session_id,
+      work_item_id:assigned.data.id});
     expect((await request(edge+'/bind',wrong.device_token,{session_id,agent:'codex',root_hash})).status).toBe(403);
     ws=connectDeviceSocket(app.server.url.href.replace(/^http:/,'ws:')+'v1/edge/ws',device.device_token);
     await ws.hello({capabilities:[]});
@@ -94,6 +102,8 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
       input_tokens:22,output_tokens:3,cache_read_tokens:0,cache_write_tokens:0,cost_milli:25};
     ws.send({type:'usage',id:'complete',batch:[usage]});
     expect(await ws.nextOf('events_ack')).toMatchObject({ack_seq:1});
+    expect(db.get('SELECT work_item_id,cave_id FROM usage WHERE request_id=?',[first]))
+      .toEqual({work_item_id:assigned.data.id,cave_id:null});
     ws.send({type:'usage',id:'unknown',batch:[{...usage,seq:2,request_id:'req_unknown',complete:false,cost_milli:3,status:'client_cancelled'}]});
     expect(await ws.nextOf('events_ack')).toMatchObject({ack_seq:2});
     ws.send({type:'usage',id:'replay',batch:[usage]});

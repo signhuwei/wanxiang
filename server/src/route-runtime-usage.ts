@@ -9,7 +9,7 @@ import type { QuoteItem } from './procurement';
 import { digest, routeId, strictObject } from './routing-http';
 import { procurementCostCnyMicro, salesCostMilli, type ProcurementPrice, type RoutingSalesRates, type RoutingTokenUsage } from './routing-money';
 import type { Store, Transaction } from './store';
-import { usageWorkspace } from './usage-attribution';
+import { usageAttribution } from './usage-attribution';
 
 export type RouteProcurementCharge = {
   tenant_id: string; device_id: string; request_id: string; attempt_id: string;
@@ -172,12 +172,13 @@ function persistReceipt(store: Store, sql: Transaction, tenant: string, device: 
   const charge = frozenProcurement(store, tenant, device, row, rate, route.pool_revision);
   // Same rule as the legacy path: no attribution, no write. The Edge keeps the
   // receipt and retries once the session binding is known.
-  const workspaceId = usageWorkspace(sql, device, row.session);
-  if (!workspaceId) throw refused('workspace_required');
+  const attribution = usageAttribution(sql, device, row.session);
+  if (!attribution) throw refused('workspace_required');
   sql.run(`INSERT INTO usage(device_id,seq,request_id,session_id,lease_id,provider_id,model_id,model,input_tokens,output_tokens,
     cache_read_tokens,cache_write_tokens,cost_milli,status,at,complete,settlement_status,workspace_id,work_item_id,cave_id)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'ok',?,1,'pending',?,NULL,NULL)`, [device, row.seq, row.request, row.session, row.lease,
-    row.provider, row.modelId, row.model, row.input, row.output, row.cacheRead, row.cacheWrite, cost, row.at, workspaceId]);
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'ok',?,1,'pending',?,?,?)`, [device, row.seq, row.request, row.session, row.lease,
+    row.provider, row.modelId, row.model, row.input, row.output, row.cacheRead, row.cacheWrite, cost, row.at,
+    attribution.workspace_id, attribution.work_item_id, attribution.cave_id]);
   sql.run(`INSERT INTO route_runtime_usage(device_id,seq,request_id,attempt_id,projection_id,config_revision,pool_revision,
     deployment_id,deployment_revision,rate_version_id,digest,procurement_json,procurement_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [device, row.seq, row.request, row.attemptId, snapshot.projection_id, row.configRevision, route.pool_revision,
