@@ -1235,6 +1235,13 @@ export const openapi = {
       } }, 401: status[401], 403: status[403], 404: error('成员不存在或不在可见范围内'), 422: status[422] } } },
     '/v1/observe/workspaces': { get: listOf(object({ id: observedWorkspaceId, display_name: text, device_id: nullableText,
       session_count: sequence, last_active_at: timestamp, actions }), sessionFilters) },
+    '/v1/observe/project-cost': { get: listOf(object({ id: text, cost_milli: sequence, input_tokens: sequence,
+      output_tokens: sequence, cache_read_tokens: sequence, cache_write_tokens: sequence, pending_usage_count: sequence,
+      last_usage_at: timestamp, actions }), [
+      { name: 'scope', in: 'query', required: true, schema: { type: 'string', enum: ['owner', 'cave', 'workspace'] } },
+      { name: 'id', in: 'query', schema: text }, { name: 'device_id', in: 'query', schema: text },
+      { name: 'started_from', in: 'query', schema: timestamp }, { name: 'started_to', in: 'query', schema: timestamp },
+    ]) },
     '/v1/observe/sessions/{id}/workspace-options': { get: { ...workspaceOptions,
       responses: { ...workspaceOptions.responses, 404: error('会话不存在或不属于本人') } } },
     '/v1/observe/sessions/{id}/workspace': { put: {

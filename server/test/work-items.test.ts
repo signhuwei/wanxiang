@@ -219,3 +219,39 @@ test('materials separate the private stash from shared material and audit every 
       .toEqual({ count: 2, audiences: ['cave_members', 'explicit'] });
   } finally { await f.close(); }
 });
+
+test('project cost slices owner, cave and workspace from the written attribution', async () => {
+  const f = await fixture();
+  try {
+    const worker = await f.member('worker');
+    const stranger = await f.member('stranger');
+    await f.grant();
+    const { workspaceId } = await f.device(worker.id, 'w');
+    await f.db().write(sql => {
+      sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at)
+        VALUES('cav_c',?,'Cost','discussion',1,'2026-01-01','2026-01-01')`, [f.ownerId]);
+      sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_c',?,'creator','2026-01-01','2026-01-01')", [f.ownerId]);
+      sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_c',?,'member','2026-01-01','2026-01-01')", [worker.id]);
+      sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,cave_id,title,body,status,created_at,updated_at)
+        VALUES('wi_cost',?,'member',?,'cav_c','T','B','running','2026-01-01','2026-01-01')`, [f.ownerId, worker.id]);
+      for (const [seq, cost] of [[1, 7], [2, 11]] as const) {
+        sql.run(`INSERT INTO usage(device_id,seq,request_id,session_id,lease_id,provider_id,model_id,model,input_tokens,output_tokens,
+          cache_read_tokens,cache_write_tokens,cost_milli,status,at,complete,settlement_status,workspace_id,work_item_id,cave_id)
+          VALUES('dev_w',?,'r${seq}',NULL,NULL,NULL,'m','m',10,5,0,0,?,'ok','2026-01-03T00:00:0${seq}.000Z',1,'pending',?, 'wi_cost','cav_c')`,
+          [seq, cost, workspaceId]);
+      }
+    });
+    const owner = await f.call('observe/project-cost?scope=owner', 200, f.owner);
+    expect(owner.scope).toBe('owner');
+    expect(owner.items).toEqual([{ id: f.ownerId, cost_milli: 18, input_tokens: 20, output_tokens: 10,
+      cache_read_tokens: 0, cache_write_tokens: 0, pending_usage_count: 2, last_usage_at: '2026-01-03T00:00:02.000Z', actions: ['read'] }]);
+    const cave = await f.call('observe/project-cost?scope=cave', 200, worker.token);
+    expect(cave.items.map((row: { id: string; cost_milli: number }) => [row.id, row.cost_milli])).toEqual([['cav_c', 18]]);
+    expect((await f.call('observe/project-cost?scope=cave', 200, stranger.token)).items).toEqual([]);
+    const workspace = await f.call(`observe/project-cost?scope=workspace&id=${workspaceId}`, 200, worker.token);
+    expect(workspace.items.map((row: { id: string; cost_milli: number }) => [row.id, row.cost_milli])).toEqual([[workspaceId, 18]]);
+    // The owner slice is scoped to the member's own work; a stranger sees none.
+    expect((await f.call('observe/project-cost?scope=owner', 200, stranger.token)).items).toEqual([]);
+    await f.call('observe/project-cost', 422, f.owner);
+  } finally { await f.close(); }
+});

@@ -194,6 +194,57 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
     return c.json(p.page(rows.map(row => ({ ...row, actions: readable })), n));
   });
 
+  // The project ledger is a derived, possibly overlapping view of usage
+  // (contracts/work-item.md §2.7). It is not the platform account: each slice
+  // says which dimension it aggregates, and the same upstream cost may appear
+  // in more than one slice.
+  app.get('/v1/observe/project-cost', (c) => {
+    const { db, scope: permissionScope } = reader(c);
+    const slice = enumField(c.req.query('scope'), 'scope', ['owner', 'cave', 'workspace'] as const);
+    const p = pagination(c);
+    const clauses = ['WHERE 1'];
+    const params: string[] = [];
+    let from = 'FROM usage u';
+    if (slice === 'owner') {
+      from += ' JOIN work_items wi ON wi.id = u.work_item_id';
+      clauses.push('AND u.work_item_id IS NOT NULL');
+      const own = scoped(permissionScope, 'wi.owner_id');
+      clauses.push(own.sql); params.push(...own.params);
+    } else if (slice === 'cave') {
+      clauses.push('AND u.cave_id IS NOT NULL');
+      if (permissionScope.self !== null) {
+        clauses.push(`AND u.cave_id IN (SELECT cave_id FROM cave_members WHERE user_id=? AND status IN ('creator','member'))`);
+        params.push(permissionScope.self);
+      } else if (permissionScope.group !== null) {
+        clauses.push(`AND u.cave_id IN (SELECT id FROM caves WHERE creator_id IN (SELECT user_id FROM members WHERE ${groupFilter}))`);
+        params.push(permissionScope.group);
+      }
+    } else {
+      from += ' JOIN workspaces w ON w.id = u.workspace_id';
+      const own = scoped(permissionScope, 'w.user_id');
+      clauses.push(own.sql); params.push(...own.params);
+    }
+    const onlyId = c.req.query('id');
+    const column = slice === 'owner' ? 'wi.owner_id' : slice === 'cave' ? 'u.cave_id' : 'u.workspace_id';
+    if (onlyId !== undefined) { clauses.push(`AND ${column} = ?`); params.push(field(onlyId, 'id')); }
+    const device = c.req.query('device_id');
+    if (device !== undefined) { clauses.push('AND u.device_id = ?'); params.push(field(device, 'device_id')); }
+    const fromAt = c.req.query('started_from'), toAt = c.req.query('started_to');
+    if (fromAt !== undefined) { clauses.push('AND u.at >= ?'); params.push(utcTime(fromAt, 'started_from')); }
+    if (toAt !== undefined) { clauses.push('AND u.at < ?'); params.push(utcTime(toAt, 'started_to')); }
+    const source = `${from} ${clauses.join(' ')}`;
+    const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM (SELECT ${column} AS id ${source} GROUP BY ${column})`, params)!;
+    const rows = db.all<{ id: string; cost_milli: number; input_tokens: number; output_tokens: number;
+      cache_read_tokens: number; cache_write_tokens: number; pending_usage_count: number; last_usage_at: string }>(
+      `SELECT ${column} AS id, total(u.cost_milli) AS cost_milli,
+        total(u.input_tokens) AS input_tokens, total(u.output_tokens) AS output_tokens,
+        total(u.cache_read_tokens) AS cache_read_tokens, total(u.cache_write_tokens) AS cache_write_tokens,
+        count(CASE WHEN u.settlement_status IN ('pending','unverified') THEN 1 END) AS pending_usage_count,
+        max(u.at) AS last_usage_at
+        ${source} GROUP BY ${column} ORDER BY last_usage_at DESC, id LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
+    return c.json({ scope: slice, ...p.page(rows.map(row => ({ ...row, actions: readable })), n) });
+  });
+
   app.get('/v1/observe/sessions', (c) => {
     const actor = reader(c);
     const { db, scope: permissionScope } = actor;
