@@ -1,0 +1,178 @@
+import { expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MemoryPresence } from '../src/presence';
+import { seedTenant } from '../src/seed';
+import { createServer } from '../src/server';
+import { enableLntnPackage } from './cave-package-fixture';
+import { seedWorkMember } from './member-work-fixture';
+
+async function fixture() {
+  const dataDir = await mkdtemp(join(tmpdir(), 'onex-work-items-'));
+  const codes = new Map<string, string>();
+  const opts = { dataDir, hostname: '127.0.0.1', port: 0, tenantCacheSize: 3, heartbeatMs: 15000,
+    codeSecret: crypto.randomUUID(), commit: 'work-items-test',
+    deliverCode: (target: string, code: string) => { codes.set(target, code); } };
+  const app = await createServer({ ...opts, presence: new MemoryPresence() });
+  async function call(path: string, status: number, token?: string, body?: object, key?: string, method?: string) {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    if (key !== '') headers.set('Idempotency-Key', key ?? crypto.randomUUID());
+    if (token) headers.set('Authorization', 'Bearer ' + token);
+    const response = await fetch(new URL('/v1/' + path, app.server.url), {
+      method: method ?? (body ? 'POST' : 'GET'), headers, body: body && JSON.stringify(body),
+    });
+    const result = await response.json() as any;
+    expect(response.status, path + ' ' + JSON.stringify(result)).toBe(status);
+    return result;
+  }
+  try {
+    const target = 'owner@items.test';
+    const { tenantId, userId: ownerId } = await seedTenant(app.store, { target, platformAdmin: true });
+    await call('auth/code', 202, undefined, { target });
+    const { token: platform } = await call('auth/login', 200, undefined, { target, code: codes.get(target), kind: 'web' });
+    const { token: owner } = await call('auth/select-tenant', 200, platform, { tenant_id: tenantId });
+    async function member(username: string) {
+      const account = await seedWorkMember(app.store, tenantId, username);
+      const { token } = await call('auth/password-login', 200, undefined,
+        { tenant: tenantId, username, password: account.password, kind: 'web' });
+      return { id: account.id, token: token as string };
+    }
+    async function grant() { await enableLntnPackage(app, tenantId, platform as string); }
+    const db = () => app.store.tenant(tenantId);
+    async function device(user: string, name: string, { active = true } = {}) {
+      const id = 'dev_' + name, workspace = 'wsp_' + name;
+      await db().write(sql => {
+        sql.run(`INSERT INTO devices(id,user_id,name,os,arch,public_key,token_hash,token_expires_at,status,last_seen_at)
+          VALUES(?,?,?,'darwin','arm64','pk',?,'2099-01-01T00:00:00.000Z',?,?)`,
+          [id, user, name, 'tok_' + name, active ? 'active' : 'revoked', '2026-01-01T00:00:00.000Z']);
+        sql.run(`INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES(?,?,?,?,NULL)`,
+          [workspace, id, user, name]);
+      });
+      return { deviceId: id, workspaceId: workspace };
+    }
+    return { app, close: () => app.close().then(() => rm(dataDir, { recursive: true, force: true })),
+      call, member, owner: owner as string, ownerId, grant, db, device, tenantId };
+  } catch (error) {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+const base = 'work-items';
+
+test('a work item moves through draft, submitted, claimed, running, returned and accepted with revisions', async () => {
+  const f = await fixture();
+  try {
+    const worker = await f.member('worker');
+    const stranger = await f.member('stranger');
+    await f.grant();
+    const { workspaceId } = await f.device(worker.id, 'w');
+
+    const key = crypto.randomUUID();
+    const created = await f.call(base, 201, f.owner, {
+      executor_kind: 'member', executor_id: worker.id, title: '成本复核', body: '请提交计算过程',
+    }, key);
+    expect(created.id).toMatch(/^wi_/);
+    expect(created).toMatchObject({ status: 'draft', revision: 1,
+      owner_id: expect.any(String), executor_id: worker.id, actions: ['read', 'submit', 'cancel', 'update'] });
+    // The same idempotency key returns the stored result; a changed body conflicts.
+    const replay = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id,
+      title: '成本复核', body: '请提交计算过程' }, key);
+    expect(replay.id).toBe(created.id);
+    await f.call(base, 409, f.owner, { executor_kind: 'member', executor_id: worker.id,
+      title: '换了标题', body: '请提交计算过程' }, key);
+    await f.call(base, 422, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'x' }, '');
+
+    // Readiness is the pre-dispatch roll call: worker is eligible, nobody blocked.
+    const ready = await f.call(`${base}/${created.id}/readiness`, 200, f.owner);
+    expect(ready.eligible).toEqual([{ user_id: worker.id, agent_role: null, device_id: 'dev_w' }]);
+    expect(ready.blocked).toEqual([]);
+
+    expect((await f.call(`${base}/${created.id}`, 404, stranger.token)).error).toBeDefined();
+    const submitted = await f.call(`${base}/${created.id}/submit`, 200, f.owner, { revision: 1 });
+    expect(submitted).toMatchObject({ status: 'submitted', revision: 2 });
+    await f.call(`${base}/${created.id}/claim`, 409, worker.token, { revision: 1, workspace_id: workspaceId });
+    const claimed = await f.call(`${base}/${created.id}/claim`, 200, worker.token, { revision: 2, workspace_id: workspaceId });
+    expect(claimed).toMatchObject({ status: 'claimed', revision: 3,
+      location: { workspace_id: workspaceId, device_id: 'dev_w', source: 'manual' } });
+    // One active claim only.
+    await f.call(`${base}/${created.id}/deliver`, 404, stranger.token, { revision: 3, content: 'x' });
+    const running = await f.call(`${base}/${created.id}/start`, 200, worker.token, { revision: 3 });
+    expect(running).toMatchObject({ status: 'running', revision: 4,
+      location: { workspace_id: workspaceId, source: 'managed_launch' } });
+    const delivered = await f.call(`${base}/${created.id}/deliver`, 200, worker.token, { revision: 4, content: '计算过程' });
+    expect(delivered).toMatchObject({ status: 'returned', revision: 5 });
+    expect(delivered.deliveries).toHaveLength(1);
+    expect(delivered.deliveries[0]).toMatchObject({ version: 1, content: '计算过程' });
+    await f.call(`${base}/${created.id}/accept`, 422, f.owner, { revision: 5 });
+    const accepted = await f.call(`${base}/${created.id}/accept`, 200, f.owner, { revision: 5, delivery_version: 1 });
+    expect(accepted).toMatchObject({ status: 'accepted', revision: 6,
+      receipt: { version: 1, accepted_by: expect.any(String) } });
+    // Revision is the optimistic lock: stale requests are refused, never applied.
+    await f.call(`${base}/${created.id}/accept`, 409, f.owner, { revision: 5, delivery_version: 1 });
+
+    const inbox = await f.call(`${base}?box=assigned`, 200, worker.token);
+    expect(inbox.items.map((item: { id: string }) => item.id)).toEqual([created.id]);
+    expect((await f.call(`${base}?box=owned`, 200, f.owner)).items.map((item: { id: string }) => item.id)).toEqual([created.id]);
+
+    // A stranger sees neither the item nor the list entry.
+    await f.call(`${base}/${created.id}`, 404, stranger.token);
+    expect((await f.call(`${base}?box=owned`, 200, stranger.token)).items).toEqual([]);
+  } finally { await f.close(); }
+});
+
+test('open work in a cave is claimable by a member, can wait in blocked, and nests up to three levels', async () => {
+  const f = await fixture();
+  try {
+    const worker = await f.member('worker');
+    await f.grant();
+    const { workspaceId } = await f.device(worker.id, 'w');
+    await f.db().write(sql => {
+      sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at)
+        VALUES('cav_1',?,'Team','discussion',1,'2026-01-01','2026-01-01')`, [f.ownerId]);
+      sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_1',?,'creator','2026-01-01','2026-01-01')", [f.ownerId]);
+      sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_1',?,'member','2026-01-01','2026-01-01')", [worker.id]);
+    });
+    const item = await f.call(base, 201, f.owner, { executor_kind: 'open', cave_id: 'cav_1', title: '公开任务', body: '' });
+    const ready = await f.call(`${base}/${item.id}/readiness`, 200, f.owner);
+    expect(ready.eligible.map((row: { user_id: string }) => row.user_id).sort()).toEqual([worker.id].sort());
+    expect(ready.location).toBeNull();
+    await f.call(`${base}/${item.id}/submit`, 200, f.owner, { revision: 1 });
+    const claimed = await f.call(`${base}/${item.id}/claim`, 200, worker.token, { revision: 2, workspace_id: workspaceId });
+    expect(claimed.actions).toContain('block');
+    await f.call(`${base}/${item.id}/block`, 422, worker.token, { revision: 3, reason: 'not_a_reason' });
+    const blocked = await f.call(`${base}/${item.id}/block`, 200, worker.token, { revision: 3, reason: 'material_pending' });
+    expect(blocked).toMatchObject({ status: 'blocked', blocked_reason: 'material_pending', revision: 4 });
+    const resumed = await f.call(`${base}/${item.id}/resume`, 200, worker.token, { revision: 4 });
+    expect(resumed).toMatchObject({ status: 'running', revision: 5 });
+    expect(resumed.blocked_reason).toBeUndefined();
+
+    // Shared box: another cave member sees items they neither own nor execute.
+    const other = await f.member('other');
+    await f.db().write(sql => sql.run(
+      "INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_1',?,'member','2026-01-01','2026-01-01')", [other.id]));
+    expect((await f.call(`${base}?box=shared`, 200, other.token)).items.map((row: { id: string }) => row.id)).toEqual([item.id]);
+
+    const parent = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'L1' });
+    const child = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'L2', parent_id: parent.id });
+    const grandchild = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'L3', parent_id: child.id });
+    await f.call(base, 422, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'L4', parent_id: grandchild.id });
+  } finally { await f.close(); }
+});
+
+test('readiness names the fixed blocked reasons for a device-less member and reports budget', async () => {
+  const f = await fixture();
+  try {
+    const worker = await f.member('worker');
+    await f.grant();
+    const offline = await f.device(worker.id, 'off', { active: false });
+    const item = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'T' });
+    const ready = await f.call(`${base}/${item.id}/readiness`, 200, f.owner);
+    expect(offline.deviceId).toBe('dev_off');
+    expect(ready.blocked).toEqual([{ user_id: worker.id, reason: 'device_offline' }]);
+    expect(ready.budget).toEqual({ total_milli: 0, used_milli: 0, by_owner: { [f.ownerId]: 0 } });
+    expect(ready.materials).toEqual({ count: 0, audiences: [] });
+  } finally { await f.close(); }
+});

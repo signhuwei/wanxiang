@@ -12,7 +12,7 @@ import { taskDelegationRoutes } from './task-delegations';
 import { selfRequestRoutes } from './lntn/self-requests';
 import { lntnDraftRoutes } from './lntn/drafts';
 import { memberTaskRoutes } from './member-tasks';
-import { caveRoutes } from './caves';
+import { workItemReadinessRoutes, workItemRoutes } from './work-items';import { caveRoutes } from './caves';
 import { directoryRoutes } from './lntn/directories';
 import { gngnRoutes } from './lntn/gngn';
 import { caveCreationRuleRoutes } from './cave-creation-rule';
@@ -160,6 +160,8 @@ export async function createServer(opts: Options) {
     lntnDraftRoutes(app, store, management);
     selfRequestRoutes(app, store, management);
     memberTaskRoutes(app, store, management);
+    workItemRoutes(app, store, management);
+    workItemReadinessRoutes(app, store, management);
     caveRoutes(app, store, management);
     directoryRoutes(app, store, management, opts.presence);
     gngnRoutes(app, store, management);

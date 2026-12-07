@@ -1,0 +1,410 @@
+import type { Context, Hono } from 'hono';
+import { ulid } from 'ulid';
+import { ApiError, field, invalid, json, operation } from './api';
+import { quotaBinding } from './billing';
+import { hasLntnPackage, requireTaskCave } from './cave-package';
+import { hash, iso } from './credentials';
+import { enumField, expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
+import { taskText } from './member-tasks';
+import type { Store, Transaction } from './store';
+
+type Reader = Pick<Transaction, 'all' | 'get'>;
+type Status = 'draft' | 'submitted' | 'claimed' | 'running' | 'returned' | 'accepted' | 'blocked' | 'cancelled';
+type Kind = 'member' | 'member_agent' | 'open';
+type Item = {
+  id: string; owner_id: string; executor_kind: Kind; executor_id: string | null; agent_role: string | null;
+  cave_id: string | null; parent_id: string | null; workspace_id: string | null; title: string; body: string;
+  status: Status; revision: number; created_at: string; updated_at: string;
+};
+type Delivery = { version: number; content: string; sha256: string; created_at: string; return_reason: string | null };
+type Location = { workspace_id: string; device_id: string; user_id: string; root_hash: string | null;
+  claimed_at: string; released_at: string | null; evidence: string };
+
+const columns = 'id,owner_id,executor_kind,executor_id,agent_role,cave_id,parent_id,workspace_id,title,body,status,revision,created_at,updated_at';
+const statuses = ['draft','submitted','claimed','running','returned','accepted','blocked','cancelled'] as const;
+// Readiness reasons are a fixed vocabulary (contracts/work-item.md §5.1).
+const blockReasons = ['no_package','device_offline','no_workspace','no_agent_release','material_pending','budget_pending'] as const;
+
+const transitions = {
+  submit:  { from: ['draft'], by: 'owner', to: 'submitted' },
+  claim:   { from: ['submitted'], by: 'executor', to: 'claimed' },
+  release: { from: ['claimed'], by: 'executor', to: 'submitted' },
+  start:   { from: ['claimed'], by: 'executor', to: 'running' },
+  deliver: { from: ['running'], by: 'executor', to: 'returned' },
+  accept:  { from: ['returned'], by: 'owner', to: 'accepted' },
+  block:   { from: ['claimed','running'], by: 'either', to: 'blocked' },
+  resume:  { from: ['blocked'], by: 'either', to: 'running' },
+  cancel:  { from: ['draft','submitted'], by: 'owner', to: 'cancelled' },
+} as const satisfies Record<string, { from: readonly Status[]; by: 'owner' | 'executor' | 'either'; to: Status }>;
+type Action = keyof typeof transitions;
+
+function findItem(sql: Reader, id: string): Item {
+  const item = sql.get<Item>(`SELECT ${columns} FROM work_items WHERE id=?`, [id]);
+  if (!item) throw new ApiError('not_found');
+  return item;
+}
+
+function isCaveMember(sql: Reader, cave: string, user: string) {
+  return !!sql.get("SELECT 1 FROM cave_members WHERE cave_id=? AND user_id=? AND status IN ('creator','member')", [cave,user]);
+}
+
+// Owner, assigned executor, or any member of the cave the item belongs to may
+// read it. An open item without a cave is visible to its owner only.
+function canRead(sql: Reader, item: Item, user: string) {
+  return item.owner_id === user || item.executor_id === user ||
+    (!!item.cave_id && isCaveMember(sql, item.cave_id, user));
+}
+
+function findVisible(sql: Reader, id: string, user: string) {
+  const item = findItem(sql, id);
+  if (!canRead(sql, item, user)) throw new ApiError('not_found');
+  return item;
+}
+
+function activeClaim(sql: Reader, id: string) {
+  return sql.get<Location>(`SELECT workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence
+    FROM work_item_locations WHERE work_item_id=? AND released_at IS NULL`, [id]);
+}
+
+// For `open` items the executor is whoever holds the active claim; for a bound
+// executor it is the member themself. Before a claim, any cave member may take
+// an open item.
+function executes(sql: Reader, item: Item, user: string) {
+  if (item.executor_id) return item.executor_id === user;
+  return activeClaim(sql, item.id)?.user_id === user;
+}
+
+function mayClaim(sql: Reader, item: Item, user: string) {
+  if (item.executor_id) return item.executor_id === user;
+  return !!item.cave_id && isCaveMember(sql, item.cave_id, user);
+}
+
+function actionsFor(sql: Reader, item: Item, user: string) {
+  const actions = ['read'];
+  const members = sql.get<{ owner_active: number; executor_active: number }>(`SELECT
+      (SELECT count(*) FROM members WHERE user_id=? AND status='active') AS owner_active,
+      (SELECT count(*) FROM members WHERE user_id=? AND status='active') AS executor_active`,
+    [item.owner_id, item.executor_id ?? ''])!;
+  const active = item.executor_id
+    ? members.owner_active > 0 && members.executor_active > 0
+    : members.owner_active > 0;
+  if (!active) return actions;
+  for (const [action, rule] of Object.entries(transitions) as [Action, (typeof transitions)[Action]][]) {
+    if (!(rule.from as readonly Status[]).includes(item.status)) continue;
+    if (rule.by === 'owner' && item.owner_id !== user) continue;
+    if (rule.by === 'executor' && !(action === 'claim' ? mayClaim(sql, item, user) : executes(sql, item, user))) continue;
+    if (rule.by === 'either' && item.owner_id !== user && !executes(sql, item, user)) continue;
+    actions.push(action);
+  }
+  if (item.owner_id === user && (item.status === 'draft' || item.status === 'submitted')) actions.push('update');
+  return actions;
+}
+
+function blockReason(sql: Reader, id: string) {
+  return sql.get<{ reason: string }>(`SELECT reason FROM work_item_blocks WHERE work_item_id=?
+    ORDER BY at DESC, rowid DESC LIMIT 1`, [id])?.reason;
+}
+
+function memberNames(store: Store, ids: (string | null)[]) {
+  const present = ids.filter((id): id is string => !!id);
+  const profiles = store.system.all<{ id: string; name: string }>(`SELECT id,name FROM platform_users
+    WHERE id IN (SELECT value FROM json_each(?))`, [JSON.stringify([...new Set(present)])]);
+  return new Map(profiles.map(({ id, name }) => [id, name]));
+}
+
+function detail(sql: Reader, store: Store, item: Item, user: string) {
+  const names = memberNames(store, [item.owner_id, item.executor_id]);
+  const deliveries = sql.all<Delivery>(`SELECT version,content,sha256,created_at,return_reason
+    FROM work_item_deliveries WHERE work_item_id=? ORDER BY version`, [item.id]);
+  const receipt = sql.get<{ version: number; accepted_by: string; accepted_at: string }>(
+    'SELECT version,accepted_by,accepted_at FROM work_item_receipts WHERE work_item_id=?', [item.id]);
+  const claim = activeClaim(sql, item.id);
+  const reason = item.status === 'blocked' ? blockReason(sql, item.id) : undefined;
+  return { ...item, owner_name: names.get(item.owner_id) ?? item.owner_id,
+    ...(item.executor_id && { executor_name: names.get(item.executor_id) ?? item.executor_id }),
+    ...(reason && { blocked_reason: reason }), actions: actionsFor(sql, item, user), deliveries,
+    ...(receipt && { receipt }), ...(claim && { location: { workspace_id: claim.workspace_id,
+      device_id: claim.device_id, source: claim.evidence } }) };
+}
+
+function summary(sql: Reader, store: Store, item: Item, user: string) {
+  const { body, ...row } = item;
+  const names = memberNames(store, [item.owner_id, item.executor_id]);
+  const reason = item.status === 'blocked' ? blockReason(sql, item.id) : undefined;
+  return { ...row, ...(item.executor_id && { executor_name: names.get(item.executor_id) ?? item.executor_id }),
+    ...(reason && { blocked_reason: reason }), actions: actionsFor(sql, item, user) };
+}
+
+function createInput(body: Record<string, unknown>, owner: string) {
+  const executor_kind = enumField(body.executor_kind, 'executor_kind', ['member','member_agent','open'] as const);
+  const executor_id = executor_kind === 'open' ? null : field(body.executor_id, 'executor_id');
+  if (executor_id === owner) invalid('executor_id');
+  const agent_role = executor_kind === 'member_agent' ? field(body.agent_role, 'agent_role', 64) : null;
+  if (executor_kind !== 'member_agent' && body.agent_role !== undefined) invalid('agent_role');
+  return {
+    executor_kind, executor_id, agent_role,
+    cave_id: body.cave_id === undefined ? null : field(body.cave_id, 'cave_id'),
+    parent_id: body.parent_id === undefined ? null : field(body.parent_id, 'parent_id'),
+    workspace_id: body.workspace_id === undefined ? null : field(body.workspace_id, 'workspace_id'),
+    title: taskText(body.title, 'title', 160),
+    body: taskText(body.body === undefined ? '' : body.body, 'body', 4096, true),
+  };
+}
+
+function requireParent(sql: Reader, id: string | null, owner: string) {
+  if (!id) return;
+  const parent = sql.get<{ owner_id: string; parent_id: string | null }>(
+    'SELECT owner_id,parent_id FROM work_items WHERE id=?', [id]);
+  if (!parent || parent.owner_id !== owner) throw new ApiError('not_found');
+  // Keep the hierarchy a tree; a three-level chain is the supported depth, so
+  // the parent may have at most one ancestor of its own.
+  let cursor: string | null = id, depth = 0;
+  while (cursor) {
+    if (cursor === id && depth > 0) invalid('parent_id');
+    if (++depth > 2) invalid('parent_id');
+    cursor = sql.get<{ parent_id: string | null }>('SELECT parent_id FROM work_items WHERE id=?', [cursor])?.parent_id ?? null;
+  }
+}
+
+function requireWorkspace(sql: Reader, id: string | null) {
+  if (id && !sql.get('SELECT 1 FROM workspaces WHERE id=?', [id])) throw new ApiError('not_found');
+}
+
+function audit(sql: Transaction, actor: string, action: string, id: string, revision: number, at: string) {
+  sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+    ['aud_' + ulid(), actor, 'work_item.' + action, id, JSON.stringify({ revision }), at]);
+}
+
+export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions) {
+  const base = '/v1/work-items';
+  app.get(base, (c) => {
+    const { db, userId } = tenantActor(store, c, opts.now());
+    const p = pagination(c);
+    const box = c.req.query('box');
+    let where = 'i.owner_id=?';
+    const params = [userId];
+    if (box === 'assigned') {
+      where = `(i.executor_id=? OR (i.executor_kind='open' AND i.cave_id IS NOT NULL
+        AND i.cave_id IN (SELECT cave_id FROM cave_members WHERE user_id=? AND status IN ('creator','member'))))`;
+      params.push(userId);
+    } else if (box === 'shared') {
+      where = `i.owner_id<>? AND coalesce(i.executor_id,'')<>? AND i.cave_id IN
+        (SELECT cave_id FROM cave_members WHERE user_id=? AND status IN ('creator','member'))`;
+      params.push(userId, userId);
+    } else if (box !== undefined) enumField(box, 'box', ['owned','assigned','shared']);
+    const cave = c.req.query('cave_id');
+    if (cave !== undefined) { where += ' AND i.cave_id=?'; params.push(field(cave, 'cave_id')); }
+    const workspace = c.req.query('workspace_id');
+    if (workspace !== undefined) { where += ' AND i.workspace_id=?'; params.push(field(workspace, 'workspace_id')); }
+    if (p.query) { where += ' AND instr(lower(i.title),lower(?))'; params.push(p.query); }
+    const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM work_items i WHERE ${where}`, params)!;
+    const rows = db.all<Item>(`SELECT ${columns} FROM work_items i WHERE ${where}
+      ORDER BY i.updated_at DESC,i.id DESC LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
+    return c.json(p.page(rows.map(row => summary(db, store, row, userId)), n, ['create_work_item']));
+  });
+
+  app.post(base, async (c) => {
+    if (!c.req.header('Idempotency-Key')) invalid('Idempotency-Key');
+    const body = await json(c);
+    const actor = tenantActor(store, c, opts.now());
+    const op = operation(c, opts.codeSecret, opts.now(), actor.userId, body);
+    return actor.db.write((sql) => {
+      const at = opts.now(), { userId } = tenantActor(store, c, at), timestamp = iso(at);
+      const input = createInput(body, userId);
+      const replay = op.read(sql);
+      if (replay) return replay;
+      requireTaskCave(store, opts.dataDir, sql, input.cave_id, userId);
+      requireParent(sql, input.parent_id, userId);
+      requireWorkspace(sql, input.workspace_id);
+      if (input.executor_id) {
+        if (!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [input.executor_id])) throw new ApiError('not_found');
+        if (input.cave_id) requireTaskCave(store, opts.dataDir, sql, input.cave_id, input.executor_id);
+      }
+      if (input.cave_id && input.executor_kind === 'open' && !isCaveMember(sql, input.cave_id, userId)) {
+        throw new ApiError('not_found');
+      }
+      const key = hash(c.req.header('Idempotency-Key')!);
+      const fingerprint = hash(JSON.stringify(body));
+      const known = sql.get<{ id: string; create_fingerprint: string | null }>(
+        'SELECT id,create_fingerprint FROM work_items WHERE owner_id=? AND create_key_hash=?', [userId, key]);
+      if (known) {
+        if (known.create_fingerprint !== fingerprint) throw new ApiError('conflict');
+        const item = findItem(sql, known.id);
+        return op.complete(sql, { status: 200, payload: detail(sql, store, item, userId) });
+      }
+      const id = 'wi_' + ulid();
+      sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,agent_role,cave_id,parent_id,workspace_id,
+        title,body,status,revision,create_key_hash,create_fingerprint,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,'draft',1,?,?,?,?)`,
+        [id,userId,input.executor_kind,input.executor_id,input.agent_role,input.cave_id,input.parent_id,
+          input.workspace_id,input.title,input.body,key,fingerprint,timestamp,timestamp]);
+      audit(sql, userId, 'create', id, 1, timestamp);
+      return op.complete(sql, { status: 201, payload: detail(sql, store, findItem(sql, id), userId) });
+    });
+  });
+
+  app.get(base + '/:id', (c) => {
+    const { db, userId } = tenantActor(store, c, opts.now());
+    return c.json(detail(db, store, findVisible(db, c.req.param('id')!, userId), userId));
+  });
+
+  app.patch(base + '/:id', async (c) => {
+    const body = await json(c);
+    const actor = tenantActor(store, c, opts.now());
+    return actor.db.write((sql) => {
+      const at = opts.now(), { userId } = tenantActor(store, c, at), timestamp = iso(at);
+      const item = findVisible(sql, c.req.param('id')!, userId);
+      if (item.owner_id !== userId) throw new ApiError('forbidden');
+      expectRevision(body.revision, item.revision);
+      if (item.status !== 'draft' && item.status !== 'submitted') throw new ApiError('conflict');
+      const fields: string[] = [];
+      const params: (string | null)[] = [];
+      if (body.title !== undefined) { fields.push('title=?'); params.push(taskText(body.title, 'title', 160)); }
+      if (body.body !== undefined) { fields.push('body=?'); params.push(taskText(body.body, 'body', 4096, true)); }
+      if (body.workspace_id !== undefined) {
+        const workspace = body.workspace_id === null ? null : field(body.workspace_id, 'workspace_id');
+        requireWorkspace(sql, workspace);
+        fields.push('workspace_id=?'); params.push(workspace);
+      }
+      if (body.executor_kind !== undefined || body.executor_id !== undefined || body.agent_role !== undefined) {
+        if (item.status !== 'draft') throw new ApiError('conflict', { reason: 'recipient_locked' });
+        const input = createInput({ ...item, ...body }, userId);
+        if (input.cave_id && input.executor_id) requireTaskCave(store, opts.dataDir, sql, input.cave_id, input.executor_id);
+        if (input.executor_id && !sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [input.executor_id])) {
+          throw new ApiError('not_found');
+        }
+        fields.push('executor_kind=?', 'executor_id=?', 'agent_role=?');
+        params.push(input.executor_kind, input.executor_id, input.agent_role);
+      }
+      if (fields.length === 0) invalid('body');
+      sql.run(`UPDATE work_items SET ${fields.join(',')},revision=revision+1,updated_at=? WHERE id=?`,
+        [...params, timestamp, item.id]);
+      audit(sql, userId, 'update', item.id, item.revision + 1, timestamp);
+      return c.json(detail(sql, store, findItem(sql, item.id), userId));
+    });
+  });
+
+  function write(action: Action) {
+    return async (c: Context) => {
+      const body = await json(c);
+      const actor = tenantActor(store, c, opts.now());
+      const op = operation(c, opts.codeSecret, opts.now(), actor.userId, body);
+      return actor.db.write((sql) => {
+        const at = opts.now(), { userId } = tenantActor(store, c, at), timestamp = iso(at);
+        const item = findVisible(sql, c.req.param('id')!, userId);
+        const replay = op.read(sql);
+        if (replay) return replay;
+        const rule = transitions[action];
+        expectRevision(body.revision, item.revision);
+        if (!(rule.from as readonly Status[]).includes(item.status)) throw new ApiError('conflict', { revision: item.revision, status: item.status });
+        if (rule.by === 'owner' && item.owner_id !== userId) throw new ApiError('forbidden');
+        if (rule.by === 'executor' && !(action === 'claim' ? mayClaim(sql, item, userId) : executes(sql, item, userId))) {
+          throw new ApiError('forbidden');
+        }
+        if (rule.by === 'either' && item.owner_id !== userId && !executes(sql, item, userId)) throw new ApiError('forbidden');
+        applyTransition(sql, store, opts, { item, action, body, user: userId, at: timestamp });
+        return op.complete(sql, { status: 200, payload: detail(sql, store, findItem(sql, item.id), userId) });
+      });
+    };
+  }
+
+  for (const action of Object.keys(transitions) as Action[]) app.post(base + '/:id/' + action, write(action));
+}
+
+function applyTransition(sql: Transaction, store: Store, opts: ManagementOptions,
+  { item, action, body, user, at }: { item: Item; action: Action; body: Record<string, unknown>; user: string; at: string }) {
+  const rule = transitions[action];
+  if (action === 'claim') {
+    const workspace = field(body.workspace_id, 'workspace_id');
+    const row = sql.get<{ device_id: string; user_id: string; canonical_root_hash: string | null }>(
+      'SELECT device_id,user_id,canonical_root_hash FROM workspaces WHERE id=?', [workspace]);
+    if (!row || row.user_id !== user) throw new ApiError('not_found');
+    if (item.cave_id && !isCaveMember(sql, item.cave_id, user)) throw new ApiError('not_found');
+    if (activeClaim(sql, item.id)) throw new ApiError('conflict', { reason: 'already_claimed' });
+    sql.run(`INSERT INTO work_item_locations(work_item_id,workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence)
+      VALUES(?,?,?,?,?,?,NULL,'manual')`, [item.id, workspace, row.device_id, user, row.canonical_root_hash, at]);
+  }
+  if (action === 'release' || action === 'cancel') {
+    sql.run(`UPDATE work_item_locations SET released_at=? WHERE work_item_id=? AND released_at IS NULL`, [at, item.id]);
+  }
+  if (action === 'start') {
+    sql.run(`UPDATE work_item_locations SET evidence='managed_launch' WHERE work_item_id=? AND released_at IS NULL`, [item.id]);
+  }
+  if (action === 'deliver') {
+    const content = taskText(body.content, 'content', 16_384);
+    const sha256 = hash(content);
+    if (body.sha256 !== undefined && field(body.sha256, 'sha256', 64) !== sha256) invalid('sha256');
+    const { version } = sql.get<{ version: number }>(`SELECT coalesce(max(version),0)+1 AS version
+      FROM work_item_deliveries WHERE work_item_id=?`, [item.id])!;
+    sql.run(`INSERT INTO work_item_deliveries(work_item_id,version,content,sha256,created_at) VALUES(?,?,?,?,?)`,
+      [item.id, version, content, sha256, at]);
+  }
+  if (action === 'accept') {
+    const { version } = sql.get<{ version: number }>(`SELECT coalesce(max(version),0) AS version
+      FROM work_item_deliveries WHERE work_item_id=?`, [item.id])!;
+    if (int(body.delivery_version, 'delivery_version', 1) !== version) throw new ApiError('conflict');
+    sql.run('INSERT INTO work_item_receipts(work_item_id,version,accepted_by,accepted_at) VALUES(?,?,?,?)',
+      [item.id, version, user, at]);
+  }
+  if (action === 'block') {
+    const reason = enumField(body.reason, 'reason', blockReasons);
+    sql.run('INSERT INTO work_item_blocks(work_item_id,reason,actor,at) VALUES(?,?,?,?)', [item.id, reason, user, at]);
+  }
+  sql.run('UPDATE work_items SET status=?,revision=revision+1,updated_at=? WHERE id=?', [rule.to, at, item.id]);
+  audit(sql, user, action, item.id, item.revision + 1, at);
+}
+
+function eligibleDevices(sql: Reader, user: string, at: number) {
+  return sql.get<{ id: string; last_seen_at: string | null }>(`SELECT id,last_seen_at FROM devices
+    WHERE user_id=? AND status='active' AND token_expires_at>? ORDER BY coalesce(last_seen_at,'') DESC,id LIMIT 1`,
+    [user, iso(at)]);
+}
+
+// The single pre-dispatch roll call (contracts/work-item.md §5.1). Every
+// dispatch test starts here: no blocked candidate, or the dispatch is broken.
+export function readiness(store: Store, dataDir: string, sql: Reader, item: Item, at: number) {
+  const blocked: { user_id: string; reason: string }[] = [];
+  const eligible: { user_id: string; agent_role: string | null; device_id: string }[] = [];
+  let candidates: string[] = [];
+  if (item.executor_kind === 'open') {
+    candidates = item.cave_id
+      ? sql.all<{ user_id: string }>(`SELECT user_id FROM cave_members WHERE cave_id=?
+          AND status IN ('creator','member') ORDER BY user_id`, [item.cave_id]).map(row => row.user_id)
+      : [];
+  } else if (item.executor_id) candidates = [item.executor_id];
+  for (const user of candidates) {
+    if (!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [user])) continue;
+    if (!hasLntnPackage(store, dataDir, sql, user)) { blocked.push({ user_id: user, reason: 'no_package' }); continue; }
+    if (item.executor_kind === 'member_agent' && item.agent_role &&
+        !store.system.get("SELECT 1 FROM agent_releases WHERE agent=? AND status='active'", [item.agent_role])) {
+      blocked.push({ user_id: user, reason: 'no_agent_release' }); continue;
+    }
+    const workspace = item.workspace_id
+      ? sql.get<{ user_id: string }>('SELECT user_id FROM workspaces WHERE id=?', [item.workspace_id])
+      : sql.get<{ user_id: string }>('SELECT user_id FROM workspaces WHERE user_id=? LIMIT 1', [user]);
+    if (item.workspace_id ? workspace?.user_id !== user : !workspace) { blocked.push({ user_id: user, reason: 'no_workspace' }); continue; }
+    const device = eligibleDevices(sql, user, at);
+    if (!device) { blocked.push({ user_id: user, reason: 'device_offline' }); continue; }
+    eligible.push({ user_id: user, agent_role: item.executor_kind === 'member_agent' ? item.agent_role : null, device_id: device.id });
+  }
+  const quota = quotaBinding(sql, item.owner_id, at);
+  const total = quota?.quota_milli ?? 0, used = quota?.used_milli ?? 0;
+  if (total > 0 && used >= total) blocked.push({ user_id: item.owner_id, reason: 'budget_pending' });
+  const claim = activeClaim(sql, item.id);
+  const location = claim
+    ? { workspace_id: claim.workspace_id, device_id: claim.device_id, source: claim.evidence }
+    : item.workspace_id
+      ? (() => { const row = sql.get<{ device_id: string }>('SELECT device_id FROM workspaces WHERE id=?', [item.workspace_id]);
+          return row ? { workspace_id: item.workspace_id, device_id: row.device_id, source: 'managed_launch' } : null; })()
+      : null;
+  return { eligible, blocked, budget: { total_milli: total, used_milli: used, by_owner: { [item.owner_id]: used } },
+    materials: { count: 0, audiences: [] as string[] }, location };
+}
+
+export function workItemReadinessRoutes(app: Hono, store: Store, opts: ManagementOptions) {
+  app.get('/v1/work-items/:id/readiness', (c) => {
+    const { db, userId } = tenantActor(store, c, opts.now());
+    const item = findVisible(db, c.req.param('id')!, userId);
+    return c.json(readiness(store, opts.dataDir, db, item, opts.now()));
+  });
+}

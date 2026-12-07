@@ -62,3 +62,38 @@ test('member tasks and drafts migrate into work_items with their deliveries and 
     expect(db.query('SELECT count(*) AS n FROM lntn_drafts').get()).toEqual({ n: 2 });
   } finally { db.close(); }
 });
+
+test('cave workspace bindings become released location evidence of their work items', () => {
+  const db = new Database(':memory:');
+  const dir = join(import.meta.dir, '../migrations/tenant');
+  const run = (file: string) => db.transaction(() => db.exec(readFileSync(join(dir, file), 'utf8')))();
+  try {
+    db.exec('PRAGMA foreign_keys=ON');
+    readdirSync(dir).filter(f => /^\d+_/.test(f) && Number(f.slice(0, 3)) <= 40).sort().forEach(run);
+    db.exec(`INSERT INTO members(user_id,role,status) VALUES('owner','member','active');
+      INSERT INTO devices(id,user_id,name,os,arch,public_key,token_hash,token_expires_at,status)
+        VALUES('dev_1','owner','laptop','darwin','arm64','pk','tok','2027-01-01','active');
+      INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash)
+        VALUES('wsp_1','dev_1','owner','project','${'e'.repeat(64)}');
+      INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at)
+        VALUES('cav_1','owner','Project','review',1,'2026-01-01','2026-01-01');
+      INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_1','owner','creator','2026-01-01','2026-01-01');
+      INSERT INTO cave_workspace_bindings(cave_id,user_id,workspace_id,device_id,created_at)
+        VALUES('cav_1','owner','wsp_1','dev_1','2026-01-02');`);
+    run('041_work_items.sql');
+    db.exec(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,cave_id,title,body,status,created_at,updated_at)
+      VALUES('wi_1','owner','member','owner','cav_1','T','B','accepted','2026-01-02','2026-01-02')`);
+    run('042_work_item_locations.sql');
+
+    const location = db.query(`SELECT work_item_id,workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence
+      FROM work_item_locations`).all();
+    expect(location).toEqual([{ work_item_id: 'wi_1', workspace_id: 'wsp_1', device_id: 'dev_1', user_id: 'owner',
+      root_hash: 'e'.repeat(64), claimed_at: '2026-01-02', released_at: '2026-01-02', evidence: 'manual' }]);
+    // Historical bindings are not claims: the same work item can still be claimed once.
+    db.exec(`INSERT INTO work_item_locations(work_item_id,workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence)
+      VALUES('wi_1','wsp_1','dev_1','owner',NULL,'2026-01-03',NULL,'managed_launch')`);
+    expect(() => db.exec(`INSERT INTO work_item_locations(work_item_id,workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence)
+      VALUES('wi_1','wsp_1','dev_1','owner',NULL,'2026-01-04',NULL,'native_resume')`)).toThrow();
+    expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
+  } finally { db.close(); }
+});
