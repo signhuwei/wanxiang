@@ -160,6 +160,13 @@ test('open work in a cave is claimable by a member, can wait in blocked, and nes
     const child = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'L2', parent_id: parent.id });
     const grandchild = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'L3', parent_id: child.id });
     await f.call(base, 422, f.owner, { executor_kind: 'member', executor_id: worker.id, title: 'L4', parent_id: grandchild.id });
+    // The three levels are navigable through parent_id: roots, their children, then leaves.
+    const roots = await f.call(`${base}?parent_id=root`, 200, f.owner);
+    expect(roots.items.find((row: { id: string }) => row.id === parent.id)).toMatchObject({ child_count: 1, parent_id: null });
+    const children = await f.call(`${base}?parent_id=${parent.id}`, 200, f.owner);
+    expect(children.items.map((row: { id: string }) => row.id)).toEqual([child.id]);
+    expect(children.items[0].child_count).toBe(1);
+    expect((await f.call(`${base}?parent_id=${grandchild.id}`, 200, f.owner)).items).toEqual([]);
   } finally { await f.close(); }
 });
 

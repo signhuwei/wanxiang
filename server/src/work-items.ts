@@ -196,9 +196,14 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
     if (cave !== undefined) { where += ' AND i.cave_id=?'; params.push(field(cave, 'cave_id')); }
     const workspace = c.req.query('workspace_id');
     if (workspace !== undefined) { where += ' AND i.workspace_id=?'; params.push(field(workspace, 'workspace_id')); }
+    const parent = c.req.query('parent_id');
+    if (parent === 'root') where += ' AND i.parent_id IS NULL';
+    else if (parent !== undefined) { where += ' AND i.parent_id=?'; params.push(field(parent, 'parent_id')); }
     if (p.query) { where += ' AND instr(lower(i.title),lower(?))'; params.push(p.query); }
     const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM work_items i WHERE ${where}`, params)!;
-    const rows = db.all<Item>(`SELECT ${columns} FROM work_items i WHERE ${where}
+    const rows = db.all<Item & { child_count: number }>(`SELECT ${columns},
+      (SELECT count(*) FROM work_items c WHERE c.parent_id=i.id) AS child_count
+      FROM work_items i WHERE ${where}
       ORDER BY i.updated_at DESC,i.id DESC LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
     return c.json(p.page(rows.map(row => summary(db, store, row, userId)), n, ['create_work_item']));
   });
