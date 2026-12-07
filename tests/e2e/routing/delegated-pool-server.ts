@@ -8,8 +8,13 @@ const directory = process.argv[2]!;
 const codex = process.env.ONEX_POC_CODEX!;
 const fixture = await startOneChain({ directory, nativeCodex: codex, onInference() {
   // Observe authorization at the provider boundary, before it releases token counts.
-  const hold = db.get(`SELECT delegation_id,request_id,reserved_milli,actual_milli FROM task_request_holds
-    WHERE actual_milli IS NULL AND cancelled=0`);
+  // A reservation is the request's idempotency key; it stops being in flight
+  // once a complete usage receipt for that request has landed.
+  const hold = db.get(`SELECT json_extract(payload_json,'$.delegation_id') AS delegation_id,key AS request_id,
+    json_extract(payload_json,'$.reserved_milli') AS reserved_milli FROM idempotency
+    WHERE scope LIKE 'task.reserve:%' AND json_extract(payload_json,'$.state')='held'
+      AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.device_id=json_extract(idempotency.payload_json,'$.device_id')
+        AND u.request_id=idempotency.key AND u.complete=1)`);
   appendFileSync(join(directory,'inference.jsonl'), JSON.stringify(hold) + '\n');
 }});
 const { service, info, api } = fixture;

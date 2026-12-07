@@ -111,7 +111,7 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     expect((await current()).items[0]).toMatchObject({used_milli:25,reserved_milli:20,overage_milli:0,actions:[]});
     expect((await cancel(first)).status).toBe(409);
     expect((await cancel('req_unknown')).status).toBe(409);
-    expect(db.get('SELECT count(*) n FROM task_request_holds')).toEqual({n:3});
+    expect(db.get("SELECT count(*) n FROM idempotency WHERE scope LIKE 'task.reserve:%'")).toEqual({n:4});
     // A receipt arriving after an erroneous cancellation still counts against this grant.
     ws.send({type:'usage',id:'late-usage',batch:[{...usage,seq:3,request_id:'lost_response',cost_milli:4}]});
     expect(await ws.nextOf('events_ack')).toMatchObject({ack_seq:3});

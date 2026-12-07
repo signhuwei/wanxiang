@@ -90,10 +90,13 @@ try {
       const final = settled.items[0];
       assert.equal(final.reserved_milli, 0);
       assert(final.used_milli < hold.reserved_milli && final.stopped_at);
-      const line = f.db.get<{actual_milli: number; cost_milli: number; matches: number}>(`SELECT h.actual_milli,u.cost_milli,
-        (h.native_session_id=u.session_id AND h.lease_id=u.lease_id AND h.request_id=u.request_id AND h.model_id=u.model_id) matches
-        FROM task_request_holds h JOIN usage u ON u.device_id=h.device_id AND u.seq=h.usage_seq WHERE h.delegation_id=?`, [grant.id]);
-      assert.deepEqual(line, {actual_milli: final.used_milli, cost_milli: final.used_milli, matches: 1});
+      const line = f.db.get<{cost_milli: number; matches: number}>(`SELECT u.cost_milli,
+        (json_extract(i.payload_json,'$.native_session_id')=u.session_id
+          AND json_extract(i.payload_json,'$.lease_id')=u.lease_id
+          AND i.key=u.request_id AND json_extract(i.payload_json,'$.model_id')=u.model_id) matches
+        FROM idempotency i JOIN usage u ON u.device_id=json_extract(i.payload_json,'$.device_id') AND u.request_id=i.key
+        WHERE json_extract(i.payload_json,'$.delegation_id')=? AND u.complete=1`, [grant.id]);
+      assert.deepEqual(line, {cost_milli: final.used_milli, matches: 1});
       if (stop) {
         assert.equal(final.result, null);
         if (!continueTurn) {

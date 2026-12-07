@@ -27,21 +27,32 @@ test('036 grants, bindings, live holds, reconciled usage, tombstones and results
       INSERT INTO usage(device_id,seq,request_id,session_id,lease_id,model_id,input_tokens,output_tokens,cache_read_tokens,
         cache_write_tokens,cost_milli,status,at,complete,settlement_status)
         VALUES('dev',1,'paid','native','lease','m',2,3,0,0,10,'ok','2026',1,'pending');`);
-    const tables = ['task_delegations','task_delegation_results','task_request_holds','task_unstarted_requests','usage'];
-    const snapshots = () => tables.map(name=>db.query('SELECT * FROM '+name+' ORDER BY rowid').all());
+    const tables = ['task_delegations','task_delegation_results','usage'];
+    const snapshots = () => tables.map(name=>db.query('SELECT * FROM '+name+' ORDER BY rowid').all() as Record<string,unknown>[]);
     const before=snapshots();
     files.filter(f=>Number(f.slice(0,3))>36).forEach(run);
     const after=snapshots();
     // Later migrations may add attribution columns (040); the data that existed
-    // at 036 must survive unchanged in the columns it already had. New columns
-    // are checked separately below.
+    // at 036 must survive unchanged in the columns it already had.
     const shared = (rows: Record<string,unknown>[], reference: Record<string,unknown>[]) =>
       rows.map((row,i)=>Object.fromEntries(Object.keys(reference[i]!).map(key=>[key,row[key]])));
-    for (let t=1;t<tables.length;t++) expect(shared(after[t]!,before[t]!)).toEqual(before[t]!);
-    expect(after[0][0]).toMatchObject({...before[0][0]!,self_request_id:null});
+    for (let t=0;t<tables.length;t++) {
+      if (t===0) expect(after[0][0]).toMatchObject({...before[0][0]!,self_request_id:null});
+      else expect(shared(after[t]!,before[t]!)).toEqual(before[t]!);
+    }
+    // The hold tables are gone; their live reservations now hang off the
+    // request's idempotency key, uncancelled holds still held and the
+    // tombstone still refusing a late reserve.
+    expect(db.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('task_request_holds','task_unstarted_requests')").all())
+      .toEqual([]);
+    expect(db.query(`SELECT key,json_extract(payload_json,'$.state') AS state,
+      json_extract(payload_json,'$.reserved_milli') AS reserved FROM idempotency
+      WHERE scope='task.reserve:dev' ORDER BY key`).all()).toEqual([
+      {key:'never',state:'cancelled',reserved:0},
+      {key:'paid',state:'held',reserved:20},
+      {key:'pending',state:'held',reserved:30}
+    ]);
     expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
-    expect(db.query("SELECT actual_milli,usage_seq FROM task_request_holds WHERE request_id='paid'").get())
-      .toEqual({actual_milli:10,usage_seq:1});
     db.exec("UPDATE member_tasks SET status='submitted',updated_at='now' WHERE id='task'");
     expect(db.query('SELECT stopped_at FROM task_delegations').get()).toEqual({stopped_at:'now'});
     expect(()=>db.exec("INSERT INTO task_delegations(id,agent,budget_milli,created_at) VALUES('bad','codex',10,'a')")).toThrow();

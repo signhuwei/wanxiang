@@ -65,13 +65,13 @@ test('cave delegation is pinned to the accepting member, device and canonical ex
     await db.write(sql => sql.run('DELETE FROM cave_workspace_bindings WHERE cave_id=? AND workspace_id=?',[cave.id,workspace]));
     await reserve('after-withdrawal',403);
     await call(edge+'/result',403,device.device_token,result);
-    expect(db.get('SELECT count(*) AS n FROM task_request_holds')).toEqual({n:2});
+    expect(db.get("SELECT count(*) AS n FROM idempotency WHERE scope LIKE 'task.reserve:%' AND json_extract(payload_json,'$.state')='held'")).toEqual({n:2});
     const cancel = (request_id: string, reservation_nonce: string, status: number) => call(edge+'/cancel-unstarted',status,
       device.device_token,{session_id:sid,request_id,reservation_nonce});
     await cancel('unsent',randomUUID(),409);
     await cancel('never-requested',randomUUID(),403);
     await cancel('unsent',unsent,200);
-    expect(db.get('SELECT count(*) AS n FROM task_unstarted_requests')).toEqual({n:1});
+    expect(db.get("SELECT count(*) AS n FROM idempotency WHERE scope LIKE 'task.reserve:%' AND json_extract(payload_json,'$.state')='cancelled'")).toEqual({n:1});
     await call('caves/'+cave.id+'/workspaces',200,worker.token,{workspace_id:workspace});
     expect((await call(edge+'/result',200,device.device_token,result)).sha256).toHaveLength(64);
     // Losing membership also denies access to an already written result and its retransmission.

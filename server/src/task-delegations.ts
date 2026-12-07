@@ -10,6 +10,7 @@ import { expectRevision, int, pagination, tenantActor, type ManagementOptions } 
 import { readPolicyHot } from './policy-data';
 import type { Store, Transaction } from './store';
 import { bindSelfWorkspace, checkDeviceTarget, ownRequest, requireSelfExecution, type SelfRequest } from './lntn/self-requests';
+import { hasReservation, leaseRemaining, readReservation, reservationAmounts, usageStarted, writeReservation } from './task-reservations';
 import { bindDeviceWorkspace, directoryHash } from './workspace-binding';
 
 type Reader = Pick<Transaction, 'get' | 'all'>;
@@ -18,7 +19,6 @@ type Work = { id: string; issuer_id: string; assignee_id: string; status: string
 type Grant = { id: string; task_id: string|null; self_request_id:string|null; agent: string; budget_milli: number; device_id: string | null;
   session_id: string | null; native_session_id: string | null; workspace_id: string | null; work_item_id: string | null;
   created_at: string; stopped_at: string | null };
-type Amounts = { used_milli: number; reserved_milli: number };
 const base = '/v1/member-tasks/:id/delegations';
 const deviceBase = '/v1/edge/task-delegations/:id';
 
@@ -40,14 +40,8 @@ function grantWork(sql:Transaction,grant:Grant,user:string):{task:Work;self:Self
     status:'working',assignee_id:user,issuer_id:user,both_active:active?1:0},self};
 }
 
-function amounts(sql: Reader, id: string): Amounts {
-  return sql.get<Amounts>(`SELECT coalesce(sum(actual_milli),0) AS used_milli,
-    coalesce(sum(CASE WHEN actual_milli IS NULL AND cancelled=0 THEN reserved_milli END),0) AS reserved_milli
-    FROM task_request_holds WHERE delegation_id=?`, [id])!;
-}
-
 function wire(sql: Reader, grant: Grant, task: Work, user: string, canLaunch: boolean) {
-  const totals = amounts(sql, grant.id);
+  const totals = reservationAmounts(sql, grant);
   const active = !grant.stopped_at;
   const actions = [];
   if (active && task.both_active) {
@@ -258,17 +252,21 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
         const liveLease = sql.get(`SELECT 1 FROM leases WHERE id=? AND device_id=? AND user_id=?
           AND status='active' AND expires_at>?`,[lease,device,user,iso(at)]);
         if (!liveLease) throw new ApiError('forbidden',{reason:'inactive_lease'});
-        if (sql.get(`SELECT 1 FROM task_request_holds WHERE device_id=? AND request_id=?
-          UNION ALL SELECT 1 FROM task_unstarted_requests WHERE device_id=? AND request_id=?`,
-          [device,request,device,request])) throw new ApiError('conflict');
-        const { used_milli,reserved_milli } = amounts(sql,grant.id);
+        const stamp = iso(at);
+        if (readReservation(sql,device,request,stamp)) throw new ApiError('conflict');
+        const { used_milli,reserved_milli } = reservationAmounts(sql,grant);
         if (held > grant.budget_milli-used_milli-reserved_milli) throw new ApiError('forbidden',{reason:'task_budget_exhausted'});
+        // The lease's per-model allocation is the hard ceiling the contract
+        // moves the task budget into; a request may not claim more of it than
+        // the lease itself still has.
+        const remaining = leaseRemaining(sql,lease,model);
+        if (remaining !== null && held > remaining) throw new ApiError('forbidden',{reason:'task_budget_exhausted'});
         if (!grant.native_session_id) {
           if (sql.get('SELECT 1 FROM task_delegations WHERE device_id=? AND native_session_id=?',[device,native])) throw new ApiError('conflict');
           sql.run('UPDATE task_delegations SET native_session_id=? WHERE id=?',[native,grant.id]);
         }
-        sql.run(`INSERT INTO task_request_holds(device_id,request_id,delegation_id,native_session_id,model_id,lease_id,reserved_milli,reservation_nonce)
-          VALUES(?,?,?,?,?,?,?,?)`,[device,request,grant.id,native,model,lease,held,nonce]);
+        writeReservation(sql,device,request,{delegation_id:grant.id,device_id:device,native_session_id:native,
+          model_id:model,lease_id:lease,reserved_milli:held,nonce,state:'held'},at);
         return c.json({request_id:request});
       });
     };
@@ -280,30 +278,35 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
     const nonce = sessionId(body.reservation_nonce,'reservation_nonce');
     const request = field(body.request_id,'request_id');
     return store.tenant(actor.tenant).write(sql => {
-      const {user,device} = deviceActor(store,c,opts.now());
+      const at = opts.now();
+      const stamp = iso(at);
+      const {user,device} = deviceActor(store,c,at);
       const grant = grantById(sql,c.req.param('id')!);
       const { task,self } = grantWork(sql,grant,user);
       if (task.assignee_id !== user || grant.device_id !== device || grant.session_id !== sid)
         throw new ApiError('forbidden');
-      const records = sql.all<{delegation_id:string; reservation_nonce:string}>(`
-        SELECT delegation_id,reservation_nonce FROM task_request_holds WHERE device_id=? AND request_id=?
-        UNION ALL SELECT delegation_id,reservation_nonce FROM task_unstarted_requests WHERE device_id=? AND request_id=?`,
-        [device,request,device,request]);
-      if (records.some(row => row.delegation_id !== grant.id || row.reservation_nonce !== nonce))
-        throw new ApiError('conflict');
+      const existing = readReservation(sql,device,request,stamp);
+      if (existing) {
+        if (existing.delegation_id !== grant.id || existing.nonce !== nonce) throw new ApiError('conflict');
+        if (usageStarted(sql,device,request)) throw new ApiError('conflict');
+        if (existing.state === 'cancelled') return c.json({request_id:request});
+        writeReservation(sql,device,request,{...existing,state:'cancelled'},at);
+        return c.json({request_id:request});
+      }
       // A retracted cave grant may release its own existing hold. Only a live grant can
       // create a new tombstone for a reservation that hasn't arrived yet.
-      if (task.cave_id && !records.length) {
-        if (self) requireSelfExecution(store,sql,self,device,opts.now(),grant.workspace_id);
+      if (task.cave_id) {
+        if (self) requireSelfExecution(store,sql,self,device,at,grant.workspace_id);
         requireTaskCave(store,opts.dataDir,sql,task.cave_id,user);
         requireBoundWorkspace(sql,task.cave_id,grant,user,device);
         if (grant.stopped_at || !mayDelegate(sql,task,user)) throw new ApiError('forbidden');
       }
-      if (sql.get('SELECT 1 FROM usage WHERE device_id=? AND session_id=? AND request_id=?',
-          [device,grant.native_session_id,request])) throw new ApiError('conflict');
-      sql.run(`INSERT INTO task_unstarted_requests(device_id,request_id,delegation_id,reservation_nonce)
-        VALUES(?,?,?,?) ON CONFLICT(device_id,request_id) DO NOTHING`,[device,request,grant.id,nonce]);
-      sql.run('UPDATE task_request_holds SET cancelled=1 WHERE device_id=? AND request_id=?',[device,request]);
+      if (usageStarted(sql,device,request)) throw new ApiError('conflict');
+      // The tombstone is the idempotency key itself: a reserve that arrives
+      // after its cancellation finds this row and is refused.
+      writeReservation(sql,device,request,{delegation_id:grant.id,device_id:device,
+        native_session_id:grant.native_session_id ?? '',model_id:'',lease_id:'',reserved_milli:0,
+        nonce,state:'cancelled'},at);
       return c.json({request_id:request});
     });
   });
@@ -329,8 +332,7 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
         if (prior.sha256 !== sha256) throw new ApiError('conflict');
         return c.json({sha256});
       }
-      if (!mayDelegate(sql,task,user) || grant.stopped_at ||
-          !sql.get('SELECT 1 FROM task_request_holds WHERE delegation_id=? AND cancelled=0',[grant.id]))
+      if (!mayDelegate(sql,task,user) || grant.stopped_at || !hasReservation(sql,grant))
         throw new ApiError('forbidden');
       sql.run('INSERT INTO task_delegation_results(delegation_id,content,sha256,created_at) VALUES(?,?,?,?)',[grant.id,content,sha256,iso(at)]);
       sql.run('UPDATE task_delegations SET stopped_at=? WHERE id=?',[iso(at),grant.id]);

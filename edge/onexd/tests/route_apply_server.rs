@@ -908,11 +908,12 @@ async fn signed_pool_delegated_codex_reserves_before_egress_and_reconciles_usage
         assert!(before["reserved_milli"].as_i64().unwrap() > 64 && before["actual_milli"].is_null());
         let request = before["request_id"].as_str().unwrap();
         wait_until("delegation matched to signed pool usage", || {
-            db.query_row("SELECT count(*) FROM task_request_holds h JOIN usage u ON (h.device_id,h.usage_seq)=(u.device_id,u.seq)
+            db.query_row("SELECT count(*) FROM idempotency h JOIN usage u ON u.device_id=json_extract(h.payload_json,'$.device_id') AND u.request_id=h.key
               JOIN route_runtime_usage r ON (r.device_id,r.seq)=(u.device_id,u.seq)
-              WHERE h.delegation_id=?1 AND h.request_id=?2 AND r.request_id=h.request_id AND u.request_id=h.request_id
-                AND h.native_session_id=u.session_id AND h.model_id=u.model_id AND h.lease_id=u.lease_id
-                AND u.cost_milli=64 AND h.actual_milli=u.cost_milli AND u.settlement_status='reconciled'",
+              WHERE json_extract(h.payload_json,'$.delegation_id')=?1 AND r.request_id=h.key AND u.request_id=h.key
+                AND json_extract(h.payload_json,'$.native_session_id')=u.session_id AND json_extract(h.payload_json,'$.model_id')=u.model_id
+                AND json_extract(h.payload_json,'$.lease_id')=u.lease_id
+                AND u.cost_milli=64 AND u.settlement_status='reconciled'",
               [id,request], |r| r.get::<_,usize>(0)).unwrap()==1
         }).await;
         evidence(

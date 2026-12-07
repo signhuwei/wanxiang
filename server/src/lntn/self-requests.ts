@@ -9,6 +9,7 @@ import { expectRevision, int, pagination, tenantActor, type ManagementOptions } 
 import { taskText } from '../member-tasks';
 import { strictObject } from '../routing-http';
 import type { Store, Transaction } from '../store';
+import { hasReservation, reservationAmounts } from '../task-reservations';
 import { currentTargetRelease, resolveExecutionTarget } from './targets';
 
 type Target = ReturnType<typeof resolveExecutionTarget>;
@@ -147,11 +148,11 @@ export function selfRequestRoutes(app:Hono,store:Store,opts:ManagementOptions) {
     });
   }
   function view(sql:Transaction,row:SelfRequest,user:string,now:number) {
-    const grant = sql.get<{id:string;device_id:string|null;stopped_at:string|null;workspace_id:string|null}>(
-      'SELECT id,device_id,stopped_at,workspace_id FROM task_delegations WHERE self_request_id=?',[row.id]);
+    const grant = sql.get<{id:string;device_id:string|null;native_session_id:string|null;stopped_at:string|null;workspace_id:string|null}>(
+      'SELECT id,device_id,native_session_id,stopped_at,workspace_id FROM task_delegations WHERE self_request_id=?',[row.id]);
     const result = grant && sql.get<{sha256:string;created_at:string}>(
       'SELECT sha256,created_at FROM task_delegation_results WHERE delegation_id=?',[grant.id]);
-    const hasRun = grant?.device_id && sql.get('SELECT 1 FROM task_request_holds WHERE delegation_id=? AND cancelled=0 LIMIT 1',[grant.id]);
+    const hasRun = grant && hasReservation(sql,grant);
     const status = result ? 'completed' : grant?.stopped_at ? 'stopped' : hasRun ? 'running' : grant?.device_id ? 'bound' : grant ? 'confirmed' : 'draft';
     const summary = {id:row.id,title:row.title,revision:row.revision,cave_id:row.cave_id,device_id:row.device_id,
       agent:'codex',created_at:row.created_at,updated_at:row.updated_at,status,actions:['read']};
@@ -162,9 +163,7 @@ export function selfRequestRoutes(app:Hono,store:Store,opts:ManagementOptions) {
     if (grant && !grant.stopped_at) summary.actions.push('stop');
     if (grant && !grant.stopped_at && !grant.device_id && canConfirm(store,sql,row,now)) summary.actions.push('launch');
     if (result) summary.actions.push('read_result');
-    const amounts = sql.get<{used_milli:number;reserved_milli:number}>(`SELECT coalesce(sum(actual_milli),0) AS used_milli,
-      coalesce(sum(CASE WHEN cancelled=0 AND actual_milli IS NULL THEN reserved_milli END),0) AS reserved_milli
-      FROM task_request_holds WHERE delegation_id=?`,[grant?.id ?? null])!;
+    const amounts = grant ? reservationAmounts(sql,grant) : { used_milli: 0, reserved_milli: 0 };
     return {...summary,...reviewedInput(row),target:savedTarget(row),cave_context:JSON.parse(row.context_json),
       delegation_id:grant?.id ?? null,workspace_id:grant?.workspace_id ?? savedTarget(row).workspace_id,...amounts,result:result ?? null};
   }
@@ -177,7 +176,8 @@ export function selfRequestRoutes(app:Hono,store:Store,opts:ManagementOptions) {
       const rows = sql.all<Pick<SelfRequest,'id'|'title'|'revision'|'cave_id'|'device_id'|'created_at'|'updated_at'> & {status:string}>(
         `SELECT r.id,r.title,r.revision,r.cave_id,r.device_id,r.created_at,r.updated_at,
           CASE WHEN a.delegation_id IS NOT NULL THEN 'completed' WHEN g.stopped_at IS NOT NULL THEN 'stopped'
-            WHEN EXISTS (SELECT 1 FROM task_request_holds h WHERE h.delegation_id=g.id AND h.cancelled=0) THEN 'running'
+            WHEN EXISTS (SELECT 1 FROM idempotency i WHERE i.scope='task.reserve:'||g.device_id
+              AND json_extract(i.payload_json,'$.delegation_id')=g.id AND json_extract(i.payload_json,'$.state')='held') THEN 'running'
             WHEN g.device_id IS NOT NULL THEN 'bound' WHEN g.id IS NOT NULL THEN 'confirmed' ELSE 'draft' END AS status
          FROM lntn_self_requests r LEFT JOIN task_delegations g ON g.self_request_id=r.id
          LEFT JOIN task_delegation_results a ON a.delegation_id=g.id ${where} ORDER BY r.updated_at DESC,r.id LIMIT ? OFFSET ?`,
