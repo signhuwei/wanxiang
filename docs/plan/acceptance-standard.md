@@ -23,6 +23,74 @@ L2 只能作为开发期自检，不能作为验收依据。
 （「在一台 Apple Silicon Mac 上注册两个独立 Edge 身份」），而它自己在 :19 / :62
 承认两台真机的部分待做。这是所有跨端问题的测试级根因。
 
+### 1.1 L3-MINUS 夹具（当前可用）
+
+`tests/e2e/l3-two-device.ts` 用同一台机的两个独立 `ONEX_HOME`、两个不同成员账号
+（A、B）、两个真实 `onexd` 进程和两个独立 outbox 起步。它报告为 **L3-MINUS**，
+不是 L3：文件权限、跨机网络与真实多用户目录可见性都没有被证明（见 §4 反模式）。
+
+```sh
+ONEX_POC_DAEMON=<onexd> ONEX_POC_CLI=<onex> ONEX_POC_CODEX=<codex> \
+  bun --no-env-file tests/e2e/l3-two-device.ts
+```
+
+可选变量：`ONEX_POC_DAEMON_OLD`（S4.5 旧/新 Edge 共存）、`ONEX_L3_ROOT`（更短的
+临时根目录）。报告同时写到 stdout 和 `<root>/report.json`。
+
+**退出码默认严格**：`0` 只在「没有 `fail`，且没有任何 scenario 或 assertion 处于
+`blocked`/`skipped`」时出现；这就是验收通过的含义。只要 S1–S5 中有任何一项是
+`blocked` 或 `skipped`，退出码为 `1`，并先打印一行
+`STRICT: blocked or skipped, so this run is not a pass: <id>=<status>, ...`，报告里也带
+`unproven` 列表。这样 CI 不会因为一批全是 blocked 的 run 变绿。
+
+仅本地开发时可以显式放开：`ONEX_L3_ALLOW_BLOCKED=1`（或等价的
+`ONEX_L3_STRICT=0`）把 strict 关掉，此时 `0` 只表示「没有 `fail`」。这个开关不得
+用于验收或 CI。
+
+当前提交上 S1–S5 的预期结果是 blocked/skipped（`work_items`、`readiness`、
+`usage.workspace_id` 与三级层级尚未落地），因此这次 fixture 的预期退出码是 **1**，
+不是 0。这是如实反映，不是夹具故障。
+
+### 1.2 L3 物理双机夹具
+
+`tests/e2e/l3-three-machine.ts` 是本机 Server + 两台物理 Edge（Linux x86_64 与
+macOS arm64）的 L3 夹具：它自建租户、两个成员会话、provider 路由、按平台下发的
+codex release 与签名的租户策略，然后通过 SSH 在两台机器上建立反向隧道、启动
+`onexd`、注册设备、登录，各跑两次原生 Codex 调用，最后校验用量按设备落库、
+`(device_id, seq)` 唯一、账本不超额。远端只需要 `python3` 与 `git`。
+
+```sh
+ONEX_L3_EDGE_A_SSH=<host> ONEX_L3_EDGE_A_OS=linux ONEX_L3_EDGE_A_ARCH=x64 \
+ONEX_L3_EDGE_A_HOME=<edge home> ONEX_L3_EDGE_A_CWD=<dir> ONEX_L3_EDGE_A_DAEMON=<onexd> \
+ONEX_L3_EDGE_B_SSH=<host> ONEX_L3_EDGE_B_OS=darwin ONEX_L3_EDGE_B_ARCH=arm64 \
+ONEX_L3_EDGE_B_HOME=<edge home> ONEX_L3_EDGE_B_CWD=<dir> ONEX_L3_EDGE_B_DAEMON=<onexd> \
+ONEX_L3_CODEX_SHA_LINUX=<sha> ONEX_L3_CODEX_SIZE_LINUX=<bytes> \
+ONEX_L3_CODEX_SHA_DARWIN=<sha> ONEX_L3_CODEX_SIZE_DARWIN=<bytes> \
+  bun --no-env-file tests/e2e/l3-three-machine.ts
+```
+
+可选变量：`ONEX_L3_TURNS`（每台原生调用次数，默认 2）、
+`ONEX_L3_SETTLE_MS`（等待租约续期后对账，0 表示只断言不超额）、
+`ONEX_L3_ROOT`（临时根目录，默认 `/tmp/ox3`）。每轮都会重启 daemon：新进程没有
+令牌，登录不会与上一轮残留的账号冲突，每轮也拿到独立的设备身份。报告写到 stdout
+与 `<root>/report.json`，退出码同 §1.1 的严格语义。
+
+首次通过（2026-12-07）：jsjk（linux/x64）与 minidz（darwin/arm64）各自注册设备、
+登录并跑两次原生 Codex，各落 2 条用量，4 条 `(device_id, seq)` 互不重复，退出码 0。
+
+注意：daemon 与客户端必须在 `umask 022` 下启动。`onexd` 的 `same_regular_file`
+（`edge/onexd/src/native_capture.rs:20`）拒绝 group/world 可写的 rollout 文件，
+而 Ubuntu 默认 `umask 0002` 会产出 `664`，导致原生会话绑定 403。夹具的远端助手
+`tests/e2e/l3-three-machine/edge.py` 已显式设置 `umask 022`；产品侧的最终修复
+（放宽检查或在拉起 codex 前设 `umask 077`）仍待决定。
+
+两个夹具侧教训，复跑时不要退回：远端 `edge.py` 拉起 codex 时必须把 stdin 接到
+`/dev/null`（codex `exec` 先读 stdin，继承的 SSH 管道永不结束，请求根本发不出）；
+`probe` 必须绕过系统代理（macOS 上 urllib 会读取系统代理，对 127.0.0.1 也走代理，
+得到 502，误报成隧道故障）。`edge.py` 另有 `tcp <host> <port>`，用来单独证明
+18900 那只反向隧道，不和 18800 的健康检查混在一起。
+
+
 ## 2. 五类必测场景
 
 每一类都要在 L3 上跑。缺少任何一类，阶段不算通过。
