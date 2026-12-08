@@ -97,6 +97,9 @@ test('lntn 1.2 keeps legacy hosts and projects desktop skills only for capable a
   expect(isProgressSkill({ ...issued, sha256: '0'.repeat(64) }, 'workbuddy')).toBe(false);
   const hosts = new Set(['workbuddy', 'codex-desktop']);
   const advertised = { workbuddy: ['skill'], 'codex-desktop': ['mcp'], 'claude-desktop': ['skill'] };
-  expect(projectDeviceTools([tool], hosts, advertised)[0]?.agents).toEqual(lntnTool.agents);
-  expect(projectDeviceTools([tool], hosts, advertised, true)[0]?.agents).toEqual([...lntnTool.agents, 'workbuddy']);
+  // release.json widens its agents to string[]; the projection returns the
+  // typed union, so assert the release's literal list against that type.
+  const legacy = lntnTool.agents as ToolReleaseDescriptor['agents'];
+  expect(projectDeviceTools([tool], hosts, advertised)[0]?.agents).toEqual(legacy);
+  expect(projectDeviceTools([tool], hosts, advertised, true)[0]?.agents).toEqual([...legacy, 'workbuddy']);
 });
