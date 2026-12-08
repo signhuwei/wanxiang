@@ -154,6 +154,8 @@ async function chooseTenant(tenant) {
 }
 
 function shell(children) {
+  // 请求途中收到 401 会先清空会话；此时回到登录面板，而不是白屏。
+  if (!session) return renderLogin()
   host.replaceChildren()
   who.textContent = [session.user?.name, session.tenant?.name].filter(Boolean).join(' · ') || '随身确认'
   logoutButton.hidden = false
@@ -177,8 +179,9 @@ async function render() {
   shell([el('p', 'm-muted', '正在载入…')])
   const reload = () => render()
   try {
+    // 不带 box：既看我发起的（批准/打回），也看指派给我的（停止委派）。
     const [tasks, sessions] = await Promise.all([
-      api.get('/member-tasks', { params: { box: 'inbox', limit: 50 } }),
+      api.get('/member-tasks', { params: { limit: 50 } }),
       api.get('/observe/sessions', { params: { limit: 10 } }).catch(() => ({ items: [] })),
     ])
     const items = Array.isArray(tasks.items) ? tasks.items : []
