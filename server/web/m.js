@@ -1,0 +1,297 @@
+// 移动端只读确认页：列表只读，签收/打回/停止委派是仅有的人工写操作。
+import { createApi } from './api.js'
+import { createSessionStore } from './session.js'
+
+const store = createSessionStore()
+const host = document.getElementById('app')
+const who = document.getElementById('who')
+const logoutButton = document.getElementById('logout')
+
+const statusText = { assigned: '待接单', working: '进行中', submitted: '待签收', accepted: '已签收' }
+const clock = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+let session = store.load()
+let pending = null
+let busy = false
+
+const api = createApi({
+  getToken: () => session?.token || pending?.token || null,
+  onUnauthorized: () => { if (session) signOut(false) },
+})
+
+function el(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text !== undefined) node.textContent = text
+  return node
+}
+
+function button(label, onClick, className) {
+  const node = el('button', 'm-btn' + (className ? ' ' + className : ''), label)
+  node.type = 'button'
+  node.addEventListener('click', onClick)
+  return node
+}
+
+const key = () => crypto.randomUUID()
+
+function signOut(remote = true) {
+  const token = session?.token
+  session = null
+  pending = null
+  store.clear()
+  logoutButton.hidden = true
+  who.textContent = '随身确认'
+  if (remote && token) {
+    createApi({ getToken: () => token }).post('/auth/logout', undefined).catch(() => {})
+  }
+  renderLogin()
+}
+
+function errorText(error) {
+  if (error?.status === 409) return '任务已更新，请刷新后重试。'
+  return error?.message || '操作失败，请稍后重试。'
+}
+
+function renderLogin() {
+  host.replaceChildren()
+  const panel = el('section', 'm-login')
+  const title = el('h2', null, '登录')
+  const hint = el('p', 'm-muted', '使用同一账号在手机上确认：签收、打回或停止正在跑的委派。')
+  const targetLabel = el('label', null, '邮箱或手机号')
+  const target = el('input')
+  target.type = 'text'
+  target.autocomplete = 'username'
+  target.name = 'target'
+  targetLabel.appendChild(target)
+  const codeLabel = el('label', null, '验证码')
+  const code = el('input')
+  code.type = 'text'
+  code.inputMode = 'numeric'
+  code.autocomplete = 'one-time-code'
+  code.maxLength = 6
+  code.name = 'code'
+  codeLabel.appendChild(code)
+  const send = button('发送验证码')
+  const submit = button('登录')
+  const notice = el('p', 'm-error')
+  notice.setAttribute('role', 'alert')
+  let left = 0
+  let timer
+
+  function countdown() {
+    left = 60
+    send.disabled = true
+    send.textContent = `${left} 秒后可重发`
+    timer = setInterval(() => {
+      left -= 1
+      if (left <= 0) {
+        clearInterval(timer)
+        send.disabled = false
+        send.textContent = '发送验证码'
+      } else send.textContent = `${left} 秒后可重发`
+    }, 1000)
+  }
+
+  send.addEventListener('click', async () => {
+    notice.textContent = ''
+    if (!target.value.trim()) { notice.textContent = '请填写邮箱或手机号'; return }
+    send.disabled = true
+    try {
+      await api.post('/auth/code', { target: target.value.trim() })
+      countdown()
+      code.focus()
+    } catch (error) {
+      notice.textContent = errorText(error)
+      send.disabled = false
+    }
+  })
+
+  submit.addEventListener('click', async () => {
+    notice.textContent = ''
+    const unit = target.value.trim()
+    if (!unit) { notice.textContent = '请填写邮箱或手机号'; return }
+    if (!/^\d{6}$/.test(code.value.trim())) { notice.textContent = '请输入 6 位验证码'; return }
+    submit.disabled = true
+    try {
+      const login = await api.post('/auth/login', { target: unit, code: code.value.trim(), kind: 'web' })
+      pending = { token: login.token, user: login.user }
+      const tenants = Array.isArray(login.tenants) ? login.tenants : []
+      if (tenants.length === 1) return await chooseTenant(tenants[0])
+      if (tenants.length === 0) { notice.textContent = '当前账号没有可用租户。'; submit.disabled = false; return }
+      renderTenants(tenants)
+    } catch (error) {
+      notice.textContent = errorText(error)
+      submit.disabled = false
+    }
+  })
+
+  panel.append(title, hint, targetLabel, send, codeLabel, submit, notice)
+  host.appendChild(panel)
+}
+
+function renderTenants(tenants) {
+  host.replaceChildren()
+  const panel = el('section', 'm-login')
+  panel.appendChild(el('h2', null, '选择租户'))
+  const notice = el('p', 'm-error')
+  notice.setAttribute('role', 'alert')
+  for (const tenant of tenants) {
+    panel.appendChild(button(tenant.name || tenant.id, async () => {
+      try { await chooseTenant(tenant) } catch (error) { notice.textContent = errorText(error) }
+    }, 'secondary'))
+  }
+  panel.appendChild(notice)
+  host.appendChild(panel)
+}
+
+async function chooseTenant(tenant) {
+  const selected = await api.post('/auth/select-tenant', { tenant_id: tenant.id, kind: 'web' })
+  session = { token: selected.token, user: pending?.user, tenant: { id: tenant.id, name: tenant.name || tenant.id } }
+  pending = null
+  store.save(session)
+  await render()
+}
+
+function shell(children) {
+  host.replaceChildren()
+  who.textContent = [session.user?.name, session.tenant?.name].filter(Boolean).join(' · ') || '随身确认'
+  logoutButton.hidden = false
+  for (const child of children) host.appendChild(child)
+}
+
+function topBar(reload) {
+  const row = el('div', 'm-row')
+  row.style.alignItems = 'center'
+  row.style.justifyContent = 'space-between'
+  row.appendChild(el('span', 'm-muted', '只读 · 手机上确认关键动作'))
+  const refresh = el('button', 'm-link', '刷新')
+  refresh.type = 'button'
+  refresh.addEventListener('click', () => { void reload() })
+  row.appendChild(refresh)
+  return row
+}
+
+async function render() {
+  if (!session) return renderLogin()
+  shell([el('p', 'm-muted', '正在载入…')])
+  const reload = () => render()
+  try {
+    const [tasks, sessions] = await Promise.all([
+      api.get('/member-tasks', { params: { box: 'inbox', limit: 50 } }),
+      api.get('/observe/sessions', { params: { limit: 10 } }).catch(() => ({ items: [] })),
+    ])
+    const items = Array.isArray(tasks.items) ? tasks.items : []
+    const submitted = items.filter(task => task.status === 'submitted')
+    const working = items.filter(task => task.status === 'working')
+    const rest = items.filter(task => task.status !== 'submitted' && task.status !== 'working')
+    const children = [topBar(reload)]
+
+    children.push(el('h2', null, '待签收'))
+    if (!submitted.length) children.push(el('p', 'm-empty', '没有等你签收的任务。'))
+    for (const task of submitted) children.push(await taskCard(task, reload))
+
+    children.push(el('h2', null, '进行中'))
+    if (!working.length) children.push(el('p', 'm-empty', '没有正在跑的任务。'))
+    for (const task of working) children.push(await taskCard(task, reload))
+
+    if (rest.length) {
+      children.push(el('h2', null, '最近'))
+      for (const task of rest.slice(0, 10)) children.push(taskCard(task, reload, false))
+    }
+
+    children.push(el('h2', null, '会话（只读）'))
+    if (!sessions.items.length) children.push(el('p', 'm-empty', '暂无可查看的会话。'))
+    for (const item of sessions.items) {
+      const card = el('article', 'm-card')
+      const head = el('h3')
+      head.append(item.agent || 'Agent', ' ', el('span', 'm-chip' + (item.ended_at ? '' : ' live'), item.ended_at ? '已结束' : '运行中'))
+      card.appendChild(head)
+      card.appendChild(el('p', 'm-muted', [item.model, `${item.turn_count ?? 0} 轮`, clock.format(new Date(item.started_at))].filter(Boolean).join(' · ')))
+      children.push(card)
+    }
+    shell(children)
+  } catch (error) {
+    shell([topBar(reload), el('p', 'm-error', errorText(error))])
+  }
+}
+
+async function taskCard(task, reload, actionable = true) {
+  const card = el('article', 'm-card')
+  const head = el('h3')
+  head.append(task.title || '未命名任务', ' ')
+  head.appendChild(el('span', 'm-chip' + (task.status === 'submitted' ? ' warn' : task.status === 'working' ? ' live' : ''), statusText[task.status] || task.status))
+  card.appendChild(head)
+  card.appendChild(el('p', 'm-muted', `发起 ${task.issuer_name || task.issuer_id} · 执行 ${task.assignee_name || task.assignee_id}`))
+  if (task.updated_at) card.appendChild(el('p', 'm-muted', `更新 ${clock.format(new Date(task.updated_at))}`))
+  if (!actionable) return card
+
+  const notice = el('p', 'm-error')
+  notice.setAttribute('role', 'alert')
+
+  if (task.status === 'submitted' && Array.isArray(task.actions)) {
+    if (task.actions.includes('accept')) {
+      card.appendChild(button('批准', () => act(button, async () => {
+        await api.post(`/member-tasks/${encodeURIComponent(task.id)}/accept`, {
+          revision: task.revision, delivery_version: task.delivery_version,
+        }, { idempotencyKey: key() })
+        await reload()
+      }), 'secondary'))
+    }
+    if (task.actions.includes('return')) {
+      card.appendChild(button('拒绝', () => {
+        if (card.querySelector('textarea')) return
+        const reason = el('textarea')
+        reason.placeholder = '写清要改什么（会原样返回给执行人）'
+        reason.maxLength = 1024
+        const send = button('确认打回', () => act(send, async () => {
+          if (!reason.value.trim()) { notice.textContent = '请填写打回原因。'; return }
+          await api.post(`/member-tasks/${encodeURIComponent(task.id)}/return`, {
+            revision: task.revision, delivery_version: task.delivery_version, reason: reason.value.trim(),
+          }, { idempotencyKey: key() })
+          await reload()
+        }), 'danger')
+        card.append(reason, send)
+        reason.focus()
+      }, 'danger'))
+    }
+  }
+
+  if (task.status === 'working') {
+    try {
+      const grants = await api.get(`/member-tasks/${encodeURIComponent(task.id)}/delegations`, { params: { limit: 10 } })
+      const grant = (grants.items || []).find(item => Array.isArray(item.actions) && item.actions.includes('stop'))
+      if (grant) {
+        card.appendChild(el('p', 'm-muted', `Codex 委派进行中 · 预算 ${grant.budget_milli ?? 0} 毫橡皮`))
+        card.appendChild(button('停止', () => act(button, async () => {
+          await api.post(`/member-tasks/${encodeURIComponent(task.id)}/delegations/${encodeURIComponent(grant.id)}/stop`,
+            { revision: grants.revision }, { idempotencyKey: key() })
+          await reload()
+        }), 'danger'))
+      }
+    } catch {
+      // 委派信息不可读时保持只读，页面不因单卡失败而整体失败。
+    }
+  }
+  card.appendChild(notice)
+  return card
+}
+
+async function act(buttonNode, run) {
+  if (busy) return
+  busy = true
+  buttonNode.disabled = true
+  try {
+    await run()
+  } catch (error) {
+    const card = buttonNode.closest('.m-card')
+    const notice = card?.querySelector('.m-error')
+    if (notice) notice.textContent = errorText(error)
+    buttonNode.disabled = false
+  } finally {
+    busy = false
+  }
+}
+
+logoutButton.addEventListener('click', () => signOut(true))
+void render()

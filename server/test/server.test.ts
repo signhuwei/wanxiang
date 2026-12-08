@@ -271,6 +271,21 @@ async function setPassword(f: ServerFixture, tenantId: string, userId: string, s
   });
 }
 
+test('serves the mobile confirmation page with touch-sized controls', async () => {
+  const f = await fixture();
+  const page = await fetch(new URL('/m', f.server.url));
+  expect(page.status).toBe(200);
+  const html = await page.text();
+  expect(html).toContain('width=device-width');
+  expect(html).toContain('/m.js');
+  const script = await fetch(new URL('/m.js', f.server.url));
+  expect(script.status).toBe(200);
+  expect(script.headers.get('content-type')).toContain('javascript');
+  const css = await (await fetch(new URL('/m.css', f.server.url))).text();
+  expect(css).toContain('min-height: 48px');
+  expect(css).toContain('env(safe-area-inset-bottom');
+});
+
 test('unit name login normalizes legacy full names and preserves unit code precedence', async () => {
   const f = await fixture();
   const displayName = '上海 ＡＣＭＥ 科技';

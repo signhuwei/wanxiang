@@ -98,7 +98,9 @@ export async function createServer(opts: Options) {
     await store.rebuildIndexes();
     const app = new Hono();
     const web = serveStatic({ root: `${import.meta.dir}/../web`, rewriteRequestPath: (path) => path === '/' ? '/index.html' : path });
+    const mobile = serveStatic({ root: `${import.meta.dir}/../web`, rewriteRequestPath: () => '/m.html' });
     app.get('/', web);
+    app.get('/m', mobile);
     app.get('/logo.png', web);
     app.get('/:asset{[a-zA-Z0-9_-]+\\.(js|css)}', web);
     app.get('/mock/:asset{[a-zA-Z0-9_-]+\\.(js|txt)}', web);
