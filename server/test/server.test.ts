@@ -228,6 +228,8 @@ test('health, OpenAPI, one-use codes, tenant selection and logout', async () => 
   expect(Object.keys(spec.paths)).toEqual(expect.arrayContaining([
     '/v1/auth/token-login', '/v1/auth/personal-tokens', '/v1/auth/personal-tokens/{id}/revoke',
     '/v1/platform/contract-templates', '/v1/platform/capability-contracts/{tenant_id}', '/v1/contract/configuration/preview',
+    '/v1/work-items', '/v1/work-items/{id}/readiness', '/v1/edge/work-items/{id}/start',
+    '/v1/edge/sessions', '/v1/edge/sessions/{id}/messages',
   ]));
   expect(spec.paths).toMatchObject({ '/v1/audit': { get: { security: [{ SessionToken: [] }],
     parameters: expect.arrayContaining([expect.objectContaining({ name: 'action', in: 'query' })]),

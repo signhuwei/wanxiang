@@ -108,6 +108,54 @@ const memberTaskDetail = object({
   ...memberTaskSummary.properties, description: memberTaskDescription,
   deliveries: { type: 'array', items: memberTaskDelivery }, receipt: { anyOf: [memberTaskReceipt, { type: 'null' }] },
 },[...memberTaskSummary.required,'description','deliveries','receipt']);
+const workItemId = { ...text, pattern: '^wi_[0-9A-HJKMNP-TV-Z]{26}$' };
+const workItemStatus = { ...text, enum: ['draft','submitted','claimed','running','returned','accepted','blocked','cancelled'] };
+const workItemExecutorKind = { ...text, enum: ['member','member_agent','open'] };
+const workItemBlockReason = { ...text, enum: ['no_package','device_offline','no_workspace','no_agent_release','material_pending','budget_pending'] };
+const nullableCaveId = { anyOf: [caveId, { type: 'null' }] };
+const nullableWorkspaceId = { anyOf: [workspaceId, { type: 'null' }] };
+const workItemPath = { name: 'id', in: 'path', required: true, schema: workItemId };
+const workItemFields = { id: workItemId, owner_id: text, owner_name: text, executor_kind: workItemExecutorKind,
+  executor_id: nullableText, executor_name: text, agent_role: nullableText, cave_id: nullableCaveId,
+  parent_id: nullableText, workspace_id: nullableWorkspaceId, title: memberTaskTitle, status: workItemStatus,
+  created_at: timestamp, updated_at: timestamp, revision, actions, blocked_reason: workItemBlockReason };
+const workItemRequired = ['id','owner_id','owner_name','executor_kind','executor_id','agent_role','cave_id','parent_id',
+  'workspace_id','title','status','created_at','updated_at','revision','actions'];
+const workItemSummary = object({ ...workItemFields, child_count: sequence }, workItemRequired);
+const workItemDelivery = object({ version: revision, content: memberTaskContent, sha256: memberTaskDigest,
+  created_at: timestamp, return_reason: nullableText });
+const workItemReceipt = object({ version: revision, accepted_by: text, accepted_at: timestamp });
+const workItemLocation = object({ workspace_id: workspaceId, device_id: text, source: { ...text, enum: ['manual','managed_launch'] } });
+const workItemDetail = object({ ...workItemFields, deliveries: { type: 'array', items: workItemDelivery },
+  receipt: { anyOf: [workItemReceipt, { type: 'null' }] }, location: workItemLocation }, [...workItemRequired, 'deliveries']);
+const workItemCreate = object({ executor_kind: workItemExecutorKind, executor_id: text, agent_role: text,
+  cave_id: caveId, parent_id: workItemId, workspace_id: workspaceId, title: memberTaskTitle, body: memberTaskDescription },
+  ['executor_kind','title']);
+const workItemPatch = object({ revision, title: memberTaskTitle, body: memberTaskDescription,
+  workspace_id: nullableWorkspaceId, executor_kind: workItemExecutorKind, executor_id: nullableText, agent_role: nullableText }, ['revision']);
+const workItemReadiness = object({ eligible: { type: 'array', items: object({ user_id: text, agent_role: nullableText, device_id: text }) },
+  blocked: { type: 'array', items: object({ user_id: text, reason: workItemBlockReason }) },
+  budget: object({ total_milli: sequence, used_milli: sequence, by_owner: { type: 'object', additionalProperties: sequence } }),
+  materials: object({ count: sequence, audiences: { type: 'array', items: text } }),
+  location: { anyOf: [object({ workspace_id: workspaceId, device_id: text, source: { ...text, enum: ['manual','managed_launch'] } }), { type: 'null' }] } });
+const workItemLaunch = object({ work_item_id: workItemId, workspace_id: workspaceId, device_id: text });
+const edgeSessionId = { ...text, pattern: '^[0-9a-fA-F-]{36}$' };
+const edgeSessionState = { ...text, enum: ['running','ended'] };
+const edgeSessionFields = { id: edgeSessionId, agent: text, model: nullableText, workspace_id: nullableText,
+  state: edgeSessionState, started_at: timestamp, ended_at: nullableTimestamp, last_event_at: timestamp,
+  turn_count: sequence, unread: sequence, actions };
+const edgeSessionRequired = ['id','agent','model','workspace_id','state','started_at','ended_at','last_event_at','turn_count','unread','actions'];
+const edgeSessionSummary = object(edgeSessionFields, edgeSessionRequired);
+const edgeSessionTurn = object({ seq: sequence, kind: { ...text, enum: ['user_message','assistant_message'] },
+  at: timestamp, content: nullableText });
+const edgeSessionMessage = object({ id: text, from_session: edgeSessionId, from_user: text, content: memberTaskDescription,
+  mentions: { type: 'array', items: edgeSessionId }, read_at: nullableTimestamp, created_at: timestamp });
+const edgeSessionDetail = object({ ...edgeSessionFields, answer: nullableText,
+  turns: { type: 'array', items: edgeSessionTurn }, messages: { type: 'array', items: edgeSessionMessage } },
+  [...edgeSessionRequired, 'answer','turns','messages']);
+const edgeSessionPath = { name: 'id', in: 'path', required: true, schema: edgeSessionId };
+const edgeSessionAuth = [{ name: 'session_id', in: 'query', required: true, schema: text },
+  { name: 'release_id', in: 'query', required: true, schema: { ...text, pattern: '^tool_' } }];
 const workspaceOptions = listOf(object({ id: workspaceId, display_name: text, device_id: text, actions }), [idPath]);
 const detailOf = (schema: object, hasId = true) => ({ security: bearer, ...(hasId && { parameters: [idPath] }),
   responses: { 200: response('详情', schema), 401: status[401], 403: status[403], 404: error('对象不存在') } });
@@ -1133,6 +1181,81 @@ export const openapi = {
       responses:{...status,404:error('会话未登记或该工作空间未绑定到可见洞天'),
         200:response('洞天配置修订及本人参与的任务数量',object({cave_id:caveId,revision,
           task_counts:{...object({assigned:sequence,working:sequence,submitted:sequence,accepted:sequence},[]),additionalProperties:false}}))}}},
+    '/v1/work-items': {
+      get: listOf(workItemSummary, [
+        { name: 'box', in: 'query', schema: { ...text, enum: ['owned', 'assigned', 'shared'] } },
+        caveFilter,
+        { name: 'workspace_id', in: 'query', schema: workspaceId },
+        { name: 'parent_id', in: 'query', schema: { anyOf: [workItemId, { const: 'root' }] } },
+      ]),
+      post: { ...write(workItemCreate, workItemDetail, 'create'),
+        parameters: [{ ...headers[0], required: true, description: '同一次创建意图使用同一个键；重放返回同一工作项。' }],
+        summary: '建工作项：收件人可以是成员、成员 Agent，或洞天内可认领的开放项' },
+    },
+    '/v1/work-items/{id}': {
+      get: { ...detailOf(workItemDetail), parameters: [workItemPath] },
+      patch: { ...write(workItemPatch, workItemDetail, 'update', true), parameters: [workItemPath, ...headers],
+        summary: '修改草稿或已提交工作项的标题、正文、位置和收件人；收件人在提交后锁定' },
+    },
+    '/v1/work-items/{id}/readiness': { get: { summary: '派工前单次点名：可执行对象与阻塞原因', security: bearer,
+      parameters: [workItemPath], responses: { 200: response('可执行对象与阻塞原因', workItemReadiness),
+        401: status[401], 403: status[403], 404: error('对象不存在') } } },
+    '/v1/work-items/{id}/submit': { post: { ...write(object({ revision }), workItemDetail, 'update', true),
+      parameters: [workItemPath, ...headers], summary: '创建者把草稿提交给收件人' } },
+    '/v1/work-items/{id}/claim': { post: { ...write(object({ revision, workspace_id: workspaceId }, ['revision', 'workspace_id']),
+      workItemDetail, 'update', true), parameters: [workItemPath, ...headers], summary: '收件人在自己的 workspace 认领工作' } },
+    '/v1/work-items/{id}/release': { post: { ...write(object({ revision }), workItemDetail, 'update', true),
+      parameters: [workItemPath, ...headers], summary: '收件人放弃认领，工作回到待认领' } },
+    '/v1/work-items/{id}/start': { post: { ...write(object({ revision }), workItemDetail, 'update', true),
+      parameters: [workItemPath, ...headers], summary: '收件人在已认领的位置开始执行' } },
+    '/v1/work-items/{id}/deliver': { post: { ...write(object({ revision, content: memberTaskContent, sha256: memberTaskDigest },
+      ['revision', 'content']), workItemDetail, 'update', true), parameters: [workItemPath, ...headers],
+      summary: '收件人提交交付物；sha256 可选，给出时必须与正文一致' } },
+    '/v1/work-items/{id}/accept': { post: { ...write(object({ revision, delivery_version: revision }, ['revision', 'delivery_version']),
+      workItemDetail, 'update', true), parameters: [workItemPath, ...headers], summary: '创建者验收指定交付版本' } },
+    '/v1/work-items/{id}/block': { post: { ...write(object({ revision, reason: workItemBlockReason }, ['revision', 'reason']),
+      workItemDetail, 'update', true), parameters: [workItemPath, ...headers], summary: '标记阻塞并记录原因' } },
+    '/v1/work-items/{id}/resume': { post: { ...write(object({ revision }), workItemDetail, 'update', true),
+      parameters: [workItemPath, ...headers], summary: '解除阻塞并回到执行中' } },
+    '/v1/work-items/{id}/cancel': { post: { ...write(object({ revision }), workItemDetail, 'update', true),
+      parameters: [workItemPath, ...headers], summary: '创建者取消草稿或待认领的工作' } },
+    '/v1/edge/work-items': { post: { summary: '受管会话在本人名下建草稿工作项，收件人是本人',
+      security: [{ DeviceToken: [] }], requestBody: requestBody(object({ session_id: text, release_id: toolId,
+        title: memberTaskTitle, body: memberTaskDescription, cave_id: caveId, parent_id: workItemId,
+        workspace_id: workspaceId, idempotency_key: { ...text, minLength: 1, maxLength: 128 } },
+        ['session_id', 'release_id', 'title'])),
+      responses: { 201: response('已创建', workItemDetail), 200: response('同一幂等键重放', workItemDetail),
+        401: status[401], 403: status[403], 404: error('会话未登记、已结束或不属于当前设备'),
+        409: status[409], 422: status[422] } } },
+    '/v1/edge/work-items/{id}/submit': { post: { summary: '受管会话把本人工作项提交给本人，重复提交是同一状态',
+      security: [{ DeviceToken: [] }], parameters: [{ ...idPath, schema: workItemId }],
+      requestBody: requestBody(object({ session_id: text, release_id: toolId }, ['session_id', 'release_id'])),
+      responses: { 200: response('已提交的工作项', workItemDetail), 401: status[401], 403: status[403],
+        404: error('会话或工作项不存在'), 422: status[422] } } },
+    '/v1/edge/work-items/{id}/start': { post: { summary: '受管会话在会话自己的 workspace 里认领并开始本人工作',
+      security: [{ DeviceToken: [] }], parameters: [{ ...idPath, schema: workItemId }],
+      requestBody: requestBody(object({ session_id: text, release_id: toolId, workspace_id: workspaceId },
+        ['session_id', 'release_id'])),
+      responses: { 200: response('执行中的工作项与启动位置', object({ ...workItemDetail.properties, launch: workItemLaunch },
+        [...workItemDetail.required, 'launch'])), 401: status[401], 403: status[403],
+        404: error('会话或工作项不存在'), 409: status[409], 422: status[422] } } },
+    '/v1/edge/sessions': { get: { summary: '列出本人会话及分享给本人的会话',
+      security: [{ DeviceToken: [] }], parameters: [...edgeSessionAuth,
+        { name: 'state', in: 'query', schema: edgeSessionState },
+        { name: 'workspace_id', in: 'query', schema: workspaceId }],
+      responses: { 200: response('可见会话', object({ session_id: text, items: { type: 'array', items: edgeSessionSummary } })),
+        401: status[401], 403: status[403], 404: error('调用会话未登记、已结束或不属于当前设备'), 422: status[422] } } },
+    '/v1/edge/sessions/{id}': { get: { summary: '读取一个会话的最近发言和收件箱；running 表示还在跑，answer 为空',
+      security: [{ DeviceToken: [] }], parameters: [...edgeSessionAuth, edgeSessionPath],
+      responses: { 200: response('会话详情', edgeSessionDetail), 401: status[401], 403: status[403],
+        404: error('会话不存在或不可见') } } },
+    '/v1/edge/sessions/{id}/messages': { post: { summary: '给本人的另一个会话留言，可用 mentions 点名可见会话',
+      security: [{ DeviceToken: [] }], parameters: [edgeSessionPath],
+      requestBody: requestBody(object({ session_id: text, release_id: toolId, content: memberTaskDescription,
+        mentions: { type: 'array', maxItems: 8, items: edgeSessionId } }, ['session_id', 'release_id', 'content'])),
+      responses: { 201: response('已写入收件箱', object({ message: edgeSessionMessage,
+        target: object({ session_id: edgeSessionId, state: edgeSessionState, ended_at: nullableTimestamp }) })),
+        401: status[401], 403: status[403], 404: error('会话不存在或不可见'), 422: status[422] } } },
     '/v1/member-tasks': {
       get: listOf(memberTaskSummary, [caveFilter,{ name: 'box', in: 'query', schema: { ...text, enum: ['inbox', 'sent'] } }]),
       post: write(object({ assignee_id: text, title: memberTaskTitle, description: memberTaskDescription,cave_id:caveId },
