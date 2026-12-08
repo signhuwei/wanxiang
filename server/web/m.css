@@ -13,7 +13,8 @@ body {
   padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
   background: #fff; border-bottom: 1px solid #e5e7eb;
 }
-.m-brand { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.m-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.m-brand-mark { width: 28px; height: 28px; border-radius: 7px; flex: none; }
 .m-brand strong { font-size: 18px; }
 .m-muted { color: #6b7280; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 main { max-width: 560px; margin: 0 auto; padding: 16px 16px calc(28px + env(safe-area-inset-bottom, 0px)); }
