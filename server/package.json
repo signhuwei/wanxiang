@@ -8,7 +8,8 @@
     "seed": "bun src/seed.ts",
     "seed:mvp": "bun src/seed-mvp.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "rehearse:migration": "bun scripts/rehearse-tenant-migration.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "2.0.1-r.1",
