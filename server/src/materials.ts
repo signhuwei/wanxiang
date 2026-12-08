@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid } from './api';
 import { hash, iso } from './credentials';
-import { tenantActor, type ManagementOptions } from './management';
+import { expectRevision, tenantActor, type ManagementOptions } from './management';
 import type { Store, Transaction } from './store';
 
 type Reader = Pick<Transaction, 'all' | 'get'>;
@@ -64,5 +64,54 @@ export function materialRoutes(app: Hono, store: Store, opts: ManagementOptions)
         ['aud_' + ulid(), userId, 'material.create', id, JSON.stringify({ revision: 1, audience }), at]);
     });
     return c.json(db.get<Material>('SELECT * FROM materials WHERE id=?', [id])!, 201);
+  });
+  // Publishing a private stash item or widening/narrowing its audience is an
+  // owner-only revision (contracts/work-item.md §4: 改受众 is L2). Readers are
+  // replaced atomically with the audience so a revision never leaks to a
+  // reader who was just removed.
+  app.patch(base + '/:id', async (c) => {
+    const body = await c.req.json<Record<string, unknown>>();
+    const { db, userId } = tenantActor(store, c, opts.now());
+    const id = c.req.param('id')!;
+    const current = db.get<Material>('SELECT * FROM materials WHERE id=?', [id]);
+    if (!current || !canReadMaterial(db, current, userId)) throw new ApiError('not_found');
+    if (current.owner_id !== userId) throw new ApiError('forbidden');
+    expectRevision(body.revision, current.revision);
+    const title = body.title === undefined ? current.title : field(body.title, 'title', 160);
+    const content = body.content === undefined ? current.content ?? '' : field(body.content, 'content', 16_384);
+    const audience = body.audience === undefined
+      ? db.get<{ audience: string }>('SELECT audience FROM material_audiences WHERE material_id=?', [id])!.audience
+      : body.audience;
+    if (audience !== 'private' && audience !== 'cave_members' && audience !== 'explicit') invalid('audience');
+    if (audience === 'cave_members' && !current.cave_id) invalid('audience');
+    const replacing = body.audience !== undefined;
+    const readers = audience === 'explicit'
+      ? (body.readers === undefined && !replacing
+        ? db.all<{ user_id: string }>('SELECT user_id FROM material_readers WHERE material_id=?', [id]).map(row => row.user_id)
+        : body.readers)
+      : undefined;
+    if (audience === 'explicit' && (!Array.isArray(readers) || readers.length === 0 || readers.length > 200 ||
+        readers.some(reader => typeof reader !== 'string' || !db.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [reader])))) {
+      invalid('readers');
+    }
+    const at = iso(opts.now());
+    const updated = await db.write(sql => {
+      sql.run('UPDATE materials SET title=?,sha256=?,content=?,revision=revision+1 WHERE id=?',
+        [title, hash(content), content, id]);
+      if (replacing) {
+        sql.run('DELETE FROM material_audiences WHERE material_id=?', [id]);
+        sql.run('INSERT INTO material_audiences(material_id,audience) VALUES(?,?)', [id, audience]);
+      }
+      if (audience === 'explicit' && Array.isArray(readers)) {
+        sql.run('DELETE FROM material_readers WHERE material_id=?', [id]);
+        for (const reader of readers as string[]) {
+          sql.run('INSERT INTO material_readers(material_id,user_id) VALUES(?,?)', [id, reader]);
+        }
+      }
+      sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+        ['aud_' + ulid(), userId, 'material.update', id, JSON.stringify({ revision: current.revision + 1, audience }), at]);
+      return sql.get<Material>('SELECT * FROM materials WHERE id=?', [id])!;
+    });
+    return c.json(updated);
   });
 }

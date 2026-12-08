@@ -433,10 +433,15 @@ export function readiness(store: Store, dataDir: string, sql: Reader, item: Item
       ? (() => { const row = sql.get<{ device_id: string }>('SELECT device_id FROM workspaces WHERE id=?', [item.workspace_id]);
           return row ? { workspace_id: item.workspace_id, device_id: row.device_id, source: 'managed_launch' } : null; })()
       : null;
+  // Readiness is a dispatch-facing inventory: a member's private stash is not
+  // counted, and an audience the caller cannot see is not named here.
   const materials = item.cave_id
-    ? { count: sql.get<{ n: number }>('SELECT count(*) AS n FROM materials WHERE cave_id=?', [item.cave_id])!.n,
+    ? { count: sql.get<{ n: number }>(`SELECT count(*) AS n FROM materials m WHERE m.cave_id=?
+          AND EXISTS (SELECT 1 FROM material_audiences a WHERE a.material_id=m.id AND a.audience<>'private')`,
+        [item.cave_id])!.n,
         audiences: sql.all<{ audience: string }>(`SELECT DISTINCT a.audience FROM material_audiences a
-          JOIN materials m ON m.id=a.material_id WHERE m.cave_id=? ORDER BY a.audience`, [item.cave_id]).map(row => row.audience) }
+          JOIN materials m ON m.id=a.material_id WHERE m.cave_id=? AND a.audience<>'private'
+          ORDER BY a.audience`, [item.cave_id]).map(row => row.audience) }
     : { count: 0, audiences: [] as string[] };
   return { eligible, blocked, budget: { total_milli: total, used_milli: used, by_owner: { [item.owner_id]: used } },
     materials, location };

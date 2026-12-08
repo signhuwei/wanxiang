@@ -139,6 +139,15 @@ const workItemReadiness = object({ eligible: { type: 'array', items: object({ us
   materials: object({ count: sequence, audiences: { type: 'array', items: text } }),
   location: { anyOf: [object({ workspace_id: workspaceId, device_id: text, source: { ...text, enum: ['manual','managed_launch'] } }), { type: 'null' }] } });
 const workItemLaunch = object({ work_item_id: workItemId, workspace_id: workspaceId, device_id: text });
+const materialAudience = { ...text, enum: ['private', 'cave_members', 'explicit'] };
+const materialFields = { id: text, cave_id: nullableCaveId, owner_id: text, kind: { ...text, enum: ['excerpt', 'note'] },
+  title: memberTaskTitle, revision, sha256: nullableText, content: nullableText, created_at: timestamp };
+const material = object(materialFields);
+const materialWrite = object({ kind: { ...text, enum: ['excerpt', 'note'] }, title: memberTaskTitle,
+  content: memberTaskContent, cave_id: caveId, audience: materialAudience,
+  readers: { type: 'array', items: text, maxItems: 200 } }, ['kind', 'title', 'content']);
+const materialPatch = object({ revision, title: memberTaskTitle, content: memberTaskContent, audience: materialAudience,
+  readers: { type: 'array', items: text, maxItems: 200 } }, ['revision']);
 const edgeSessionId = { ...text, pattern: '^[0-9a-fA-F-]{36}$' };
 const edgeSessionState = { ...text, enum: ['running','ended'] };
 const edgeSessionFields = { id: edgeSessionId, agent: text, model: nullableText, workspace_id: nullableText,
@@ -1219,6 +1228,14 @@ export const openapi = {
       parameters: [workItemPath, ...headers], summary: '解除阻塞并回到执行中' } },
     '/v1/work-items/{id}/cancel': { post: { ...write(object({ revision }), workItemDetail, 'update', true),
       parameters: [workItemPath, ...headers], summary: '创建者取消草稿或待认领的工作' } },
+    '/v1/materials': { post: { ...write(materialWrite, material, 'create'),
+      summary: '建材料：默认私人宝地；指定 audience=private 时只有所有者可读' } },
+    '/v1/materials/{id}': {
+      get: { ...detailOf(material), summary: '读材料；不可见时按不存在处理，每次成功读取记审计',
+        parameters: [idPath, { name: 'purpose', in: 'query', schema: text }] },
+      patch: { ...write(materialPatch, material, 'update', true),
+        summary: '改标题/正文/受众；受众与读者在同一修订内整体替换' },
+    },
     '/v1/edge/work-items': { post: { summary: '受管会话在本人名下建草稿工作项，收件人是本人',
       security: [{ DeviceToken: [] }], requestBody: requestBody(object({ session_id: text, release_id: toolId,
         title: memberTaskTitle, body: memberTaskDescription, cave_id: caveId, parent_id: workItemId,
