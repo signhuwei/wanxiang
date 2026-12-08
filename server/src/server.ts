@@ -15,6 +15,7 @@ import { memberTaskRoutes } from './member-tasks';
 import { materialRoutes } from './materials';
 import { workItemReadinessRoutes, workItemRoutes } from './work-items';
 import { edgeWorkActionRoutes } from './edge-work-actions';
+import { sessionInterconnectRoutes } from './session-interconnect';
 import { caveRoutes } from './caves';
 import { directoryRoutes } from './lntn/directories';
 import { gngnRoutes } from './lntn/gngn';
@@ -166,6 +167,7 @@ export async function createServer(opts: Options) {
     workItemRoutes(app, store, management);
     workItemReadinessRoutes(app, store, management);
     edgeWorkActionRoutes(app, store, management);
+    sessionInterconnectRoutes(app, store, management);
     materialRoutes(app, store, management);
     caveRoutes(app, store, management);
     directoryRoutes(app, store, management, opts.presence);

@@ -18,6 +18,9 @@ pub(crate) struct Qualification {
     /// L1 work verbs (create/submit/start in the session's own workspace).
     #[serde(default)]
     pub(crate) work_actions: bool,
+    /// Lightweight session interconnect (list/read/message).
+    #[serde(default)]
+    pub(crate) session_interconnect: bool,
     pub(crate) delegation: bool,
 }
 

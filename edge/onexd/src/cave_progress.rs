@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use onex_core::{ipc::Request, ws::ToolRelease};
-use onex_core::ipc::WorkItemAction;
+use onex_core::ipc::{SessionAction, WorkItemAction};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -27,6 +27,12 @@ static WORK_SUBMIT: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(incl
     "../../../server/src/lntn/releases/1.2.0/work-submit.json")).expect("built-in work submit descriptor"));
 static WORK_START: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
     "../../../server/src/lntn/releases/1.2.0/work-start.json")).expect("built-in work start descriptor"));
+static SESSION_LIST: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
+    "../../../server/src/lntn/releases/1.2.0/session-list.json")).expect("built-in session list descriptor"));
+static SESSION_READ: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
+    "../../../server/src/lntn/releases/1.2.0/session-read.json")).expect("built-in session read descriptor"));
+static SESSION_MESSAGE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!(
+    "../../../server/src/lntn/releases/1.2.0/session-message.json")).expect("built-in session message descriptor"));
 
 fn matches_release(tool: &ToolRelease, release: &Release) -> bool {
     tool.name == release.name && tool.version == release.version && tool.kind == release.kind
@@ -68,6 +74,7 @@ pub(crate) fn tools(config: &McpConfig) -> Value {
     let mut tools = vec![entry(&DESCRIPTOR)];
     if config.mode == McpMode::LntnDrafts { tools.push(entry(&DRAFT_DESCRIPTOR)); }
     if config.work { for desc in [&*WORK_CREATE, &*WORK_SUBMIT, &*WORK_START] { tools.push(entry(desc)); } }
+    if config.session { for desc in [&*SESSION_LIST, &*SESSION_READ, &*SESSION_MESSAGE] { tools.push(entry(desc)); } }
     json!({"tools":tools})
 }
 
@@ -148,6 +155,94 @@ pub(crate) async fn forward_work(origin: &str, token: &str, release: &str, sessi
     Ok((status,serde_json::from_slice(&body)?))
 }
 
+fn session_id(value: &str) -> bool {
+    value.len() == 36 && value.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        && value.as_bytes().iter().enumerate().all(|(i, b)| *b == b'-' || !matches!(i, 8 | 13 | 18 | 23))
+}
+
+fn session_input(action: SessionAction, arguments: &Value) -> Option<Value> {
+    let object = arguments.as_object()?;
+    let allowed: &[&str] = match action {
+        SessionAction::List => &["state", "workspace_id"],
+        SessionAction::Read => &["session_id"],
+        SessionAction::Message => &["session_id", "content", "mentions"],
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) { return None; }
+    match action {
+        SessionAction::List => {
+            let mut input = json!({});
+            if let Some(state) = object.get("state") {
+                if !matches!(state.as_str(), Some("running" | "ended")) { return None; }
+                input["state"] = state.clone();
+            }
+            if let Some(workspace) = object.get("workspace_id") {
+                if !workspace.as_str().is_some_and(|id| !id.is_empty() && id.len() <= 128) { return None; }
+                input["workspace_id"] = workspace.clone();
+            }
+            Some(input)
+        }
+        SessionAction::Read => {
+            let id = object.get("session_id")?.as_str()?;
+            session_id(id).then(|| json!({"session_id":id}))
+        }
+        SessionAction::Message => {
+            let id = object.get("session_id")?.as_str()?;
+            if !session_id(id) { return None; }
+            let content = object.get("content")?.as_str()?;
+            if content.is_empty() || content.chars().count() > 4096 { return None; }
+            let mut input = json!({"session_id":id,"content":content});
+            if let Some(mentions) = object.get("mentions") {
+                let list = mentions.as_array()?;
+                if list.len() > 8 || !list.iter().all(|id| id.as_str().is_some_and(session_id)) { return None; }
+                input["mentions"] = mentions.clone();
+            }
+            Some(input)
+        }
+    }
+}
+
+pub(crate) async fn forward_session(origin: &str, token: &str, release: &str, session: &str,
+    action: SessionAction, input: &Value) -> anyhow::Result<(reqwest::StatusCode, Value)> {
+    let mut args = json!({"session_id":session,"release_id":release});
+    let endpoint = match action {
+        SessionAction::List => {
+            let mut query = String::new();
+            for key in ["state", "workspace_id"] {
+                if let Some(value) = input[key].as_str() {
+                    query.push_str(if query.is_empty() { "?" } else { "&" });
+                    query.push_str(&format!("{key}={}", url_encode(value)));
+                }
+            }
+            format!("sessions{query}")
+        }
+        SessionAction::Read => format!("sessions/{}", input["session_id"].as_str().unwrap_or("")),
+        SessionAction::Message => {
+            args["content"] = input["content"].clone();
+            if input["mentions"].is_array() { args["mentions"] = input["mentions"].clone(); }
+            format!("sessions/{}/messages", input["session_id"].as_str().unwrap_or(""))
+        }
+    };
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
+    let mut reply = client.post(format!("{origin}/v1/edge/{endpoint}")).bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(8))
+        .json(&args).send().await?;
+    let status = reply.status();
+    if !status.is_success() { return Ok((status, Value::Null)); }
+    let mut body = Vec::new();
+    while let Some(chunk) = reply.chunk().await? {
+        anyhow::ensure!(body.len() + chunk.len() <= 128 * 1024, "oversized session tool response");
+        body.extend_from_slice(&chunk);
+    }
+    Ok((status,serde_json::from_slice(&body)?))
+}
+
+fn url_encode(value: &str) -> String {
+    value.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+        other => format!("%{other:02X}"),
+    }).collect()
+}
+
 pub(crate) async fn call(config: &McpConfig, params: &Value) -> Value {
     let name = params["name"].as_str().unwrap_or("");
     let arguments = &params["arguments"];
@@ -168,6 +263,26 @@ pub(crate) async fn call(config: &McpConfig, params: &Value) -> Value {
         return match tokio::time::timeout(std::time::Duration::from_secs(12), ipc_call(config,request)).await {
             Ok(Ok(reply)) if reply["ok"] == true => json!({"content":[{"type":"text","text":reply["work"].to_string()}]}),
             Ok(Ok(reply)) => tool_error(reply["error"]["message"].as_str().unwrap_or("无法操作该工作项。")),
+            _ => tool_error("无法连接当前受管会话。"),
+        };
+    }
+    let session = if config.session {
+        [&*SESSION_LIST, &*SESSION_READ, &*SESSION_MESSAGE].iter()
+            .find(|desc| desc["tool"] == name).map(|_| match name {
+                "list_sessions" => SessionAction::List,
+                "read_session" => SessionAction::Read,
+                _ => SessionAction::Message,
+            })
+    } else { None };
+    if let Some(action) = session {
+        let Some(input) = session_input(action, arguments) else {
+            return tool_error("请检查会话参数。");
+        };
+        let request = Request::SessionTool { launch_id: config.launch_id.clone(), capability: config.capability.clone(),
+            release_id: config.release_id.clone(), action, input };
+        return match tokio::time::timeout(std::time::Duration::from_secs(12), ipc_call(config,request)).await {
+            Ok(Ok(reply)) if reply["ok"] == true => json!({"content":[{"type":"text","text":reply["session"].to_string()}]}),
+            Ok(Ok(reply)) => tool_error(reply["error"]["message"].as_str().unwrap_or("无法读取该会话。")),
             _ => tool_error("无法连接当前受管会话。"),
         };
     }
@@ -218,13 +333,15 @@ mod tests {
 
     #[test]
     fn work_verbs_are_listed_only_for_a_qualified_workflow_release() {
-        let config = |work| McpConfig { socket: "/tmp/onex.sock".into(), launch_id: "l".into(), capability: "c".into(),
-            release_id: "tool_test".into(), name: "onex_lntn".into(), mode: McpMode::CaveProgress, work };
+        let config = |work, session| McpConfig { socket: "/tmp/onex.sock".into(), launch_id: "l".into(), capability: "c".into(),
+            release_id: "tool_test".into(), name: "onex_lntn".into(), mode: McpMode::CaveProgress, work, session };
         let names = |value: &Value| value["tools"].as_array().unwrap().iter()
             .map(|tool| tool["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        assert_eq!(names(&tools(&config(false))), ["cave_progress"]);
-        assert_eq!(names(&tools(&config(true))),
+        assert_eq!(names(&tools(&config(false, false))), ["cave_progress"]);
+        assert_eq!(names(&tools(&config(true, false))),
             ["cave_progress", "lntn_work_create", "lntn_work_submit", "lntn_work_start"]);
+        assert_eq!(names(&tools(&config(false, true))),
+            ["cave_progress", "list_sessions", "read_session", "send_session_message"]);
     }
 
     #[test]

@@ -1,0 +1,31 @@
+{
+  "tool": "send_session_message",
+  "description": "给本人的另一个会话留一条消息，可用 mentions 点名。消息送达不等于对方已完成；对方在跑时仍按 running 汇报。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F-]{36}$"
+      },
+      "content": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "mentions": {
+        "type": "array",
+        "maxItems": 8,
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F-]{36}$"
+        }
+      }
+    },
+    "required": [
+      "session_id",
+      "content"
+    ],
+    "additionalProperties": false
+  }
+}

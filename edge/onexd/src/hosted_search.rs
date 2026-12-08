@@ -29,6 +29,9 @@ pub(crate) struct McpConfig {
     /// L1 work verbs are exposed only when this host qualified for them.
     #[serde(default)]
     pub work: bool,
+    /// Lightweight session interconnect verbs.
+    #[serde(default)]
+    pub session: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]

@@ -27,7 +27,7 @@
   {
     "agent": "codex", "version": "0.174.0", "os": "darwin", "arch": "arm64",
     "sha256": "5a636cfee64f3f39399a37ba9808fdeb737c6d90c5534dfa90deab7b8b9126c7",
-    "progress": true, "work_actions": true, "delegation": true
+    "progress": true, "work_actions": true, "session_interconnect": true, "delegation": true
   },
   {
     "agent": "kimi-code", "version": "2.9.0", "os": "darwin", "arch": "arm64",

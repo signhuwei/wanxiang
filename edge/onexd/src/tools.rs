@@ -511,6 +511,7 @@ pub(crate) fn apply(
                 capability: search.capability.to_owned(),
                 mode: crate::hosted_search::McpMode::Search,
                 work: false,
+                session: false,
             };
             crate::launch::write_private(&config, &serde_json::to_vec(&payload)?)?;
             servers.push(Mcp {

@@ -208,6 +208,14 @@ pub enum Request {
         action: WorkItemAction,
         input: Value,
     },
+    /// Lightweight session interconnect (P3): list, read, and leave a message.
+    SessionTool {
+        launch_id: String,
+        capability: String,
+        release_id: String,
+        action: SessionAction,
+        input: Value,
+    },
     /// Upgrade the daemon only after active launches, artifact work and inference have finished.
     /// A rejected request leaves the process and its children untouched.
     ShutdownWhenIdle {
@@ -223,6 +231,14 @@ pub enum WorkItemAction {
     Create,
     Submit,
     Start,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionAction {
+    List,
+    Read,
+    Message,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

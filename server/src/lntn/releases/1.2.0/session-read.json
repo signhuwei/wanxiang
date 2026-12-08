@@ -1,0 +1,17 @@
+{
+  "tool": "read_session",
+  "description": "读取一个会话的最近发言和留言。state=running 时如实返回还在跑，answer 为空；不要把它说成完成。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F-]{36}$"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "additionalProperties": false
+  }
+}
