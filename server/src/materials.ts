@@ -6,7 +6,7 @@ import { expectRevision, tenantActor, type ManagementOptions } from './managemen
 import type { Store, Transaction } from './store';
 
 type Reader = Pick<Transaction, 'all' | 'get'>;
-type Material = { id: string; cave_id: string | null; owner_id: string; kind: string; title: string;
+type Material = { id: string; cave_id: string | null; owner_id: string; kind: string; role: string; title: string;
   revision: number; sha256: string | null; content: string | null; created_at: string };
 
 export function canReadMaterial(sql: Reader, material: Material, user: string) {
@@ -40,10 +40,16 @@ export function materialRoutes(app: Hono, store: Store, opts: ManagementOptions)
     const { db, userId } = tenantActor(store, c, opts.now());
     const kind = body.kind;
     if (kind !== 'note' && kind !== 'excerpt') invalid('kind');
+    const role = body.role ?? 'material';
+    if (role !== 'material' && role !== 'memory') invalid('role');
     const content = field(body.content, 'content', 16_384);
-    const audience = body.audience ?? 'private';
-    if (audience !== 'private' && audience !== 'cave_members' && audience !== 'explicit') invalid('audience');
     const cave = body.cave_id === undefined ? null : field(body.cave_id, 'cave_id');
+    // Project memory belongs to a project, so it always names a cave and is
+    // never private: a private note is the stash, a memory is shared.
+    if (role === 'memory' && !cave) invalid('cave_id');
+    const audience = body.audience ?? (role === 'memory' ? 'cave_members' : 'private');
+    if (audience !== 'private' && audience !== 'cave_members' && audience !== 'explicit') invalid('audience');
+    if (role === 'memory' && audience === 'private') invalid('audience');
     if (cave && !db.get("SELECT 1 FROM cave_members WHERE cave_id=? AND user_id=? AND status IN ('creator','member')",
       [cave, userId])) throw new ApiError('not_found');
     const readers = audience === 'explicit' ? body.readers : undefined;
@@ -54,8 +60,8 @@ export function materialRoutes(app: Hono, store: Store, opts: ManagementOptions)
     const id = 'mat_' + ulid();
     const at = iso(opts.now());
     await db.write(sql => {
-      sql.run(`INSERT INTO materials(id,cave_id,owner_id,kind,title,revision,sha256,content,created_at)
-        VALUES(?,?,?,?,?,1,?,?,?)`, [id, cave, userId, kind, field(body.title, 'title', 160), hash(content), content, at]);
+      sql.run(`INSERT INTO materials(id,cave_id,owner_id,kind,role,title,revision,sha256,content,created_at)
+        VALUES(?,?,?,?,?,?,1,?,?,?)`, [id, cave, userId, kind, role, field(body.title, 'title', 160), hash(content), content, at]);
       sql.run('INSERT INTO material_audiences(material_id,audience) VALUES(?,?)', [id, audience]);
       for (const reader of (readers as string[] | undefined) ?? []) {
         sql.run('INSERT INTO material_readers(material_id,user_id) VALUES(?,?)', [id, reader]);
@@ -83,6 +89,7 @@ export function materialRoutes(app: Hono, store: Store, opts: ManagementOptions)
       ? db.get<{ audience: string }>('SELECT audience FROM material_audiences WHERE material_id=?', [id])!.audience
       : body.audience;
     if (audience !== 'private' && audience !== 'cave_members' && audience !== 'explicit') invalid('audience');
+    if (current.role === 'memory' && audience === 'private') invalid('audience');
     if (audience === 'cave_members' && !current.cave_id) invalid('audience');
     const replacing = body.audience !== undefined;
     const readers = audience === 'explicit'

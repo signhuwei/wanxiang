@@ -136,14 +136,16 @@ const workItemPatch = object({ revision, title: memberTaskTitle, body: memberTas
 const workItemReadiness = object({ eligible: { type: 'array', items: object({ user_id: text, agent_role: nullableText, device_id: text }) },
   blocked: { type: 'array', items: object({ user_id: text, reason: workItemBlockReason }) },
   budget: object({ total_milli: sequence, used_milli: sequence, by_owner: { type: 'object', additionalProperties: sequence } }),
-  materials: object({ count: sequence, audiences: { type: 'array', items: text } }),
+  materials: object({ count: sequence, memory: sequence, audiences: { type: 'array', items: text } }),
   location: { anyOf: [object({ workspace_id: workspaceId, device_id: text, source: { ...text, enum: ['manual','managed_launch'] } }), { type: 'null' }] } });
 const workItemLaunch = object({ work_item_id: workItemId, workspace_id: workspaceId, device_id: text });
 const materialAudience = { ...text, enum: ['private', 'cave_members', 'explicit'] };
 const materialFields = { id: text, cave_id: nullableCaveId, owner_id: text, kind: { ...text, enum: ['excerpt', 'note'] },
+  role: { ...text, enum: ['material', 'memory'] },
   title: memberTaskTitle, revision, sha256: nullableText, content: nullableText, created_at: timestamp };
 const material = object(materialFields);
-const materialWrite = object({ kind: { ...text, enum: ['excerpt', 'note'] }, title: memberTaskTitle,
+const materialWrite = object({ kind: { ...text, enum: ['excerpt', 'note'] },
+  role: { ...text, enum: ['material', 'memory'] }, title: memberTaskTitle,
   content: memberTaskContent, cave_id: caveId, audience: materialAudience,
   readers: { type: 'array', items: text, maxItems: 200 } }, ['kind', 'title', 'content']);
 const materialPatch = object({ revision, title: memberTaskTitle, content: memberTaskContent, audience: materialAudience,

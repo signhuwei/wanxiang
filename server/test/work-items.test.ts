@@ -181,7 +181,7 @@ test('readiness names the fixed blocked reasons for a device-less member and rep
     expect(offline.deviceId).toBe('dev_off');
     expect(ready.blocked).toEqual([{ user_id: worker.id, reason: 'device_offline' }]);
     expect(ready.budget).toEqual({ total_milli: 0, used_milli: 0, by_owner: { [f.ownerId]: 0 } });
-    expect(ready.materials).toEqual({ count: 0, audiences: [] });
+    expect(ready.materials).toEqual({ count: 0, memory: 0, audiences: [] });
   } finally { await f.close(); }
 });
 
@@ -223,7 +223,24 @@ test('materials separate the private stash from shared material and audit every 
     // Readiness reports the cave's material inventory.
     const item = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, cave_id: 'cav_m', title: 'T' });
     expect((await f.call(`${base}/${item.id}/readiness`, 200, f.owner)).materials)
-      .toEqual({ count: 2, audiences: ['cave_members', 'explicit'] });
+      .toEqual({ count: 2, memory: 0, audiences: ['cave_members', 'explicit'] });
+
+    // Project memory is shared with the project by default, so an outsider
+    // gets no read and leaves no audit row; it never needs a private flag.
+    await f.call('materials', 422, f.owner, { kind: 'note', role: 'memory', title: '无洞天记忆', content: 'x' });
+    await f.call('materials', 422, f.owner, { kind: 'note', role: 'memory', cave_id: 'cav_m',
+      title: '私有记忆', content: 'x', audience: 'private' });
+    const memory = await f.call('materials', 201, f.owner, { kind: 'note', role: 'memory', cave_id: 'cav_m',
+      title: '项目约定', content: '口径以财务复核为准' });
+    expect(memory).toMatchObject({ role: 'memory', cave_id: 'cav_m', revision: 1 });
+    expect((await f.call(`materials/${memory.id}`, 200, worker.token)).content).toBe('口径以财务复核为准');
+    const auditsBefore = f.db().all<unknown>("SELECT 1 FROM audit WHERE action='material.read'").length;
+    const rowsBefore = f.db().all<unknown>('SELECT 1 FROM materials').length;
+    await f.call(`materials/${memory.id}`, 404, stranger.token);
+    expect(f.db().all<unknown>("SELECT 1 FROM audit WHERE action='material.read'").length).toBe(auditsBefore);
+    expect(f.db().all<unknown>('SELECT 1 FROM materials').length).toBe(rowsBefore);
+    expect((await f.call(`${base}/${item.id}/readiness`, 200, f.owner)).materials)
+      .toEqual({ count: 3, memory: 1, audiences: ['cave_members', 'explicit'] });
 
     // The owner can publish a private stash item and later narrow it again;
     // readers are replaced with the audience on the same revision.
