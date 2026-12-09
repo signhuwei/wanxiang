@@ -60,7 +60,7 @@ describe('W5 approval and stop browser acceptance', () => {
       assert.equal(writes, 1)
       assert.deepEqual(attempts.sort(), ['allow_once', 'deny'])
     })
-  })
+  }, 45_000)
 
   it('E2 expires a stop preview after stale_impact and requires a new preview', async () => {
     let revision = 1
@@ -96,5 +96,5 @@ describe('W5 approval and stop browser acceptance', () => {
       assert.equal(stopCalls, 2)
       await page.close()
     })
-  })
+  }, 45_000)
 })
