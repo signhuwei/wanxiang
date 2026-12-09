@@ -191,11 +191,16 @@ export function recoverUnstartedCommand(
  * Query instance by (command_id, generation); if found, report starting/running.
  */
 export function recoverStartedCommand(
-  _sql: Reader,
-  _command_id: string,
-  _generation: number
-): { status: 'uncertain' } {
-  // CONTRACT-PENDING: wait for Edge instance.query(command_id, generation).
-  // Delivery receipt evidence cannot prove that this generation started a host.
-  return { status: 'uncertain' };
+  sql: Reader,
+  command_id: string,
+  generation: number
+): { status: 'starting' | 'running' | 'uncertain' } {
+  const result = sql.get<{ status: 'starting' | 'running' }>(`
+    SELECT r.status FROM bus_instance_recoveries r JOIN bus_deliveries d ON d.id=r.delivery_id
+    WHERE d.command_id=? AND r.generation=? AND r.status IN ('starting','running')
+      AND d.stage IN ('queued','edge_received')
+      AND NOT EXISTS (SELECT 1 FROM bus_deliveries newer WHERE newer.device_id=d.device_id
+        AND newer.command_id=d.command_id AND (newer.stream_gen,newer.stream_seq)>(d.stream_gen,d.stream_seq))
+    ORDER BY r.updated_at DESC, r.delivery_id LIMIT 1`, [command_id, generation]);
+  return result ?? { status: 'uncertain' };
 }

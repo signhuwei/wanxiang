@@ -1,14 +1,13 @@
+import { ulid } from 'ulid';
 import { iso } from './credentials';
 import type { Transaction } from './store';
-
-type Reader = Pick<Transaction, 'get' | 'all'>;
 
 /**
  * C-Si-Bus delivery streams and cursors (csi-bus-v0 §6).
  *
  * Each (device_id, gen) defines a stream. last_assigned_seq is the highest
  * sequence number allocated; last_resolved_seq is the highest consecutive
- * number whose queue obligation has ended (acked or tombstoned). They advance
+ * number whose queue obligation has ended (native receipt or tombstone). They advance
  * independently: unresolved seq 41 does not block seq 42 assignment.
  */
 
@@ -16,6 +15,7 @@ export type StreamCursor = {
   device_id: string;
   gen: number;
   last_assigned_seq: number;
+  acked_seq: number;
   last_resolved_seq: number;
   updated_at: string;
 };
@@ -55,7 +55,7 @@ export function getOrCreateStream(sql: Transaction, device_id: string, at: numbe
     [device_id, 1, 0, 0, stamp]
   );
 
-  return { device_id, gen: 1, last_assigned_seq: 0, last_resolved_seq: 0, updated_at: stamp };
+  return { device_id, gen: 1, last_assigned_seq: 0, acked_seq: 0, last_resolved_seq: 0, updated_at: stamp };
 }
 
 /**
@@ -78,7 +78,7 @@ export function assignSequence(
   }
 
   const stream_seq = stream.last_assigned_seq + 1;
-  const delivery_id = `tdl_${device_id.slice(4, 10)}_${gen}_${stream_seq}`;
+  const delivery_id = 'tdl_' + ulid(at);
   const stamp = iso(at);
 
   sql.run(
@@ -105,8 +105,8 @@ export function tombstoneDelivery(
   reason: 'expired' | 'cancelled',
   at: number
 ): void {
-  const delivery = sql.get<{ stage: string; attempt_outcome: string; stream_seq: number; device_id: string; stream_gen: number }>(
-    'SELECT stage, attempt_outcome, stream_seq, device_id, stream_gen FROM bus_deliveries WHERE id=?',
+  const delivery = sql.get<{ stage: string; attempt_outcome: string; sent_at: string | null; device_id: string; stream_gen: number }>(
+    'SELECT stage, attempt_outcome, sent_at, device_id, stream_gen FROM bus_deliveries WHERE id=?',
     [delivery_id]
   );
 
@@ -114,7 +114,7 @@ export function tombstoneDelivery(
     throw new Error(JSON.stringify({ code: 'not_found', message: '投递记录不存在' }));
   }
 
-  if (delivery.stage !== 'queued' || delivery.attempt_outcome !== 'none') {
+  if (delivery.sent_at !== null || delivery.stage !== 'queued' || delivery.attempt_outcome !== 'none') {
     throw new Error(JSON.stringify({
       code: 'conflict',
       message: '已尝试投送的记录不能跳过',
@@ -136,8 +136,7 @@ export function tombstoneDelivery(
 
 /**
  * Advance last_resolved_seq to the highest consecutive sequence where all
- * preceding sequences are resolved (stage in {skipped, cancelled, session_received}
- * or attempt_outcome != none).
+ * preceding sequences have a tombstone, confirmed withdrawal, or native receipt.
  */
 export function advanceResolvedSeq(
   sql: Transaction,
@@ -159,21 +158,19 @@ export function advanceResolvedSeq(
   let advanced = false;
 
   while (next_seq <= stream.last_assigned_seq) {
-    const delivery = sql.get<{ stage: string; attempt_outcome: string }>(
-      `SELECT stage, attempt_outcome FROM bus_deliveries
+    const delivery = sql.get<Pick<Delivery, 'stage' | 'evidence_source' | 'skip_reason'> & { cancel_outcome: string | null }>(
+      `SELECT stage, evidence_source, skip_reason, cancel_outcome FROM bus_deliveries
        WHERE device_id=? AND stream_gen=? AND stream_seq=?`,
       [device_id, gen, next_seq]
     );
 
     if (!delivery) break;
 
-    // Resolved conditions: tombstoned, or has evidence
-    const is_tombstoned = delivery.stage === 'skipped' || delivery.stage === 'cancelled';
-    const has_evidence = delivery.attempt_outcome !== 'none';
-
-    if (!is_tombstoned && !has_evidence) {
-      break;
-    }
+    const terminal = (delivery.stage === 'skipped' && delivery.skip_reason === 'expired') ||
+      (delivery.stage === 'cancelled' && (delivery.skip_reason === 'cancelled' || delivery.cancel_outcome === 'cancelled'));
+    const native = delivery.stage === 'session_received' &&
+      (delivery.evidence_source === 'hook' || delivery.evidence_source === 'native_record' || delivery.evidence_source === 'host_ack');
+    if (!terminal && !native) break;
 
     next_seq++;
     advanced = true;
@@ -193,30 +190,17 @@ export function advanceResolvedSeq(
 }
 
 /**
- * Acknowledge delivery from edge. Updates stage to edge_received and attempt_outcome to ok.
+ * Acknowledge durable device inbox storage. Host attempts and resolution are independent.
  */
-export function ackDelivery(
-  sql: Transaction,
-  delivery_id: string,
-  at: number
-): void {
-  const delivery = sql.get<{ device_id: string; stream_gen: number }>(
-    'SELECT device_id, stream_gen FROM bus_deliveries WHERE id=?',
-    [delivery_id]
-  );
-
+export function ackDelivery(sql: Transaction, delivery_id: string, at: number): void {
+  const delivery = sql.get<Pick<Delivery, 'stage'>>('SELECT stage FROM bus_deliveries WHERE id=?', [delivery_id]);
   if (!delivery) {
     throw new Error(JSON.stringify({ code: 'not_found', message: '投递记录不存在' }));
   }
+  if (delivery.stage !== 'queued') return;
 
-  const stamp = iso(at);
-  sql.run(
-    `UPDATE bus_deliveries SET stage=?, attempt_outcome=?, evidence_source=?, updated_at=?
-     WHERE id=?`,
-    ['edge_received', 'ok', 'device', stamp, delivery_id]
-  );
-
-  advanceResolvedSeq(sql, delivery.device_id, delivery.stream_gen, at);
+  sql.run(`UPDATE bus_deliveries SET stage='edge_received', evidence_source='device', updated_at=? WHERE id=?`,
+    [iso(at), delivery_id]);
 }
 
 /**

@@ -279,6 +279,8 @@ export async function createServer(opts: Options) {
     let closing: Promise<void> | undefined;
     return {
       server, store, projection,
+      assignBusCommand: edge.assignBusCommand, withdrawBusCommand: edge.withdrawBusCommand,
+      bindBusExecution: edge.bindBusExecution, recoverStartedCommand: edge.recoverStartedCommand,
       close() {
         return closing ??= (async () => {
           shuttingDown = true;
