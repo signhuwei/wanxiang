@@ -48,8 +48,9 @@ export async function setupDb() {
   }
 }
 
-export function issueRun(sql: Transaction, opKey: string, expiry = expiresAt, issuedAt = at) {
-  return issueCommand(sql, 't1', 'u1', opKey, 'hash_' + opKey, {
+export function issueRun(sql: Transaction, opKey: string, expiry = expiresAt, issuedAt = at,
+  actor = { tenantId: 't1', userId: 'u1' }) {
+  return issueCommand(sql, actor.tenantId, actor.userId, opKey, 'hash_' + opKey, {
     action: 'run.request',
     target_kind: 'edge_launch',
     target_json: JSON.stringify({ edge_id: deviceId, agent: 'codex' }),
