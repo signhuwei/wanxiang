@@ -1,5 +1,6 @@
 //! onexd、onex-cli 和测试共用的类型。
 
+pub mod bus_approval;
 pub mod bus_evidence;
 pub mod bus_generation;
 pub mod bus_inbox;
