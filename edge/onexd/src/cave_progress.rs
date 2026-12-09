@@ -1,5 +1,7 @@
 use std::sync::LazyLock;
 
+use sha2::{Digest, Sha256};
+
 use onex_core::{ipc::Request, ws::ToolRelease};
 use onex_core::ipc::{SessionAction, WorkItemAction};
 use serde::Deserialize;
@@ -105,29 +107,32 @@ fn work_id(id: &str) -> bool {
         tail.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)))
 }
 
-fn work_input(action: WorkItemAction, arguments: &Value) -> Option<Value> {
+pub(crate) fn work_input(action: WorkItemAction, arguments: &Value) -> Option<Value> {
     let object = arguments.as_object()?;
-    let allowed: &[&str] = match action { WorkItemAction::Create => &["title", "body", "cave_id"], _ => &["work_item_id"] };
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) { return None; }
-    match action {
-        WorkItemAction::Create => {
-            let title = object.get("title")?.as_str()?;
-            if title.is_empty() || title.chars().count() > 160 { return None; }
-            if object.get("body").is_some_and(|body| !body.is_string()) { return None; }
-            let body = object.get("body").and_then(Value::as_str).unwrap_or("");
-            if body.len() > 4096 { return None; }
-            let mut input = json!({"title":title,"body":body});
-            if let Some(cave) = object.get("cave_id") {
-                if !cave.as_str().is_some_and(valid_id) { return None; }
-                input["cave_id"] = cave.clone();
-            }
-            Some(input)
-        }
-        _ => {
-            let id = object.get("work_item_id")?.as_str()?;
-            work_id(id).then(|| json!({"work_item_id":id}))
-        }
+    if action != WorkItemAction::Create {
+        let id = object.get("work_item_id")?.as_str()?;
+        return (object.len() == 1 && work_id(id)).then(|| json!({"work_item_id":id}));
     }
+    if object.keys().any(|key| !matches!(key.as_str(), "title" | "body" | "cave_id")) {
+        return None;
+    }
+    let title = object.get("title")?.as_str()?;
+    if title.trim().is_empty() || title.encode_utf16().count() > 160 || title.contains('\0') {
+        return None;
+    }
+    let body = match object.get("body") {
+        Some(body) => body.as_str()?,
+        None => "",
+    };
+    if body.encode_utf16().count() > 4096 || body.contains('\0') {
+        return None;
+    }
+    let mut input = json!({"title":title,"body":body});
+    if let Some(cave) = object.get("cave_id") {
+        if !cave.as_str().is_some_and(valid_id) { return None; }
+        input["cave_id"] = cave.clone();
+    }
+    Some(input)
 }
 
 pub(crate) async fn forward_work(origin: &str, token: &str, release: &str, session: &str,
@@ -135,32 +140,68 @@ pub(crate) async fn forward_work(origin: &str, token: &str, release: &str, sessi
     let mut args = json!({"session_id":session,"release_id":release});
     let endpoint = match action {
         WorkItemAction::Create => {
-            for (key, value) in input.as_object().into_iter().flatten() { args[key.as_str()] = value.clone(); }
-            "work-items".to_string()
+            // The signed tool has no retry argument. Identical drafts from the same
+            // native session use the same key, even after an MCP restart or a lost reply.
+            let key = Sha256::digest(serde_json::to_vec(&("lntn_work_create", session, input))?);
+            args["idempotency_key"] = json!(format!("edge:{key:x}"));
+            for key in ["title", "body", "cave_id"] {
+                if let Some(value) = input.get(key) {
+                    args[key] = value.clone();
+                }
+            }
+            "work-items".to_owned()
         }
         WorkItemAction::Submit => format!("work-items/{}/submit", input["work_item_id"].as_str().unwrap_or("")),
         WorkItemAction::Start => format!("work-items/{}/start", input["work_item_id"].as_str().unwrap_or("")),
     };
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
-    let mut reply = client.post(format!("{origin}/v1/edge/{endpoint}")).bearer_auth(token)
-        .timeout(std::time::Duration::from_secs(8))
-        .json(&args).send().await?;
+    tool_response(client.post(format!("{origin}/v1/edge/{endpoint}")).bearer_auth(token).json(&args)).await
+}
+
+pub(crate) fn work_receipt(action: WorkItemAction, input: &Value, detail: &Value) -> bool {
+    let Some(id) = detail["id"].as_str().filter(|id| work_id(id)) else {
+        return false;
+    };
+    if detail["owner_id"].as_str().is_none() || detail["owner_id"] != detail["executor_id"] {
+        return false;
+    }
+    if action != WorkItemAction::Create && detail["id"] != input["work_item_id"] {
+        return false;
+    }
+    match action {
+        WorkItemAction::Create => detail["status"].is_string(),
+        WorkItemAction::Submit => matches!(detail["status"].as_str(), Some("submitted" | "running")),
+        WorkItemAction::Start => {
+            let launch = &detail["launch"];
+            let location = &detail["location"];
+            detail["status"] == "running"
+                && launch["work_item_id"] == id
+                && location["workspace_id"].is_string()
+                && location["device_id"].is_string()
+                && launch["workspace_id"] == location["workspace_id"]
+                && launch["device_id"] == location["device_id"]
+        }
+    }
+}
+
+async fn tool_response(request: reqwest::RequestBuilder) -> anyhow::Result<(reqwest::StatusCode, Value)> {
+    let mut reply = request.timeout(std::time::Duration::from_secs(8)).send().await?;
     let status = reply.status();
     if !status.is_success() { return Ok((status, Value::Null)); }
     let mut body = Vec::new();
     while let Some(chunk) = reply.chunk().await? {
-        anyhow::ensure!(body.len() + chunk.len() <= 128 * 1024, "oversized work tool response");
+        anyhow::ensure!(body.len() + chunk.len() <= 128 * 1024, "oversized managed tool response");
         body.extend_from_slice(&chunk);
     }
-    Ok((status,serde_json::from_slice(&body)?))
+    Ok((status, serde_json::from_slice(&body)?))
 }
 
 fn session_id(value: &str) -> bool {
     value.len() == 36 && value.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-        && value.as_bytes().iter().enumerate().all(|(i, b)| *b == b'-' || !matches!(i, 8 | 13 | 18 | 23))
+        && value.bytes().enumerate().all(|(i, b)| (b == b'-') == matches!(i, 8 | 13 | 18 | 23))
 }
 
-fn session_input(action: SessionAction, arguments: &Value) -> Option<Value> {
+pub(crate) fn session_input(action: SessionAction, arguments: &Value) -> Option<Value> {
     let object = arguments.as_object()?;
     let allowed: &[&str] = match action {
         SessionAction::List => &["state", "workspace_id"],
@@ -189,7 +230,7 @@ fn session_input(action: SessionAction, arguments: &Value) -> Option<Value> {
             let id = object.get("session_id")?.as_str()?;
             if !session_id(id) { return None; }
             let content = object.get("content")?.as_str()?;
-            if content.is_empty() || content.chars().count() > 4096 { return None; }
+            if content.trim().is_empty() || content.encode_utf16().count() > 4096 { return None; }
             let mut input = json!({"session_id":id,"content":content});
             if let Some(mentions) = object.get("mentions") {
                 let list = mentions.as_array()?;
@@ -201,51 +242,96 @@ fn session_input(action: SessionAction, arguments: &Value) -> Option<Value> {
     }
 }
 
-pub(crate) async fn forward_session(origin: &str, token: &str, release: &str, session: &str,
-    action: SessionAction, input: &Value) -> anyhow::Result<(reqwest::StatusCode, Value)> {
-    let mut args = json!({"session_id":session,"release_id":release});
-    let endpoint = match action {
-        SessionAction::List => {
-            let mut query = String::new();
-            for key in ["state", "workspace_id"] {
-                if let Some(value) = input[key].as_str() {
-                    query.push_str(if query.is_empty() { "?" } else { "&" });
-                    query.push_str(&format!("{key}={}", url_encode(value)));
-                }
-            }
-            format!("sessions{query}")
-        }
-        SessionAction::Read => format!("sessions/{}", input["session_id"].as_str().unwrap_or("")),
-        SessionAction::Message => {
-            args["content"] = input["content"].clone();
-            if input["mentions"].is_array() { args["mentions"] = input["mentions"].clone(); }
-            format!("sessions/{}/messages", input["session_id"].as_str().unwrap_or(""))
-        }
-    };
+pub(crate) async fn forward_session(
+    origin: &str,
+    token: &str,
+    release: &str,
+    session: &str,
+    action: SessionAction,
+    input: &Value,
+) -> anyhow::Result<(reqwest::StatusCode, Value)> {
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
-    let mut reply = client.post(format!("{origin}/v1/edge/{endpoint}")).bearer_auth(token)
-        .timeout(std::time::Duration::from_secs(8))
-        .json(&args).send().await?;
-    let status = reply.status();
-    if !status.is_success() { return Ok((status, Value::Null)); }
-    let mut body = Vec::new();
-    while let Some(chunk) = reply.chunk().await? {
-        anyhow::ensure!(body.len() + chunk.len() <= 128 * 1024, "oversized session tool response");
-        body.extend_from_slice(&chunk);
-    }
-    Ok((status,serde_json::from_slice(&body)?))
+    tool_response(session_request(&client, origin, release, session, action, input).bearer_auth(token)).await
 }
 
-fn url_encode(value: &str) -> String {
-    value.bytes().map(|b| match b {
-        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-        other => format!("%{other:02X}"),
-    }).collect()
+fn session_request(
+    client: &reqwest::Client,
+    origin: &str,
+    release: &str,
+    session: &str,
+    action: SessionAction,
+    input: &Value,
+) -> reqwest::RequestBuilder {
+    let base = format!("{origin}/v1/edge/sessions");
+    let auth = [("session_id", session), ("release_id", release)];
+    let target = input["session_id"].as_str().unwrap_or_default();
+    match action {
+        SessionAction::List => {
+            let mut request = client.get(base).query(&auth);
+            for key in ["state", "workspace_id"] {
+                if let Some(value) = input[key].as_str() {
+                    request = request.query(&[(key, value)]);
+                }
+            }
+            request
+        }
+        SessionAction::Read => client.get(format!("{base}/{target}")).query(&auth),
+        SessionAction::Message => {
+            let mut body = json!({"session_id":session,"release_id":release,"content":input["content"]});
+            if let Some(mentions) = input.get("mentions") {
+                body["mentions"] = mentions.clone();
+            }
+            client.post(format!("{base}/{target}/messages")).json(&body)
+        }
+    }
+}
+
+pub(crate) fn session_receipt(action: SessionAction, input: &Value, caller: &str, mut detail: Value) -> Option<Value> {
+    let state_valid = |state: &Value| matches!(state.as_str(), Some("running" | "ended"));
+    match action {
+        SessionAction::List => {
+            if detail["session_id"] != caller || !detail["items"].as_array()?.iter().all(|item| state_valid(&item["state"])) {
+                return None;
+            }
+        }
+        SessionAction::Read => {
+            if detail["id"] != input["session_id"] || !state_valid(&detail["state"]) {
+                return None;
+            }
+            if detail["state"] == "running" {
+                detail["answer"] = Value::Null;
+            }
+        }
+        SessionAction::Message => {
+            if detail["target"]["session_id"] != input["session_id"]
+                || detail["message"]["to_session"] != input["session_id"]
+                || !detail["message"]["id"].is_string()
+                || !state_valid(&detail["target"]["state"])
+            {
+                return None;
+            }
+        }
+    }
+    Some(detail)
+}
+
+fn session_result(action: SessionAction, detail: &Value) -> Value {
+    let status = match action {
+        SessionAction::Read if detail["state"] == "running" => Some("该会话还在跑。"),
+        SessionAction::Message if detail["target"]["state"] == "running" => Some("留言已送达，对方会话还在跑。"),
+        _ => None,
+    };
+    let mut content = vec![json!({"type":"text","text":detail.to_string()})];
+    if let Some(status) = status {
+        content.insert(0, json!({"type":"text","text":status}));
+    }
+    json!({"content":content})
 }
 
 pub(crate) async fn call(config: &McpConfig, params: &Value) -> Value {
     let name = params["name"].as_str().unwrap_or("");
-    let arguments = &params["arguments"];
+    let empty = json!({});
+    let arguments = params.get("arguments").unwrap_or(&empty);
     let work = if config.work {
         [&*WORK_CREATE, &*WORK_SUBMIT, &*WORK_START].iter()
             .find(|desc| desc["tool"] == name).map(|_| match name {
@@ -281,7 +367,7 @@ pub(crate) async fn call(config: &McpConfig, params: &Value) -> Value {
         let request = Request::SessionTool { launch_id: config.launch_id.clone(), capability: config.capability.clone(),
             release_id: config.release_id.clone(), action, input };
         return match tokio::time::timeout(std::time::Duration::from_secs(12), ipc_call(config,request)).await {
-            Ok(Ok(reply)) if reply["ok"] == true => json!({"content":[{"type":"text","text":reply["session"].to_string()}]}),
+            Ok(Ok(reply)) if reply["ok"] == true => session_result(action, &reply["session"]),
             Ok(Ok(reply)) => tool_error(reply["error"]["message"].as_str().unwrap_or("无法读取该会话。")),
             _ => tool_error("无法连接当前受管会话。"),
         };
@@ -351,9 +437,42 @@ mod tests {
         assert_eq!(work_input(WorkItemAction::Create, &json!({"title":""})), None);
         assert_eq!(work_input(WorkItemAction::Create, &json!({"title":"x","owner_id":"u"})), None);
         assert_eq!(work_input(WorkItemAction::Create, &json!({"title":"x","cave_id":"cave"})), None);
+        assert_eq!(work_input(WorkItemAction::Create, &json!({"title":"  "})), None);
+        assert_eq!(work_input(WorkItemAction::Create, &json!({"title":"x","body":"\0"})), None);
         let id = "wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y2";
         assert_eq!(work_input(WorkItemAction::Submit, &json!({"work_item_id":id})),
             Some(json!({"work_item_id":id})));
         assert_eq!(work_input(WorkItemAction::Start, &json!({"work_item_id":"wi_bad"})), None);
+    }
+
+    #[test]
+    fn work_receipts_are_bound_to_the_requested_item_and_owner() {
+        let id = "wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y2";
+        let base = |status| json!({"id":id,"owner_id":"usr_a","executor_id":"usr_a","status":status});
+        assert!(work_receipt(WorkItemAction::Create, &json!({}), &base("draft")));
+        assert!(work_receipt(WorkItemAction::Submit, &json!({"work_item_id":id}), &base("submitted")));
+        let started = json!({"id":id,"owner_id":"usr_a","executor_id":"usr_a","status":"running",
+            "location":{"workspace_id":"wsp_a","device_id":"dev_a"},
+            "launch":{"work_item_id":id,"workspace_id":"wsp_a","device_id":"dev_a"}});
+        assert!(work_receipt(WorkItemAction::Start, &json!({"work_item_id":id}), &started));
+        assert!(!work_receipt(WorkItemAction::Start, &json!({"work_item_id":id}), &base("running")));
+    }
+
+    #[test]
+    fn session_routes_are_get_for_reads_and_running_receipts_stay_running() {
+        let client = reqwest::Client::new();
+        let session = "11111111-1111-4111-8111-111111111111";
+        let release = "tool_release";
+        let list = session_request(&client, "https://example.test", release, session, SessionAction::List,
+            &json!({"state":"running","workspace_id":"wsp_a&b"})).build().unwrap();
+        assert_eq!(list.method(), reqwest::Method::GET);
+        assert_eq!(list.url().query_pairs().find(|(key, _)| key == "state").unwrap().1, "running");
+        let read = session_request(&client, "https://example.test", release, session, SessionAction::Read,
+            &json!({"session_id":session})).build().unwrap();
+        assert_eq!(read.method(), reqwest::Method::GET);
+        let detail = json!({"id":session,"state":"running","answer":"stale"});
+        let normalized = session_receipt(SessionAction::Read, &json!({"session_id":session}), session, detail).unwrap();
+        assert_eq!(normalized["answer"], Value::Null);
+        assert!(session_input(SessionAction::Message, &json!({"session_id":session,"content":"  "})).is_none());
     }
 }
