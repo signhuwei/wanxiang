@@ -13,6 +13,8 @@ import { selfRequestRoutes } from './lntn/self-requests';
 import { lntnDraftRoutes } from './lntn/drafts';
 import { memberTaskRoutes } from './member-tasks';
 import { materialRoutes } from './materials';
+import { resultSubmitRoutes } from './result-submit';
+import { busV1Routes } from './bus-v1-routes';
 import { workItemReadinessRoutes, workItemRoutes } from './work-items';
 import { edgeWorkActionRoutes } from './edge-work-actions';
 import { sessionInterconnectRoutes } from './session-interconnect';
@@ -167,10 +169,12 @@ export async function createServer(opts: Options) {
     selfRequestRoutes(app, store, management);
     memberTaskRoutes(app, store, management);
     workItemRoutes(app, store, management);
+    busV1Routes(app, store, management);
     workItemReadinessRoutes(app, store, management);
     edgeWorkActionRoutes(app, store, management);
     sessionInterconnectRoutes(app, store, management);
     materialRoutes(app, store, management);
+    resultSubmitRoutes(app, store, management);
     caveRoutes(app, store, management);
     directoryRoutes(app, store, management, opts.presence);
     gngnRoutes(app, store, management);
@@ -277,6 +281,8 @@ export async function createServer(opts: Options) {
     let closing: Promise<void> | undefined;
     return {
       server, store, projection,
+      assignBusCommand: edge.assignBusCommand, withdrawBusCommand: edge.withdrawBusCommand,
+      bindBusExecution: edge.bindBusExecution, recoverStartedCommand: edge.recoverStartedCommand,
       close() {
         return closing ??= (async () => {
           shuttingDown = true;

@@ -4,6 +4,9 @@ import type { WSContext } from 'hono/ws';
 import { ulid } from 'ulid';
 import { ApiError } from './api';
 import { deviceTtl } from './auth';
+import { instanceRecoverySession, queueInstanceRecovery } from './bus-instance-recovery';
+import { assignSequence, getOrCreateStream } from './bus-streams';
+import { bindBusExecution, BUS_V1, busWireSession, requestBusWithdrawal } from './bus-wire';
 import { initialLease, renewLease, requestLease } from './billing';
 import { parseRenew, renewRouteLease, requestRouteLease } from './route-lease';
 import { postRouteExpense } from './channel-ledger';
@@ -32,6 +35,8 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
   config: ConfigPublisher, pending: PendingWork, publish: PublishSummary, diag: DiagChannel, projector?: RoutingProjector) {
   const current = new Map<string, { socket: WSContext; tokenHash: string; stop: (code: number, reason: string) => void }>();
   const sockets = new Set<WSContext>();
+  const recoverySessions = new Map<string, { tenantId: string; pump: () => void }>();
+  const busSessions = new Map<string, { tenantId: string; pump: (retry?: boolean) => Promise<void> }>();
   // A newly persisted target is delivered to online route_pool.v1 sessions.
   const routeSessions = new Map<string, { live: () => boolean; resend: () => Promise<void> }>();
   projector?.subscribe((_tenant, device) => {
@@ -82,12 +87,27 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
         awaitingConfig = { id: msg.id, revision: msg.revision };
       }
     };
+    let busSelected = false;
+    const busAuthorized = () => state === 'ready' && busSelected && live() && !!activeTenant(tenantId)
+      && !!store.tenant(tenantId).get(deviceQuery, [tokenHash, iso(now())]);
+    const bus = busWireSession({ tenant: tenantId, device: deviceId, user: userId,
+      db: () => store.tenant(tenantId), now, authorized: busAuthorized, send });
+    const flushBus = (retry?: boolean) => pending.track(bus.pump(retry).catch(() => {
+      if (live()) stop(1011, 'bus unavailable');
+    }));
+    const recovery = instanceRecoverySession({
+      db: () => store.tenant(tenantId), device: deviceId, now, timeoutMs: heartbeatMs * 3,
+      authorized: busAuthorized,
+      send,
+      onTimeout: job => { void pending.track(job.catch(() => { if (live()) stop(1011, 'recovery unavailable'); })); },
+    });
     const subscription = { tenant: tenantId, agentCache: false, macDesktop: false, windowsDeepseekDesktop: false, windowsWorkbuddyDesktop: false, codexDesktop: false, claudeDesktop: false, supportsCapabilityContract: false, supportsCapabilityPolicy: false, supportsPolicyRuntime:false,
       linuxMcpX64: false, lntnDesktopSkill: false, desktopToolTargets: {} as DesktopToolTargets, desktopReleaseSha256: undefined as string[] | undefined, live: canWrite, send };
     const policyCap = () => subscription.supportsCapabilityPolicy && (subscription.supportsPolicyRuntime ||
       !requiresPolicyRuntime(store,readPolicyHot(store.tenant(tenantId),userId)));
     const stop = (code: number, reason: string) => {
       state = 'closed';
+      recovery.close();
       clearTimeout(timer);
       socket.close(code, reason);
     };
@@ -108,6 +128,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
       const id = `msg_${ulid()}`;
       awaiting.add(id);
       send({ type: 'ping', id });
+      if (busSelected) void flushBus(true);
       timer = setTimeout(tick, heartbeatMs);
     };
 
@@ -128,6 +149,9 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
       onMessage(event) { return pending.track(onMessage(event.data)); },
       onClose() {
         state = 'closed';
+        recovery.close();
+        if (recoverySessions.get(deviceId)?.pump === recovery.pump) recoverySessions.delete(deviceId);
+        if (busSessions.get(deviceId)?.pump === flushBus) busSessions.delete(deviceId);
         if (routeSessions.get(deviceId)?.live === live) routeSessions.delete(deviceId);
         config.disconnect(deviceId, subscription);
         diag.disconnect(deviceId, send);
@@ -189,6 +213,7 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
             await presence.claim(deviceId, connectionId, ttl);
             if (!live()) { await presence.release(deviceId, connectionId); return; }
             const offered = Array.isArray(msg.capabilities) ? msg.capabilities : [];
+            busSelected = offered.includes(BUS_V1);
             const nativeProtocols = routePoolSelected && routePool.productionExecution && offered.includes(ROUTE_POOL_NATIVE_PROTOCOLS_CAPABILITY);
             const perProtocolAuth = nativeProtocols && offered.includes(ROUTE_POOL_PROTOCOL_AUTH_CAPABILITY);
             const poolCapabilitiesChanged = await projector?.inputs.setDevicePoolCapabilities?.(tenantId, deviceId, nativeProtocols ? {
@@ -204,11 +229,20 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
             state = 'ready';
             send({ type: 'welcome', re: msg.id, device_id: deviceId, user_id: userId, tenant_id: tenantId,
               server_time: iso(now()), ack_seq: ackCursor(store.tenant(tenantId), deviceId), heartbeat_ms: heartbeatMs,
-              ...(routePoolSelected && { capabilities: routePool.productionExecution
-                ? [ROUTE_POOL_CAPABILITY, ROUTE_POOL_EXECUTION_CAPABILITY, ...(nativeProtocols ? [ROUTE_POOL_NATIVE_PROTOCOLS_CAPABILITY] : []),
-                  ...(perProtocolAuth ? [ROUTE_POOL_PROTOCOL_AUTH_CAPABILITY] : [])]
-                : [ROUTE_POOL_CAPABILITY] }) });
+              ...((routePoolSelected || busSelected) && { capabilities: [
+                ...(routePoolSelected ? [ROUTE_POOL_CAPABILITY] : []),
+                ...(routePoolSelected && routePool.productionExecution ? [ROUTE_POOL_EXECUTION_CAPABILITY] : []),
+                ...(nativeProtocols ? [ROUTE_POOL_NATIVE_PROTOCOLS_CAPABILITY] : []),
+                ...(perProtocolAuth ? [ROUTE_POOL_PROTOCOL_AUTH_CAPABILITY] : []),
+                ...(busSelected ? [BUS_V1] : []),
+              ] }) });
             timer = setTimeout(tick, heartbeatMs);
+            if (busSelected) {
+              recoverySessions.set(deviceId, { tenantId, pump: recovery.pump });
+              recovery.pump();
+              busSessions.set(deviceId, { tenantId, pump: flushBus });
+              void flushBus();
+            }
             if (routePoolSelected && projector) {
             // The device requests a lease after applying its persisted target.
               const resend = () => sendCurrentTarget(store, projector, tenantId, deviceId, now(), live, send).then(() => {});
@@ -258,6 +292,19 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
             return;
           }
           if (msg.type === 'pong') return;
+          if (msg.type === 'bus_ack' || msg.type === 'bus_receipt' || msg.type === 'bus_cancel_result') {
+            const accepted = await bus.receive(msg);
+            if (msg.type !== 'bus_ack' && isText(msg.id)) {
+              send({ type: 'ack', re: msg.id, ok: accepted === true,
+                ...(accepted !== true && { error: new ApiError('invalid', { fields: ['type', 'identity'] }).body() }) });
+            }
+            return;
+          }
+          if (msg.type === 'instance.query.result' && isText(msg.re) &&
+            (msg.status === 'starting' || msg.status === 'running' || msg.status === 'not_found')) {
+            await recovery.receive(msg.re, msg.status);
+            return;
+          }
           if (msg.type === 'ack' && isText(msg.re) && typeof msg.ok === 'boolean') {
             if (awaitingConfig?.id === msg.re) {
               const { revision } = awaitingConfig;
@@ -354,7 +401,47 @@ export function edgeGateway(app: Hono, store: Store, presence: Presence, now: ()
         }
     }
   });
+  async function flushDeviceBus(tenantId: string, deviceId: string) {
+    const session = busSessions.get(deviceId);
+    if (session?.tenantId === tenantId) await session.pump();
+  }
   return {
+    async assignBusCommand(tenantId: string, deviceId: string, commandId: string) {
+      const delivery = await store.tenant(tenantId).write(sql => {
+        const target = sql.get<{ kind: string; target_json: string }>(`SELECT c.target_kind AS kind,c.target_json
+          FROM bus_commands c JOIN devices d ON d.id=? AND d.status='active'
+          JOIN members m ON m.user_id=d.user_id AND m.status='active'
+          WHERE c.id=? AND c.tenant_id=? AND json_extract(c.target_json,'$.edge_id')=d.id
+            AND (c.target_kind!='native_session' OR json_extract(c.target_json,'$.member_id')=d.user_id)`,
+        [deviceId, commandId, tenantId]);
+        if (!target || !activeTenant(tenantId)) throw new ApiError('not_found');
+        const at = now();
+        const stream = getOrCreateStream(sql, deviceId, at);
+        const existing = sql.get<{ delivery_id: string; stream_seq: number }>(`SELECT id AS delivery_id,stream_seq
+          FROM bus_deliveries WHERE device_id=? AND stream_gen=? AND command_id=? ORDER BY stream_seq LIMIT 1`,
+        [deviceId, stream.gen, commandId]);
+        if (existing) return existing;
+        const delivery = assignSequence(sql, deviceId, stream.gen, commandId, at);
+        if (target.kind === 'native_session') {
+          bindBusExecution(sql, tenantId, delivery.delivery_id, JSON.parse(target.target_json));
+        }
+        return delivery;
+      });
+      await flushDeviceBus(tenantId, deviceId);
+      return delivery;
+    },
+    async withdrawBusCommand(tenantId: string, deviceId: string, commandId: string, reason: string) {
+      await store.tenant(tenantId).write(sql => requestBusWithdrawal(sql, tenantId, deviceId, commandId, reason, now()));
+      await flushDeviceBus(tenantId, deviceId);
+    },
+    async bindBusExecution(tenantId: string, deliveryId: string, binding: Parameters<typeof bindBusExecution>[3]) {
+      await store.tenant(tenantId).write(sql => bindBusExecution(sql, tenantId, deliveryId, binding));
+    },
+    async recoverStartedCommand(tenantId: string, deviceId: string, commandId: string, generation: number) {
+      await queueInstanceRecovery(store.tenant(tenantId), tenantId, deviceId, commandId, generation, now());
+      const session = recoverySessions.get(deviceId);
+      if (session?.tenantId === tenantId) session.pump();
+    },
     invalidateDeviceToken(deviceId: string, previousTokenHash: string) {
       const peer = current.get(deviceId);
       if (peer?.tokenHash === previousTokenHash) peer.stop(1008, 'device unavailable');

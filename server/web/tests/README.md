@@ -2,6 +2,12 @@
 
 从 worktree 根目录执行。页面是无构建原生 ESM；Playwright 仅用于验收。
 
+### P1 空间验收（W7）
+
+`bun test ./server/web/tests` 默认收录 `e2e/space.test.ts`。SQLite 用例用联调迁移验证：同名目录不串、同一 `workspace_id` 不能同时绑定两个 `space_id`、目录移动和第二台设备加入后位置正确，以及显式改绑后历史命令仍归签发时的空间。
+
+G1/H1 浏览器用例使用 Server `698d448` 中的正式 HTTP 接口和会话鉴权，并从真正的 `#/tenant/work?view=space&space_id=...` 页面验收：目录改绑只影响后续工作项，历史归属不变；同名空间隔离、跨设备聚合及无洞天目录中的多 Agent 状态和最近活动都与 `/v1` 响应一致。Server/Web 分支合并、`059` 迁移进入本分支后，脚本自动改用本地 Server 代码。
+
 ### 成员派工与签收
 
 ```sh

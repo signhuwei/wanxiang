@@ -1,6 +1,10 @@
 // 移动端只读确认页：列表只读，签收/打回/停止委派是仅有的人工写操作。
 import { createApi } from './api.js'
 import { createSessionStore } from './session.js'
+import { approvalPage } from './work-items.js'
+
+const approvalId = new URLSearchParams(location.search).get('approval_id')
+let approvalView
 
 const store = createSessionStore()
 const host = document.getElementById('app')
@@ -36,7 +40,9 @@ function button(label, onClick, className) {
 const key = () => crypto.randomUUID()
 
 function signOut(remote = true) {
+  approvalView?.abort()
   const token = session?.token
+  approvalView?.abort()
   session = null
   pending = null
   store.clear()
@@ -176,6 +182,14 @@ function topBar(reload) {
 
 async function render() {
   if (!session) return renderLogin()
+  if (approvalId !== null) {
+    approvalView?.abort()
+    approvalView = new AbortController()
+    const card = el('section', 'm-card')
+    shell([topBar(render), card])
+    approvalPage(card, api, approvalView.signal, approvalId)
+    return
+  }
   shell([el('p', 'm-muted', '正在载入…')])
   const reload = () => render()
   try {

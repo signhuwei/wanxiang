@@ -81,6 +81,8 @@ pub enum GngnScope {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Status,
+    #[serde(rename = "instance.query")]
+    InstanceQuery { command_id: String, generation: u64 },
     LntnDirectorySnapshot { device_id: String, snapshot: Option<DirectorySnapshot> },
     LntnDraft { device_id: String, operation: LntnDraftCommand },
     LntnGngnStart { device_id: String, cwd: PathBuf, parent: crate::directory::DirectoryIdentity, scope: GngnScope },

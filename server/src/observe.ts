@@ -6,6 +6,7 @@ import { ulid } from 'ulid';
 import { managedAgents } from './agent-catalog';
 import { ApiError, field, invalid, json } from './api';
 import { monthUsageByUser } from './billing';
+import { getBusActor } from './bus-v1-routes';
 import { readContract } from './capability-data';
 import { iso, monthBounds } from './credentials';
 import type { IngestSummary } from './ingest';
@@ -245,17 +246,24 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
     return c.json({ scope: slice, ...p.page(rows.map(row => ({ ...row, actions: readable })), n) });
   });
 
-  app.get('/v1/observe/sessions', (c) => {
-    const actor = reader(c);
-    const { db, scope: permissionScope } = actor;
+  app.get('/v1/observe/sessions', async (c) => {
+    const actor = await getBusActor(store, c, now());
+    const permissionScope = permission(actor, false);
+    const { db } = actor;
     const content = permission(actor, true);
     const groupMembers = content.group === null ? null : new Set(db.all<{ user_id: string }>(
       `SELECT user_id FROM members WHERE ${groupFilter}`, [content.group]).map(({ user_id }) => user_id));
     const p = pagination(c);
-    const { where, params } = sessionFilter(c, permissionScope, p.query);
+    const filter = sessionFilter(c, permissionScope, p.query);
+    const space = c.req.query('space_id');
+    const where = space === undefined ? filter.where : `${filter.where} AND s.space_id = ?`;
+    const params = space === undefined ? filter.params : [...filter.params, field(space, 'space_id')];
     const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM agent_sessions s ${where}`, params)!;
     const rows = db.all<{ user_id: string; has_target: number } & Record<string, unknown>>(`WITH page AS (SELECT s.id, s.device_id, s.user_id, s.agent, s.agent_version,
-      s.model, s.started_at, s.ended_at, s.event_count, s.content_purged_at, s.revision, coalesce(s.workspace_id, ?) AS workspace_id,
+      s.model, s.started_at, s.ended_at, s.event_count, s.content_purged_at, s.revision,
+      coalesce(s.workspace_id, ?) AS workspace_id, s.space_id,
+      CASE WHEN s.ended_at IS NULL THEN 'active' ELSE 'ended' END AS status,
+      coalesce(s.last_event_at, s.started_at) AS last_active_at,
       CASE WHEN s.user_id = ? THEN ${hasWorkspaceTarget} ELSE 0 END AS has_target FROM agent_sessions s ${where}
       ORDER BY s.started_at DESC, s.id LIMIT ? OFFSET ?)
       SELECT p.*, (SELECT count(*) FROM session_events e WHERE e.session_id = p.id AND e.kind = 'user_message'
@@ -268,6 +276,7 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
       FROM page p LEFT JOIN usage u ON u.device_id = p.device_id AND u.session_id = p.id GROUP BY p.id
       ORDER BY p.started_at DESC, p.id`, [unassigned, actor.userId, ...params, p.limit, p.offset]);
     return c.json(p.page(rows.map(({ has_target, ...row }) => {
+      if (actor.deviceId !== null) return { ...row, actions: readable };
       const canRead = content.self !== null ? row.user_id === content.self : groupMembers === null || groupMembers.has(row.user_id);
       const grants=sessionPermissions(db,row.user_id);
       const actions = canRead&&!row.content_purged_at ? ['read','read_content',...(grants.export?['export']:[]),
