@@ -73,8 +73,7 @@ impl SubmitDeduplicator {
             if record.content_hash != identity.content_hash {
                 return SubmitResult::AlreadySubmitted;
             }
-            // CONTRACT-PENDING: §3.3 does not explicitly cover a fresh key for identical content
-            // at the same revision. Preserve the one delivery and bind the retry key to it.
+            // §3.3 rule 5 also replays older revisions and binds the fresh retry key.
             self.keys.insert(identity.submit_key.clone(), (command_id.into(), session_id.into(), record.clone()));
             return SubmitResult::Replay { receipt_id: record.receipt_id.clone() };
         }

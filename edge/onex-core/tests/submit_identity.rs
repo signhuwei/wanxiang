@@ -33,3 +33,16 @@ fn submit_identity_d2_conflicts_preserve_first_version() {
     assert_ne!(original, second);
     assert_eq!(submit(&mut ledger, "sbk_d2", 1, "hash_v1"), SubmitResult::Replay { receipt_id: original });
 }
+
+#[test]
+fn submit_identity_fresh_key_replays_an_older_matching_version() {
+    let mut ledger = SubmitDeduplicator::new();
+    let SubmitResult::NewVersion { receipt_id } = submit(&mut ledger, "sbk_first", 1, "hash_v1") else {
+        panic!("first version did not create a delivery");
+    };
+    assert!(matches!(submit(&mut ledger, "sbk_second", 2, "hash_v2"), SubmitResult::NewVersion { .. }));
+    let replay = SubmitResult::Replay { receipt_id };
+    assert_eq!(submit(&mut ledger, "sbk_alias", 1, "hash_v1"), replay);
+    assert_eq!(submit(&mut ledger, "sbk_alias", 1, "hash_v1"), replay);
+    assert_eq!(submit(&mut ledger, "sbk_alias", 2, "hash_v2"), SubmitResult::DuplicateContent);
+}

@@ -32,7 +32,7 @@ pub enum Msg {
     EventsAck(EventsAck),
     BusDeliver(BusDeliver),
     BusCancel(BusCancel),
-    // CONTRACT-PENDING: C3 specifies the identity and statuses, but no WS envelope.
+    // C3 recovery query, csi-bus §15.
     #[serde(rename = "instance.query")]
     InstanceQuery { id: String, command_id: String, generation: u64 },
 
