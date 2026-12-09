@@ -119,9 +119,13 @@ fn b1_lost_ack_cancel_and_late_receipt() {
         "Unresolved 41 does not prevent assignment of 42 in the model.",
     );
     let (actual, ids, digest) = inbox.receive_batch(vec![second], NOW.into());
-    // CONTRACT-PENDING: §6 says to acknowledge contiguous durable input. The §6.1 example
-    // instead sends 40 and tdl_42 after 41 has already been durably received and its ACK lost.
-    log.frame(&inbox, 42, "edge.bus_ack", json!({"actual":{"acked_seq":actual,"ids":ids,"digest":digest},"section_6_1_example":{"acked_seq":40,"ids":["tdl_42"]},"matches_example":actual == 40 && ids == ["tdl_42"]}), "Edge produces a cumulative ACK for locally contiguous 41 and 42. This differs from the frame 9 example.");
+    log.frame(
+        &inbox,
+        42,
+        "edge.bus_ack",
+        json!({"actual":{"acked_seq":actual,"ids":ids,"digest":digest},"server_fixture":{"resolved":40}}),
+        "Cumulative ACK covers both locally contiguous commands. Server resolution stays at 40 in the fixture.",
+    );
     let evidence = Evidence {
         source: EvidenceSource::Hook,
         kind: "session_input".into(),
@@ -131,13 +135,13 @@ fn b1_lost_ack_cancel_and_late_receipt() {
     let accepted =
         validate_evidence_for_stage(&evidence, &DeliveryStage::SessionReceived, "cmd_41", Some("ses_41"), Some(7))
             .is_ok();
-    log.frame(&inbox, 41, "edge.bus_receipt_late", json!({"evidence_fixture":evidence,"edge_validator_accepted":accepted,"server_fixture":{"stage_41":"session_received"}}), "Late hook receipt carries the identity of 41. Server projection is modeled.");
+    log.frame(&inbox, 41, "edge.bus_receipt_late", json!({"evidence_fixture":evidence,"edge_validator_accepted":accepted,"server_fixture":{"stage_41":"session_received","resolved":41}}), "Late hook receipt carries the identity of 41 and resolves it in the Server fixture.");
     log.frame(
         &inbox,
         42,
         "edge.bus_ack_replay",
-        json!({"actual":{"acked_seq":actual,"ids":ids,"digest":digest},"server_fixture":{"resolved":42}}),
-        "The cumulative ACK can be repeated without changing Edge state.",
+        json!({"actual":{"acked_seq":actual,"ids":ids,"digest":digest},"server_fixture":{"resolved":41}}),
+        "Repeating the cumulative ACK leaves both Edge state and Server resolution unchanged.",
     );
     log.write_or_compare("b1");
 }
