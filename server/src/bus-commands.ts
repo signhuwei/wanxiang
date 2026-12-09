@@ -1,0 +1,216 @@
+import { ulid } from 'ulid';
+import { iso } from './credentials';
+import type { Transaction } from './store';
+
+type Reader = Pick<Transaction, 'get' | 'all'>;
+
+/**
+ * C-Si-Bus command issuance and reservation (csi-bus-v0 §2.1, §2.2).
+ *
+ * Server signs command_id for cross-device paths. The (tenant_id, sender_id,
+ * op_key) → command_id mapping is atomic and durable; retrying the same op_key
+ * returns the first command_id. Reservations use command_id as the unique key,
+ * stored in idempotency with a command_id index.
+ */
+
+export type CommandMapping = {
+  command_id: string;
+  op_key: string;
+  content_hash: string;
+  created_at: string;
+};
+
+export type CommandReservation = {
+  command_id: string;
+  device_id: string;
+  native_session_id: string;
+  model_id: string;
+  lease_id: string;
+  reserved_milli: number;
+  nonce: string;
+  state: 'held' | 'cancelled' | 'lapsed';
+};
+
+/**
+ * Issue a command_id for the given (tenant_id, sender_id, op_key) triple.
+ * Returns existing command_id if op_key was seen before. Throws 'conflict'
+ * with reason 'duplicate_content' if same op_key but different content_hash.
+ */
+export function issueCommand(
+  sql: Transaction,
+  tenant_id: string,
+  sender_id: string,
+  op_key: string,
+  content_hash: string,
+  command: {
+    action: string;
+    target_kind: string;
+    target_json: string;
+    space_id: string;
+    workspace_id: string | null;
+    cave_id: string | null;
+    workflow_json: string | null;
+    input_json: string;
+    reply_to_json: string | null;
+    expires_at: string;
+    retry_of: string | null;
+  },
+  at: number
+): CommandMapping {
+  const existing = sql.get<{ id: string; content_hash: string; created_at: string }>(
+    'SELECT id, content_hash, created_at FROM bus_commands WHERE tenant_id=? AND sender_id=? AND op_key=?',
+    [tenant_id, sender_id, op_key]
+  );
+
+  if (existing) {
+    if (existing.content_hash !== content_hash) {
+      throw new Error(JSON.stringify({
+        code: 'conflict',
+        message: '同一 op_key 的内容不同',
+        detail: { reason: 'duplicate_content' }
+      }));
+    }
+    return { command_id: existing.id, op_key, content_hash, created_at: existing.created_at };
+  }
+
+  const command_id = 'cmd_' + ulid(at);
+  const created_at = iso(at);
+
+  sql.run(`INSERT INTO bus_commands(
+    id, tenant_id, sender_id, op_key, content_hash,
+    action, target_kind, target_json, space_id, workspace_id, cave_id,
+    workflow_json, input_json, reply_to_json, reservation_id, expires_at, retry_of, created_at
+  ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?)`, [
+    command_id, tenant_id, sender_id, op_key, content_hash,
+    command.action, command.target_kind, command.target_json,
+    command.space_id, command.workspace_id, command.cave_id,
+    command.workflow_json, command.input_json, command.reply_to_json,
+    command.expires_at, command.retry_of, created_at
+  ]);
+
+  return { command_id, op_key, content_hash, created_at };
+}
+
+/**
+ * Reserve budget for a command. Uses command_id as the unique key, stored in
+ * idempotency table with scope 'bus.reserve'. Idempotent: retrying returns the
+ * same reservation_id.
+ */
+export function reserveCommand(
+  sql: Transaction,
+  command_id: string,
+  reservation: Omit<CommandReservation, 'command_id'>,
+  at: number
+): string {
+  const scope = 'bus.reserve';
+  const reservation_id = 'rsv_' + ulid(at);
+  const expires_at = iso(at + 30 * 24 * 3600_000); // 30 days
+
+  const existing = sql.get<{ key: string }>(`
+    SELECT key FROM idempotency
+    WHERE scope=? AND json_extract(payload_json,'$.command_id')=?
+  `, [scope, command_id]);
+
+  if (existing) {
+    return existing.key;
+  }
+
+  const payload: CommandReservation = { command_id, ...reservation };
+
+  sql.run(`INSERT INTO idempotency(scope,key,fingerprint,status,payload_json,nonce,credential,expires_at)
+    VALUES(?,?,?,200,?,NULL,NULL,?)`,
+    [scope, reservation_id, payload.state, JSON.stringify(payload), expires_at]
+  );
+
+  // Update bus_commands with reservation_id
+  sql.run('UPDATE bus_commands SET reservation_id=? WHERE id=?', [reservation_id, command_id]);
+
+  return reservation_id;
+}
+
+/**
+ * Read reservation by command_id. Returns null if not found or expired.
+ */
+export function readCommandReservation(sql: Reader, command_id: string, at: string): CommandReservation | null {
+  const row = sql.get<{ payload_json: string }>(`
+    SELECT payload_json FROM idempotency
+    WHERE scope='bus.reserve' AND json_extract(payload_json,'$.command_id')=? AND expires_at>?
+  `, [command_id, at]);
+  return row ? JSON.parse(row.payload_json) as CommandReservation : null;
+}
+
+/**
+ * Recovery window 1: Mapping exists, reservation missing.
+ * Create reservation along the original command_id, then continue.
+ */
+export function recoverMissingReservation(
+  sql: Transaction,
+  command_id: string,
+  reservation: Omit<CommandReservation, 'command_id'>,
+  at: number
+): string {
+  // Check if mapping exists
+  const command = sql.get<{ id: string }>('SELECT id FROM bus_commands WHERE id=?', [command_id]);
+  if (!command) {
+    throw new Error(JSON.stringify({ code: 'not_found', message: '命令不存在' }));
+  }
+
+  // Create reservation for the existing command
+  return reserveCommand(sql, command_id, reservation, at);
+}
+
+/**
+ * Recovery window 2: Reservation exists, host not started.
+ * Find original reservation: if valid, continue launch; if lapsed, mark failed.
+ */
+export function recoverUnstartedCommand(
+  sql: Transaction,
+  command_id: string,
+  at: string
+): { status: 'can_launch' | 'lapsed'; reservation?: CommandReservation } {
+  const reservation = readCommandReservation(sql, command_id, at);
+
+  if (!reservation) {
+    // Reservation not found or expired
+    return { status: 'lapsed' };
+  }
+
+  if (reservation.state === 'lapsed' || reservation.state === 'cancelled') {
+    return { status: 'lapsed', reservation };
+  }
+
+  // Check if usage started
+  const started = sql.get('SELECT 1 FROM usage WHERE device_id=? AND request_id=?',
+    [reservation.device_id, reservation.native_session_id]);
+
+  if (started) {
+    return { status: 'can_launch', reservation };
+  }
+
+  return { status: 'can_launch', reservation };
+}
+
+/**
+ * Recovery window 3: Host started, receipt not saved.
+ * Query instance by (command_id, generation); if found, report starting/running.
+ */
+export function recoverStartedCommand(
+  sql: Reader,
+  command_id: string,
+  generation: number
+): { status: 'found' | 'uncertain'; instance_id?: string } {
+  // This requires onexd integration to query instances
+  // For now, check if any delivery has evidence
+  const delivery = sql.get<{ id: string; stage: string; attempt_outcome: string; evidence_source: string | null }>(
+    `SELECT id, stage, attempt_outcome, evidence_source FROM bus_deliveries
+     WHERE command_id=? AND stage IN ('edge_received','session_received')`,
+    [command_id]
+  );
+
+  if (delivery && delivery.evidence_source) {
+    return { status: 'found' };
+  }
+
+  // Cannot determine, mark uncertain
+  return { status: 'uncertain' };
+}
