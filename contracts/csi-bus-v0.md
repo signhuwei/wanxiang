@@ -205,13 +205,13 @@ Edge 回 `bus_ack`：
 | 6 | Edge → Server | `bus_cancel_result{outcome:"already_started"}` | **撤回未生效**。不改投递阶段，不显示"撤回成功"，也不显示"已请求取消"；面板只显示「撤回未生效，宿主已开始」 |
 | 7 | 人 → Server/onexd（可选） | 产品决定继续停止时，另发 `run.cancel{run_id, generation, op_key}`；它与 `bus_cancel` 是两条命令 | 该请求持久受理后，面板才显示「已请求取消，等待宿主确认」 |
 | 8 | Server → Edge | `bus_deliver{items:[{seq:42, command:cmd_42}]}` | 41 仍未解析，**不标 skipped**；42 正常分配 |
-| 9 | Edge → Server | `bus_ack{acked_seq:40, ids:[tdl_42], ...}` | 42 → `edge_received`；`resolved` 仍是 40 |
+| 9 | Edge → Server | `bus_ack{acked_seq:42, ids:[tdl_41,tdl_42], ...}` | 41、42 → `edge_received`；`resolved` 仍是 40（ACK 不推进 `last_resolved_seq`） |
 | 10 | Edge → Server | `bus_receipt{command_id:cmd_41, stage:"session_received", source:"hook", ...}` | 41 → `session_received`；`resolved` 推进到 41 |
-| 11 | Edge → Server | `bus_ack{acked_seq:42, ids:["tdl_41","tdl_42"], ...}`（重报 41、42） | 连续确认到 42；`resolved` 推进到 42 |
+| 11 | Edge → Server | `bus_ack{acked_seq:42, ids:["tdl_41","tdl_42"], ...}`（重复确认） | 幂等；`resolved` 已在第 10 步推进到 41，本条不再改动它 |
 
 四个结论与评审要求一一对应：
 
-1. **42 能继续送达。** 序号分配不依赖 41 的解析；Edge 用 `ids` 乱序确认 42，`acked_seq` 停在 40 直到 41 有结果。
+1. **42 能继续送达。** 序号分配不依赖 41 的解析。41 的 `bus_ack` 丢失由下一次**连续**确认一并补上（第 9 步 `acked_seq` 直接到 42），但 ACK 只表示入箱，`last_resolved_seq` 仍停在 40，直到第 10 步的原生证据。
 2. **41 保留实际状态。** 服务端在第 7 步既不跳过、也不宣布撤回；第 9 步按原生证据把 41 推为 `session_received`，而不是 `expired`。
 3. **"撤回成功"只在第 6 步返回 `cancelled` 时出现。** 本例返回 `already_started`，界面只能显示「取消请求已转交运行，等待宿主确认」；运行真正结束另由 `run_report` 证明。
 4. **迟到证据归回原命令。** `bus_receipt` 用 `command_id` + 会话 + 代次定位，不依赖序号；即使 41 已被墓碑，墓碑也会被这次证据覆盖为真实阶段（墓碑只表示"队列不再等它"，不表示"它没发生"）。
