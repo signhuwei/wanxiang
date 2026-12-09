@@ -930,6 +930,9 @@ async fn cave_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str, 
 async fn work_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str,
     action: onex_core::ipc::WorkItemAction, input: &Value) -> Value {
     use subtle::ConstantTimeEq;
+    let Some(input) = crate::cave_progress::work_input(action, input) else {
+        return err("invalid", "请检查工作项参数");
+    };
     let (Some(ctx), Some(origin), Some(token)) = (&ipc.launch, &ipc.server_url, ipc.state.token.borrow().clone()) else {
         return err("unauthenticated", "请连接 OneX 后重试");
     };
@@ -960,10 +963,14 @@ async fn work_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str,
         biased;
         _ = stop.cancelled() => return err("forbidden", "受管启动已结束"),
         _ = ipc.shutdown.cancelled() => return err("forbidden", "设备连接已结束"),
-        response = crate::cave_progress::forward_work(origin, &token, release, &session, action, input) => response,
+        response = crate::cave_progress::forward_work(origin, &token, release, &session, action, &input) => response,
     };
     match result {
-        Ok((reqwest::StatusCode::OK, detail)) if detail["id"].as_str().is_some() => json!({"ok": true, "work": detail}),
+        Ok((reqwest::StatusCode::OK | reqwest::StatusCode::CREATED, detail))
+            if crate::cave_progress::work_receipt(action, &input, &detail) =>
+        {
+            json!({"ok": true, "work": detail})
+        }
         Ok((reqwest::StatusCode::NOT_FOUND, _)) => err("not_found", "当前会话找不到这件工作项"),
         Ok((reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::UNAUTHORIZED, _)) => {
             err("forbidden", "当前没有操作这件工作项的权限")
@@ -984,6 +991,9 @@ async fn work_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str,
 async fn session_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str,
     action: onex_core::ipc::SessionAction, input: &Value) -> Value {
     use subtle::ConstantTimeEq;
+    let Some(input) = crate::cave_progress::session_input(action, input) else {
+        return err("invalid", "请检查会话参数");
+    };
     let (Some(ctx), Some(origin), Some(token)) = (&ipc.launch, &ipc.server_url, ipc.state.token.borrow().clone()) else {
         return err("unauthenticated", "请连接 OneX 后重试");
     };
@@ -1014,11 +1024,15 @@ async fn session_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &st
         biased;
         _ = stop.cancelled() => return err("forbidden", "受管启动已结束"),
         _ = ipc.shutdown.cancelled() => return err("forbidden", "设备连接已结束"),
-        response = crate::cave_progress::forward_session(origin, &token, release, &session, action, input) => response,
+        response = crate::cave_progress::forward_session(origin, &token, release, &session, action, &input) => response,
     };
     match result {
-        Ok((reqwest::StatusCode::OK | reqwest::StatusCode::CREATED, detail)) =>
-            json!({"ok": true, "session": detail}),
+        Ok((reqwest::StatusCode::OK | reqwest::StatusCode::CREATED, detail)) => {
+            match crate::cave_progress::session_receipt(action, &input, &session, detail) {
+                Some(detail) => json!({"ok": true, "session": detail}),
+                None => err("unavailable", "会话回执与本次请求不匹配"),
+            }
+        }
         Ok((reqwest::StatusCode::NOT_FOUND, _)) => err("not_found", "当前会话找不到这个会话"),
         Ok((reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::UNAUTHORIZED, _)) => {
             err("forbidden", "当前没有查看或联系这个会话的权限")
@@ -1466,7 +1480,7 @@ async fn launch(
             });
             let host = approved.as_ref().and_then(crate::cave_capabilities::qualification);
             let progress = host.is_some_and(|h| h.progress).then(|| tool_releases.iter().filter(|r| crate::cave_progress::is_release(r))
-                .max_by_key(|r| crate::cave_progress::is_draft_release(r))).flatten()
+                .max_by_key(|r| (crate::cave_progress::is_workflow_release(r), crate::cave_progress::is_draft_release(r)))).flatten()
                 .map(|r| crate::hosted_search::McpConfig {
                     socket: socket.into(), launch_id: l.launch_id.clone(), release_id: r.id.clone(), name: r.name.clone(),
                     capability: crate::id::token(), mode: if host.is_some_and(|h| h.draft_inspect) && crate::cave_progress::is_draft_release(r) {
