@@ -13,6 +13,7 @@ const errors = {
   rate_limited: [429, '请求过快，请稍后再试'],
   internal: [500, '服务内部错误'],
   unsupported_capability: [409, '设备连接未协商所需能力，请升级设备'],
+  not_applicable: [409, '当前迁移阶段不支持该能力'],
 } as const;
 
 export class ApiError extends Error {

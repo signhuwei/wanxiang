@@ -7,6 +7,7 @@ import { hasLntnPackage, requireTaskCave } from './cave-package';
 import { hash, iso } from './credentials';
 import { enumField, expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
 import { taskText } from './member-tasks';
+import { createV2MemberWorkItem, migrationRestricted, mirrorWorkItemToLegacy, setWorkItemWriteMode, workItemWriteMode } from './work-item-write';
 import type { Store, Transaction } from './store';
 
 type Reader = Pick<Transaction, 'all' | 'get'>;
@@ -241,6 +242,17 @@ export function workItemDetail(sql: Reader, store: Store, item: Item, user: stri
 }
 
 export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions) {  const base = '/v1/work-items';
+  app.put('/v1/work-item-write-mode', async c => {
+    const body = await json(c);
+    const actor = tenantActor(store, c, opts.now());
+    if (actor.role !== 'owner') throw new ApiError('forbidden');
+    const mode = enumField(body.mode, 'mode', ['legacy', 'v2'] as const);
+    return actor.db.write(sql => {
+      const current = workItemWriteMode(sql);
+      if (current !== mode) setWorkItemWriteMode(sql, mode, actor.userId, opts.now());
+      return c.json({ mode, previous_mode: current });
+    });
+  });
   app.get(base, async (c) => {
     const { db, userId } = await getBusActor(store, c, opts.now());
     const p = pagination(c);
@@ -283,6 +295,11 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
       const at = opts.now(), { userId } = tenantActor(store, c, at);
       const replay = op.read(sql);
       if (replay) return replay;
+      if (workItemWriteMode(sql) === 'v2') {
+        const result = createV2MemberWorkItem(store, opts, sql, userId, at, body, c.req.header('Idempotency-Key')!);
+        const item = findItem(sql, result.id);
+        return op.complete(sql, { status: result.status, payload: detail(sql, store, item, userId) });
+      }
       const { status, item } = createWorkItem(store, opts, sql, userId, at, body, c.req.header('Idempotency-Key')!);
       return op.complete(sql, { status, payload: detail(sql, store, item, userId) });
     });
@@ -323,10 +340,13 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
         params.push(input.executor_kind, input.executor_id, input.agent_role);
       }
       if (fields.length === 0) invalid('body');
+      if (workItemWriteMode(sql) === 'v2' && body.workspace_id !== undefined && body.workspace_id !== null) migrationRestricted();
       sql.run(`UPDATE work_items SET ${fields.join(',')},revision=revision+1,updated_at=? WHERE id=?`,
         [...params, timestamp, item.id]);
+      const updated = findItem(sql, item.id);
+      if (workItemWriteMode(sql) === 'v2') mirrorWorkItemToLegacy(sql, updated, timestamp);
       audit(sql, userId, 'update', item.id, item.revision + 1, timestamp);
-      return c.json(detail(sql, store, findItem(sql, item.id), userId));
+      return c.json(detail(sql, store, updated, userId));
     });
   });
 
@@ -341,8 +361,12 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
         const replay = op.read(sql);
         if (replay) return replay;
         expectRevision(body.revision, item.revision);
+        if (workItemWriteMode(sql) === 'v2' && (action === 'claim' || action === 'start' || action === 'release'
+          || action === 'block' || action === 'resume' || action === 'cancel')) migrationRestricted();
         performWorkItemTransition(store, opts, sql, { item, action, body, user: userId, at: timestamp });
-        const payload = detail(sql, store, findItem(sql, item.id), userId) as Record<string, unknown>;
+        const updated = findItem(sql, item.id);
+        if (workItemWriteMode(sql) === 'v2') mirrorWorkItemToLegacy(sql, updated, timestamp);
+        const payload = detail(sql, store, updated, userId) as Record<string, unknown>;
         if (action === 'start') {
           // The launch receipt carries the work item into the delegation bind,
           // where usage attribution picks it up (contracts/work-item.md §2.6).

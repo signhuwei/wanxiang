@@ -7,6 +7,7 @@ import { caveTemplates } from './dongtian/tooth';
 import { decodeMemberBundle } from './member-task-bundle';
 import { hash, iso } from './credentials';
 import { enumField, expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
+import { createV2MemberDispatch, mirrorMemberTaskDelivery, mirrorMemberTaskReceipt, mirrorMemberTaskRevision, workItemWriteMode } from './work-item-write';
 import type { Store, Transaction } from './store';
 
 type Reader = Pick<Transaction, 'all' | 'get'>;
@@ -154,6 +155,11 @@ function applyCommand(sql: Transaction, task: Task, action: Command, body: Recor
   // The version, signed receipt, task transition, audit and idempotency row commit together.
   sql.run('UPDATE member_tasks SET status=?, delivery_version=?, revision=revision+1, updated_at=? WHERE id=?',
     [transition.to, version, at, task.id]);
+  if (workItemWriteMode(sql) === 'v2') {
+    if (action === 'deliver') mirrorMemberTaskDelivery(sql, task.id, version, at);
+    if (action === 'accept') mirrorMemberTaskReceipt(sql, task.id, version, at);
+    mirrorMemberTaskRevision(sql, task.id, transition.to, task.revision + 1, at, `member_task.${action}`);
+  }
 }
 
 export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOptions) {
@@ -267,7 +273,11 @@ export function memberTaskRoutes(app: Hono, store: Store, opts: ManagementOption
           const replay = op.read(sql);
           if (replay) return replay;
           requireDispatchTemplate(sql,userId,input.cave_id);
-          id = insertMemberDispatch(sql, userId, input, timestamp);
+          if (workItemWriteMode(sql) === 'v2') {
+            id = createV2MemberDispatch(store, opts, sql, userId, at, input).id;
+          } else {
+            id = insertMemberDispatch(sql, userId, input, timestamp);
+          }
         }
         const task = findTask(sql, id, userId);
         if (action) sql.run(`INSERT INTO audit (id,actor,action,target,detail_json,at) VALUES (?,?,?,?,?,?)`,
