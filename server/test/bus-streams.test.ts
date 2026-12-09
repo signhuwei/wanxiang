@@ -139,11 +139,11 @@ test('B1: Seq 41 executed but ACK lost, seq 42 continues, late receipt resolves 
     await db.write(sql => ackDelivery(sql, d41, at + 3000));
 
     // Now both 41 and 42 are resolved
-    stream = db.get<{ last_resolved_seq: number }>(
+    const stream2 = db.get<{ last_resolved_seq: number }>(
       'SELECT last_resolved_seq FROM bus_streams WHERE device_id=? AND gen=?',
       ['dev_01J', 1]
     );
-    expect(stream?.last_resolved_seq).toBe(2);
+    expect(stream2?.last_resolved_seq).toBe(2);
   } finally {
     cleanup();
   }
