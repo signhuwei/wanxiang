@@ -187,8 +187,8 @@ Edge 回 `bus_ack`：
 ```
 
 - `acked_seq`：**已连续**持久入箱（含墓碑）的最高序号。遇缺号不越过；缺号未解析前，更高序号的条目只能以 `ids` 逐条确认。
-- `ids`：乱序已入箱的记录，服务端标记 `edge_received`，但不推进 `acked_seq` 之后的连续段。
-- `digest`：UTF-8 文本 `gen + "\n" + 按字典序排序、换行分隔的 id` 的 SHA-256，小写十六进制。摘要不符视为无效回执，服务端重发。
+- `ids`：本次 `bus_ack` 所确认的 `tdl_` 列表，取自 `bus_deliver` 条目的 `target_delivery_id`。**`tdl_` 只能由 Server 签发**，Edge 不得由 `command_id` 推导或自行拼接。乱序已入箱的记录，服务端标记 `edge_received`，但不推进 `acked_seq` 之后的连续段。
+- `digest`：UTF-8 文本 `gen + "\n" + 按字典序排序、换行分隔的 id` 的 SHA-256，小写十六进制；这里的 `id` 就是本帧 `ids` 里的 `tdl_`，不是本地收件箱全量。摘要不符视为无效回执，服务端重发。
 - 这种回执**只表示设备入箱**，不表示宿主已消费。宿主消费另发 `bus_receipt`。
 
 ### 6.1 逐帧例子：41 已执行、ACK 丢失、42 继续、41 迟到回执
@@ -452,7 +452,7 @@ CREATE INDEX bus_commands_by_sender ON bus_commands(sender_id, created_at DESC);
 
 | type | 字段 | 作用 |
 | --- | --- | --- |
-| `bus_deliver` | `stream`、`commands[]`（每项含 `command_id`、`stream_seq`、`command`） | 批量投递 |
+| `bus_deliver` | `id`、`stream`、`commands[]`（每项含 `command_id`、`target_delivery_id`、`stream_seq`、`command`；墓碑条目另带 `tombstone: true`） | 批量投递；`id` 供 Edge 在 `bus_ack.re` 回填，`target_delivery_id` 是 Server 签发的 `tdl_`，Edge 回 ACK 时原样带回 |
 | `bus_cancel` | `command_id`、`reason` | 撤回尚未开始的命令 |
 | `instance.query` | `id`、`command_id`、`generation` | 崩溃恢复时询问本机是否已有该命令的实例（C3） |
 
