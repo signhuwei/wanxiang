@@ -4,8 +4,8 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { QueuedDatabase } from '../src/store'
-import { issueCommand, reserveCommand } from '../src/bus-commands'
+import { QueuedDatabase } from '../../src/store'
+import { issueCommand, reserveCommand } from '../../src/bus-commands'
 
 const at = Date.parse('2026-12-09T16:30:00Z')
 const stamp = '2026-12-09T16:30:00.000Z'
@@ -16,7 +16,7 @@ function setupDb(): { db: QueuedDatabase; cleanup: () => void } {
   const raw = new Database(path, { create: true })
   raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
 
-  const migrations = join(import.meta.dir, '../migrations/tenant')
+  const migrations = join(import.meta.dir, '../../migrations/tenant')
   const files = readdirSync(migrations).filter(f => /^\d+_.+\.sql$/.test(f)).sort()
 
   for (const file of files) {
@@ -53,7 +53,7 @@ test('A1: 同一 op_key 重复提交返回同一 command_id，只启动一次', 
       workspace_id: null,
       cave_id: null,
       workflow_json: null,
-      input_json: null,
+      input_json: JSON.stringify({ instruction: 'test task' }),
       reply_to_json: null,
       expires_at: '2026-12-10T00:00:00Z',
       retry_of: null
