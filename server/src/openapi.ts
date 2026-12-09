@@ -31,6 +31,7 @@ const statisticsParameters = [
 const dayQuery = { ...text, format: 'date' };
 const status = { 401: error('凭据无效或已过期'), 403: error('无权限或租户已满'), 409: error('版本不一致或幂等键已用于不同请求'), 422: error('参数无效'), 500: error('内部错误') };
 const bearer = [{ SessionToken: [] }];
+const busBearer = [...bearer, { DeviceToken: [] }];
 const headers = [{ name: 'Idempotency-Key', in: 'header', schema: { type: 'string', minLength: 1, maxLength: 128 }, description: '在记录有效期内重放成功结果。' }];
 const requestBody = (schema: object) => ({ required: true, content: { 'application/json': { schema } } });
 const sequence = { type: 'integer', minimum: 0 };
@@ -45,6 +46,9 @@ const timestamp = { ...text, format: 'date-time' };
 const nullableTimestamp = { ...nullableText, format: 'date-time' };
 const workspaceId = { ...text, pattern: '^wsp_[0-9a-f]{32}$' };
 const observedWorkspaceId = { oneOf: [workspaceId, { const: 'unassigned' }] };
+const spaceId = { ...text, pattern: '^spc_[0-9A-HJKMNP-TV-Z]{26}$' };
+const nullableSpaceId = { anyOf: [spaceId, { type: 'null' }] };
+const spaceFilter = { name: 'space_id', in: 'query', schema: spaceId };
 const sessionFilters = [
   { name: 'workspace_id', in: 'query', schema: observedWorkspaceId },
   { name: 'user_id', in: 'query', schema: text },
@@ -117,17 +121,19 @@ const nullableWorkspaceId = { anyOf: [workspaceId, { type: 'null' }] };
 const workItemPath = { name: 'id', in: 'path', required: true, schema: workItemId };
 const workItemFields = { id: workItemId, owner_id: text, owner_name: text, executor_kind: workItemExecutorKind,
   executor_id: nullableText, executor_name: text, agent_role: nullableText, cave_id: nullableCaveId,
-  parent_id: nullableText, workspace_id: nullableWorkspaceId, title: memberTaskTitle, status: workItemStatus,
+  parent_id: nullableText, workspace_id: nullableWorkspaceId, space_id: nullableSpaceId, title: memberTaskTitle, status: workItemStatus,
   created_at: timestamp, updated_at: timestamp, revision, actions, blocked_reason: workItemBlockReason };
 const workItemRequired = ['id','owner_id','owner_name','executor_kind','executor_id','agent_role','cave_id','parent_id',
-  'workspace_id','title','status','created_at','updated_at','revision','actions'];
-const workItemSummary = object({ ...workItemFields, child_count: sequence }, workItemRequired);
+  'workspace_id','space_id','title','status','created_at','updated_at','revision','actions'];
+const workItemLocation = object({ workspace_id: workspaceId, device_id: text,
+  source: { ...text, enum: ['manual','managed_launch','native_resume','workspace'] } });
+const workItemSummary = object({ ...workItemFields, child_count: sequence,
+  location: { anyOf: [workItemLocation, { type: 'null' }] } }, [...workItemRequired, 'location']);
 const workItemDelivery = object({ version: revision, content: memberTaskContent, sha256: memberTaskDigest,
   created_at: timestamp, return_reason: nullableText });
 const workItemReceipt = object({ version: revision, accepted_by: text, accepted_at: timestamp });
-const workItemLocation = object({ workspace_id: workspaceId, device_id: text, source: { ...text, enum: ['manual','managed_launch'] } });
 const workItemDetail = object({ ...workItemFields, deliveries: { type: 'array', items: workItemDelivery },
-  receipt: { anyOf: [workItemReceipt, { type: 'null' }] }, location: workItemLocation }, [...workItemRequired, 'deliveries']);
+  receipt: { anyOf: [workItemReceipt, { type: 'null' }] }, location: { anyOf: [workItemLocation, { type: 'null' }] } }, [...workItemRequired, 'deliveries', 'location']);
 const workItemCreate = object({ executor_kind: workItemExecutorKind, executor_id: text, agent_role: text,
   cave_id: caveId, parent_id: workItemId, workspace_id: workspaceId, title: memberTaskTitle, body: memberTaskDescription },
   ['executor_kind','title']);
@@ -1193,12 +1199,12 @@ export const openapi = {
         200:response('洞天配置修订及本人参与的任务数量',object({cave_id:caveId,revision,
           task_counts:{...object({assigned:sequence,working:sequence,submitted:sequence,accepted:sequence},[]),additionalProperties:false}}))}}},
     '/v1/work-items': {
-      get: listOf(workItemSummary, [
+      get: { ...listOf(workItemSummary, [
         { name: 'box', in: 'query', schema: { ...text, enum: ['owned', 'assigned', 'shared'] } },
-        caveFilter,
+        caveFilter, spaceFilter,
         { name: 'workspace_id', in: 'query', schema: workspaceId },
         { name: 'parent_id', in: 'query', schema: { anyOf: [workItemId, { const: 'root' }] } },
-      ]),
+      ]), security: busBearer },
       post: { ...write(workItemCreate, workItemDetail, 'create'),
         parameters: [{ ...headers[0], required: true, description: '同一次创建意图使用同一个键；重放返回同一工作项。' }],
         summary: '建工作项：收件人可以是成员、成员 Agent，或洞天内可认领的开放项' },
@@ -1390,9 +1396,18 @@ export const openapi = {
       ...write(object({ workspace_id: workspaceId, revision }), object({ id: text, workspace_id: workspaceId, revision }), 'update', true),
       parameters: [idPath, { ...headers[0], required: true }],
     } },
-    '/v1/observe/sessions': { get: listOf(managed({ id: text, workspace_id: observedWorkspaceId, device_id: text, user_id: text, agent: text, agent_version: text, model: nullableText,
+    '/v1/workspaces/{id}/space': { put: {
+      ...write({ oneOf: [object({ space_id: spaceId }), object({ name: memberTaskTitle })] },
+        object({ space_id: spaceId, workspace_id: workspaceId, bound_at: timestamp }), 'update', true),
+      security: busBearer,
+      parameters: [{ ...idPath, schema: workspaceId }],
+      description: '传 space_id 将目录绑定或改绑到该空间；传 name 将为普通目录新建空间。',
+    } },
+    '/v1/observe/sessions': { get: { ...listOf(managed({ id: text, workspace_id: observedWorkspaceId, space_id: nullableSpaceId,
+      status: { ...text, enum: ['active','ended'] }, last_active_at: timestamp,
+      device_id: text, user_id: text, agent: text, agent_version: text, model: nullableText,
       started_at: text, ended_at: nullableText, event_count: sequence, turn_count: sequence, cost_milli: sequence, input_tokens: sequence, output_tokens: sequence,
-      cache_read_tokens: sequence, cache_write_tokens: sequence, pending_usage_count: sequence }), sessionFilters) },
+      cache_read_tokens: sequence, cache_write_tokens: sequence, pending_usage_count: sequence }), [...sessionFilters, spaceFilter]), security: busBearer } },
     '/v1/observe/sessions/{id}/events': { get: { ...listOf(managed({ device_id: text, seq: sequence, session_id: text, kind: text,
       at: text, source_offset: { type: ['integer', 'null'] }, payload: { type: 'object' } }), [idPath, { name: 'after_seq', in: 'query', schema: sequence }]),
       description: '按序号读取正文；每次成功读取审计。' } },

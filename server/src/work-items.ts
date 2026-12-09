@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
 import { ApiError, field, invalid, json, operation } from './api';
 import { quotaBinding } from './billing';
+import { getBusActor } from './bus-v1-routes';
 import { hasLntnPackage, requireTaskCave } from './cave-package';
 import { hash, iso } from './credentials';
 import { enumField, expectRevision, int, pagination, tenantActor, type ManagementOptions } from './management';
@@ -13,14 +14,14 @@ type Status = 'draft' | 'submitted' | 'claimed' | 'running' | 'returned' | 'acce
 type Kind = 'member' | 'member_agent' | 'open';
 type Item = {
   id: string; owner_id: string; executor_kind: Kind; executor_id: string | null; agent_role: string | null;
-  cave_id: string | null; parent_id: string | null; workspace_id: string | null; title: string; body: string;
+  cave_id: string | null; parent_id: string | null; workspace_id: string | null; space_id: string | null; title: string; body: string;
   status: Status; revision: number; created_at: string; updated_at: string;
 };
 type Delivery = { version: number; content: string; sha256: string; created_at: string; return_reason: string | null };
 type Location = { workspace_id: string; device_id: string; user_id: string; root_hash: string | null;
   claimed_at: string; released_at: string | null; evidence: string };
 
-const columns = 'id,owner_id,executor_kind,executor_id,agent_role,cave_id,parent_id,workspace_id,title,body,status,revision,created_at,updated_at';
+const columns = 'id,owner_id,executor_kind,executor_id,agent_role,cave_id,parent_id,workspace_id,space_id,title,body,status,revision,created_at,updated_at';
 const statuses = ['draft','submitted','claimed','running','returned','accepted','blocked','cancelled'] as const;
 // Readiness reasons are a fixed vocabulary (contracts/work-item.md §5.1).
 const blockReasons = ['no_package','device_offline','no_workspace','no_agent_release','material_pending','budget_pending'] as const;
@@ -117,26 +118,33 @@ function memberNames(store: Store, ids: (string | null)[]) {
   return new Map(profiles.map(({ id, name }) => [id, name]));
 }
 
+function itemLocation(sql: Reader, item: Item) {
+  const claim = activeClaim(sql, item.id);
+  if (claim) return { workspace_id: claim.workspace_id, device_id: claim.device_id, source: claim.evidence };
+  if (!item.workspace_id) return null;
+  const workspace = sql.get<{ device_id: string }>('SELECT device_id FROM workspaces WHERE id=?', [item.workspace_id]);
+  return workspace ? { workspace_id: item.workspace_id, device_id: workspace.device_id, source: 'workspace' } : null;
+}
+
 function detail(sql: Reader, store: Store, item: Item, user: string) {
   const names = memberNames(store, [item.owner_id, item.executor_id]);
   const deliveries = sql.all<Delivery>(`SELECT version,content,sha256,created_at,return_reason
     FROM work_item_deliveries WHERE work_item_id=? ORDER BY version`, [item.id]);
   const receipt = sql.get<{ version: number; accepted_by: string; accepted_at: string }>(
     'SELECT version,accepted_by,accepted_at FROM work_item_receipts WHERE work_item_id=?', [item.id]);
-  const claim = activeClaim(sql, item.id);
+  const location = itemLocation(sql, item);
   const reason = item.status === 'blocked' ? blockReason(sql, item.id) : undefined;
   return { ...item, owner_name: names.get(item.owner_id) ?? item.owner_id,
     ...(item.executor_id && { executor_name: names.get(item.executor_id) ?? item.executor_id }),
     ...(reason && { blocked_reason: reason }), actions: actionsFor(sql, item, user), deliveries,
-    ...(receipt && { receipt }), ...(claim && { location: { workspace_id: claim.workspace_id,
-      device_id: claim.device_id, source: claim.evidence } }) };
+    ...(receipt && { receipt }), location };
 }
 
 function summary(sql: Reader, store: Store, item: Item, user: string) {
   const { body, ...row } = item;
   const names = memberNames(store, [item.owner_id, item.executor_id]);
   const reason = item.status === 'blocked' ? blockReason(sql, item.id) : undefined;
-  return { ...row, ...(item.executor_id && { executor_name: names.get(item.executor_id) ?? item.executor_id }),
+  return { ...row, location: itemLocation(sql, item), ...(item.executor_id && { executor_name: names.get(item.executor_id) ?? item.executor_id }),
     ...(reason && { blocked_reason: reason }), actions: actionsFor(sql, item, user) };
 }
 
@@ -206,11 +214,11 @@ export function createWorkItem(store: Store, opts: ManagementOptions, sql: Trans
     }
   }
   const id = 'wi_' + ulid();
-  sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,agent_role,cave_id,parent_id,workspace_id,
+  sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,agent_role,cave_id,parent_id,workspace_id,space_id,
     title,body,status,revision,create_key_hash,create_fingerprint,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,'draft',1,?,?,?,?)`,
+    VALUES(?,?,?,?,?,?,?,?,(SELECT space_id FROM space_workspaces WHERE workspace_id=?),?,?,'draft',1,?,?,?,?)`,
     [id,user,input.executor_kind,input.executor_id,input.agent_role,input.cave_id,input.parent_id,
-      input.workspace_id,input.title,input.body,key,fingerprint,timestamp,timestamp]);
+      input.workspace_id,input.workspace_id,input.title,input.body,key,fingerprint,timestamp,timestamp]);
   audit(sql, user, 'create', id, 1, timestamp);
   return { status: 201, item: findItem(sql, id) };
 }
@@ -233,12 +241,12 @@ export function workItemDetail(sql: Reader, store: Store, item: Item, user: stri
 }
 
 export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions) {  const base = '/v1/work-items';
-  app.get(base, (c) => {
-    const { db, userId } = tenantActor(store, c, opts.now());
+  app.get(base, async (c) => {
+    const { db, userId } = await getBusActor(store, c, opts.now());
     const p = pagination(c);
     const box = c.req.query('box');
     let where = 'i.owner_id=?';
-    const params = [userId];
+    const params: (string | number)[] = [userId];
     if (box === 'assigned') {
       where = `(i.executor_id=? OR (i.executor_kind='open' AND i.cave_id IS NOT NULL
         AND i.cave_id IN (SELECT cave_id FROM cave_members WHERE user_id=? AND status IN ('creator','member'))))`;
@@ -252,6 +260,8 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
     if (cave !== undefined) { where += ' AND i.cave_id=?'; params.push(field(cave, 'cave_id')); }
     const workspace = c.req.query('workspace_id');
     if (workspace !== undefined) { where += ' AND i.workspace_id=?'; params.push(field(workspace, 'workspace_id')); }
+    const space = c.req.query('space_id');
+    if (space !== undefined) { where += ' AND i.space_id=?'; params.push(field(space, 'space_id')); }
     const parent = c.req.query('parent_id');
     if (parent === 'root') where += ' AND i.parent_id IS NULL';
     else if (parent !== undefined) { where += ' AND i.parent_id=?'; params.push(field(parent, 'parent_id')); }
@@ -299,7 +309,8 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
       if (body.workspace_id !== undefined) {
         const workspace = body.workspace_id === null ? null : field(body.workspace_id, 'workspace_id');
         requireWorkspace(sql, workspace);
-        fields.push('workspace_id=?'); params.push(workspace);
+        fields.push('workspace_id=?', 'space_id=coalesce(space_id,(SELECT space_id FROM space_workspaces WHERE workspace_id=?))');
+        params.push(workspace, workspace);
       }
       if (body.executor_kind !== undefined || body.executor_id !== undefined || body.agent_role !== undefined) {
         if (item.status !== 'draft') throw new ApiError('conflict', { reason: 'recipient_locked' });
@@ -359,6 +370,8 @@ function applyTransition(sql: Transaction, store: Store, opts: ManagementOptions
     if (activeClaim(sql, item.id)) throw new ApiError('conflict', { reason: 'already_claimed' });
     sql.run(`INSERT INTO work_item_locations(work_item_id,workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence)
       VALUES(?,?,?,?,?,?,NULL,'manual')`, [item.id, workspace, row.device_id, user, row.canonical_root_hash, at]);
+    sql.run(`UPDATE work_items SET space_id=(SELECT space_id FROM space_workspaces WHERE workspace_id=?)
+      WHERE id=? AND space_id IS NULL`, [workspace, item.id]);
   }
   if (action === 'release' || action === 'cancel') {
     sql.run(`UPDATE work_item_locations SET released_at=? WHERE work_item_id=? AND released_at IS NULL`, [at, item.id]);
