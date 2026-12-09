@@ -30,6 +30,8 @@ pub enum Msg {
     Diag(Diag),
     AgentCmd(AgentCmd),
     EventsAck(EventsAck),
+    BusDeliver(BusDeliver),
+    BusCancel(BusCancel),
 
     // Edge → Server
     Events(Events),
@@ -39,6 +41,10 @@ pub enum Msg {
     DiagResult(DiagResult),
     AgentState(AgentState),
     ConfigApplied(ConfigApplied),
+    BusAck(BusAck),
+    BusCancelResult(BusCancelResult),
+    BusReceipt(BusReceipt),
+    RunReport(RunReport),
 
     /// 不认识的 type。新版 Server 加消息时旧 Edge 不至于断线。
     #[serde(other)]
@@ -525,6 +531,115 @@ pub struct AgentState {
     pub session_id: String,
     pub state: String,
     pub exit_code: Option<i32>,
+}
+
+// ========== Bus frames (csi-bus-v0 contract) ==========
+
+/// Server → Edge: 批量投递命令
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BusDeliver {
+    pub stream: BusStream,
+    pub commands: Vec<BusDeliveryItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BusStream {
+    pub device_id: String,
+    #[serde(rename = "gen")]
+    pub stream_gen: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BusDeliveryItem {
+    pub stream_seq: u64,
+    pub command_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tombstone: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<BusCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BusCommand {
+    pub version: u32,
+    pub command_id: String,
+    pub op_key: String,
+    pub action: String,
+    pub space_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cave_id: Option<String>,
+    pub target: Value,
+    pub input: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<Value>,
+    pub expires_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
+    pub created_at: String,
+}
+
+/// Server → Edge: 撤回命令
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BusCancel {
+    pub command_id: String,
+    pub reason: String,
+}
+
+/// Edge → Server: 设备入箱确认
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BusAck {
+    pub stream: BusStream,
+    pub acked_seq: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
+    pub digest: String,
+    pub re: String,
+}
+
+/// Edge → Server: 撤回裁决结果
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BusCancelResult {
+    pub command_id: String,
+    /// "cancelled" | "already_started" | "unknown"
+    pub outcome: String,
+}
+
+/// Edge → Server: 原生阶段回执
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BusReceipt {
+    pub command_id: String,
+    pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    pub source: String,
+    pub evidence: Value,
+}
+
+/// Edge → Server: 运行状态变更
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunReport {
+    pub run_id: String,
+    pub event_id: String,
+    pub revision: u64,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_requested: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    pub evidence: Value,
+    pub at: String,
 }
 
 #[cfg(test)]
