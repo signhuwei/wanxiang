@@ -13,6 +13,7 @@ import { selfRequestRoutes } from './lntn/self-requests';
 import { lntnDraftRoutes } from './lntn/drafts';
 import { memberTaskRoutes } from './member-tasks';
 import { materialRoutes } from './materials';
+import { resultSubmitRoutes } from './result-submit';
 import { workItemReadinessRoutes, workItemRoutes } from './work-items';
 import { edgeWorkActionRoutes } from './edge-work-actions';
 import { sessionInterconnectRoutes } from './session-interconnect';
@@ -171,6 +172,7 @@ export async function createServer(opts: Options) {
     edgeWorkActionRoutes(app, store, management);
     sessionInterconnectRoutes(app, store, management);
     materialRoutes(app, store, management);
+    resultSubmitRoutes(app, store, management);
     caveRoutes(app, store, management);
     directoryRoutes(app, store, management, opts.presence);
     gngnRoutes(app, store, management);
