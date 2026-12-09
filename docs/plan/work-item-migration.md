@@ -18,9 +18,9 @@
 | `member_task_deliveries` / `member_task_receipts` | 保留。视图映射到 `work_item_deliveries` / `work_item_receipts` | P1 |
 | `lntn_drafts` | **不迁移**。它承载的是"灵通草稿"，不是已提交工作项；按 §2.2 只映射为 `draft` 状态的候选来源 | P2 起评估 |
 | `lntn_subcaves` | **不迁移为 `work_items.parent_id`**。已核实建表：它保存 `parent_cave_id`、`cave_id`、`workspace_id`、`device_id`、`parent_directory_id`、`child_name`、`child_root_hash`、`directory_id`，是**洞天层级 + 位置绑定**，不是任务树。见 §2.1 | 不迁移 |
-| `task_delegations` | 语义并入 `run.request` + 租约；表保留至 P2 | P2 |
-| `task_request_holds` | 保留至 P2，由 `op_key` 幂等键吸收后再删 | P2 |
-| `task_unstarted_requests` | 同上 | P2 |
+| `task_delegations` | 语义并入 `run.request` + 租约；`045` 已加 `work_item_id` 列与索引，回填按 P0.5 执行 | P0.5 回填 |
+| `task_request_holds` | `046` 已并入 `idempotency`（scope `task.reserve:<device_id>`，key `request_id`）。总线按 `command_id` 找预留，需在同一存储上加映射，不另立账 | 已完成，待加映射 |
+| `task_unstarted_requests` | `046` 已并入 `idempotency` | 已完成 |
 | `cave_workspace_bindings` | 保留。`work_item_locations` 是新增，不是替换 | P2 |
 | `usage.workspace_id` | 加列、回填，**先于**任何读模型上线 | P0.5 |
 | `caves.excerpt` | 保留。`materials` 是新增 | P2 |
