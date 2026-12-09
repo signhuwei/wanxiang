@@ -331,6 +331,55 @@ impl Outbox {
         self.last_seq_tx.subscribe()
     }
 
+    /// Acknowledge only after the inbox update commits. Scope the stream to the device.
+    pub(crate) fn persist_bus_delivery(&self, frame: onex_core::ws::BusDeliver) -> Result<Option<onex_core::ws::BusAck>> {
+        use onex_core::{bus_inbox::InboxState, ws::BusAck};
+        let key = format!("bus_inbox:{}", frame.stream.device_id);
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved: Option<String> = tx.query_row("SELECT v FROM cursors WHERE k = ?1", [&key], |row| row.get(0)).optional()?;
+        let mut inbox = saved.map(|text| serde_json::from_str::<InboxState>(&text)).transpose()?
+            .unwrap_or_else(|| InboxState::new(frame.stream.stream_gen));
+        if frame.stream.stream_gen < inbox.stream_gen {
+            return Ok(None);
+        }
+        if frame.stream.stream_gen > inbox.stream_gen {
+            inbox.new_generation(frame.stream.stream_gen);
+        }
+        let (acked_seq, ids, digest) = inbox.receive_batch(frame.commands, crate::pricing::format_ms(now_ms()));
+        tx.execute("INSERT INTO cursors (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            params![key, serde_json::to_string(&inbox)?])?;
+        tx.commit()?;
+        Ok(Some(BusAck { stream: frame.stream, acked_seq, ids, digest, re: frame.id }))
+    }
+
+    /// C3 reads the local durable record without changing execution state.
+    pub fn query_instance(&self, command_id: &str, generation: u64) -> Result<onex_core::bus_inbox::InstanceStatus> {
+        use onex_core::bus_inbox::{InboxState, InstanceStatus};
+        let saved = self.cursor(&format!("bus_instance:{command_id}"))?;
+        let inbox = saved.map(serde_json::from_value::<InboxState>).transpose()?;
+        Ok(inbox.map_or(InstanceStatus::NotFound, |inbox| inbox.query_instance(command_id, generation)))
+    }
+
+    /// Persist a command binding before publishing its launch or readiness result.
+    pub fn record_instance(
+        &self, command_id: &str, generation: u64, instance_id: &str,
+        status: onex_core::bus_inbox::InstanceStatus,
+    ) -> Result<()> {
+        use onex_core::bus_inbox::InboxState;
+        let key = format!("bus_instance:{command_id}");
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved: Option<String> = tx.query_row("SELECT v FROM cursors WHERE k = ?1", [&key], |row| row.get(0)).optional()?;
+        let mut inbox = saved.map(|text| serde_json::from_str::<InboxState>(&text)).transpose()?
+            .unwrap_or_else(|| InboxState::new(0));
+        inbox.record_instance(command_id, generation, instance_id, status).map_err(anyhow::Error::msg)?;
+        tx.execute("INSERT INTO cursors (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            params![key, serde_json::to_string(&inbox)?])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 会话采集的读取游标（JSON），没有时返回 None。
     pub fn cursor(&self, key: &str) -> Result<Option<Value>> {
         let conn = self.conn.lock().unwrap();

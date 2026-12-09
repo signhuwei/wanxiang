@@ -32,8 +32,13 @@ pub enum Msg {
     EventsAck(EventsAck),
     BusDeliver(BusDeliver),
     BusCancel(BusCancel),
+    // C3 recovery query, csi-bus §15.
+    #[serde(rename = "instance.query")]
+    InstanceQuery { id: String, command_id: String, generation: u64 },
 
     // Edge → Server
+    #[serde(rename = "instance.query.result")]
+    InstanceQueryResult { re: String, status: crate::bus_inbox::InstanceStatus },
     Events(Events),
     Usage(UsageBatch),
     LeaseRenew(LeaseRenew),
@@ -538,6 +543,7 @@ pub struct AgentState {
 /// Server → Edge: 批量投递命令
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BusDeliver {
+    pub id: String,
     pub stream: BusStream,
     pub commands: Vec<BusDeliveryItem>,
 }
@@ -553,6 +559,7 @@ pub struct BusStream {
 pub struct BusDeliveryItem {
     pub stream_seq: u64,
     pub command_id: String,
+    pub target_delivery_id: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tombstone: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

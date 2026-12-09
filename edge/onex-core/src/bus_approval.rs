@@ -1,6 +1,8 @@
-//! 批准句柄与提交身份，对应 onexd-api v0.1 §3.5 和 §3.3。
+//! 批准句柄与实例影响预览，对应 onexd-api v0.1 §3.5 和 §3.7。
 
 use serde::{Deserialize, Serialize};
+
+pub use crate::submit_identity::{SubmitDeduplicator, SubmitIdentity, SubmitResult};
 
 /// 批准句柄绑定（apr_ 前缀）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,113 +100,6 @@ impl InstanceImpact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImpactError {
     StaleImpact { expected: u64, provided: u64 },
-}
-
-/// 提交身份（三个独立字段）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubmitIdentity {
-    /// 重试身份：网络重试用同一个
-    pub submit_key: String,
-    /// 版本：改内容必须加一
-    pub deliverable_revision: u64,
-    /// 内容一致性：同版本同哈希才是重放
-    pub content_hash: String,
-}
-
-impl SubmitIdentity {
-    pub fn new(submit_key: String, deliverable_revision: u64, content_hash: String) -> Self {
-        Self {
-            submit_key,
-            deliverable_revision,
-            content_hash,
-        }
-    }
-}
-
-/// 提交判定结果
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubmitResult {
-    /// 重放：同 submit_key、同载荷，返回原回执
-    Replay { receipt_id: String },
-    /// 冲突：同 submit_key、异载荷
-    DuplicateContent,
-    /// 冲突：新 submit_key、同 deliverable_revision、异 content_hash
-    AlreadySubmitted,
-    /// 新版本：生成新的 del_
-    NewVersion { receipt_id: String },
-}
-
-/// 提交去重器
-#[derive(Debug, Clone)]
-pub struct SubmitDeduplicator {
-    /// (command_id, session_id) -> Vec<(submit_key, revision, hash, receipt_id)>
-    submissions: std::collections::HashMap<(String, String), Vec<SubmissionRecord>>,
-}
-
-#[derive(Debug, Clone)]
-struct SubmissionRecord {
-    submit_key: String,
-    deliverable_revision: u64,
-    content_hash: String,
-    receipt_id: String,
-}
-
-impl SubmitDeduplicator {
-    pub fn new() -> Self {
-        Self {
-            submissions: std::collections::HashMap::new(),
-        }
-    }
-
-    /// 判定提交应该如何处理
-    pub fn judge(
-        &mut self,
-        command_id: &str,
-        session_id: &str,
-        identity: &SubmitIdentity,
-    ) -> SubmitResult {
-        let key = (command_id.to_string(), session_id.to_string());
-        let records = self.submissions.entry(key).or_insert_with(Vec::new);
-
-        // 检查是否已有相同 submit_key 的记录
-        if let Some(existing) = records.iter().find(|r| r.submit_key == identity.submit_key) {
-            if existing.content_hash == identity.content_hash {
-                // 同 submit_key、同载荷 → 重放
-                return SubmitResult::Replay {
-                    receipt_id: existing.receipt_id.clone(),
-                };
-            } else {
-                // 同 submit_key、异载荷 → duplicate_content
-                return SubmitResult::DuplicateContent;
-            }
-        }
-
-        // 新 submit_key，检查版本冲突
-        if let Some(existing) = records
-            .iter()
-            .find(|r| r.deliverable_revision == identity.deliverable_revision)
-        {
-            if existing.content_hash != identity.content_hash {
-                // 同版本、异哈希 → already_submitted
-                return SubmitResult::AlreadySubmitted;
-            }
-        }
-
-        // 新版本，生成新的 receipt_id
-        let receipt_id = format!("rct_{}", uuid_tail(&identity.submit_key));
-        records.push(SubmissionRecord {
-            submit_key: identity.submit_key.clone(),
-            deliverable_revision: identity.deliverable_revision,
-            content_hash: identity.content_hash.clone(),
-            receipt_id: receipt_id.clone(),
-        });
-
-        SubmitResult::NewVersion { receipt_id }
-    }
-}
-
-fn uuid_tail(s: &str) -> &str {
-    s.get(4..).unwrap_or(s)
 }
 
 #[cfg(test)]

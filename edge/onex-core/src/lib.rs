@@ -10,5 +10,6 @@ pub mod ipc;
 pub mod lntn;
 pub mod route_pool;
 pub mod run_lock;
+pub mod submit_identity;
 pub mod transport;
 pub mod ws;

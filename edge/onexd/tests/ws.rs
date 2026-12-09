@@ -181,6 +181,24 @@ async fn wait_phase(state: &State, p: Phase) {
 }
 
 #[tokio::test]
+async fn instance_query_is_answered_on_device_connection() {
+    use onex_core::bus_inbox::InstanceStatus;
+
+    let srv = FakeServer::start().await;
+    let edge = start_edge(&srv.url, Some("devtok"));
+    edge.outbox.record_instance("cmd_c3", 7, "ins_c3", InstanceStatus::Running).unwrap();
+    let mut peer = srv.accept().await;
+    peer.handshake(0, 15000).await;
+    for (generation, status) in [(7, "running"), (6, "not_found")] {
+        peer.send(json!({"type":"instance.query", "id":"q_c3", "command_id":"cmd_c3", "generation":generation})).await;
+        let reply = recv_skip(&mut peer, &["lease_request", "lease_renew"]).await;
+        assert_eq!(reply, json!({"type":"instance.query.result", "re":"q_c3", "status":status}));
+    }
+    edge.cancel.cancel();
+    timeout(T, edge.task).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn handshake_headers_and_hello() {
     let srv = FakeServer::start().await;
     let edge = start_edge(&srv.url, Some("devtok"));

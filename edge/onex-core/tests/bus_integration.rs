@@ -33,20 +33,21 @@ fn test_d1_ack_lost_replay() {
     let items = vec![BusDeliveryItem {
         stream_seq: 1,
         command_id: "cmd_01J1".to_string(),
+        target_delivery_id: "tdl_server_01J1".to_string(),
         tombstone: false,
         command: Some(make_command("cmd_01J1", "opk_01J1")),
     }];
 
     let (acked_seq_1, ids_1, digest_1) = inbox.receive_batch(items.clone(), now.clone());
     assert_eq!(acked_seq_1, 1);
-    assert!(ids_1.is_empty());
+    assert_eq!(ids_1, ["tdl_server_01J1"]);
 
     // 模拟 ACK 丢失，Server 重发同一条
     let (acked_seq_2, ids_2, digest_2) = inbox.receive_batch(items, now.clone());
 
     // 应返回相同结果（幂等）
     assert_eq!(acked_seq_2, 1);
-    assert!(ids_2.is_empty());
+    assert_eq!(ids_2, ["tdl_server_01J1"]);
     assert_eq!(digest_1, digest_2);
 
     // 只有一份命令
@@ -65,12 +66,14 @@ fn test_d2_changed_digest_resubmit() {
         BusDeliveryItem {
             stream_seq: 1,
             command_id: "cmd_01J1".to_string(),
+            target_delivery_id: "tdl_server_01J1".to_string(),
             tombstone: false,
             command: Some(make_command("cmd_01J1", "opk_01J1")),
         },
         BusDeliveryItem {
             stream_seq: 2,
             command_id: "cmd_01J2".to_string(),
+            target_delivery_id: "tdl_server_01J2".to_string(),
             tombstone: false,
             command: Some(make_command("cmd_01J2", "opk_01J2")),
         },
@@ -82,6 +85,7 @@ fn test_d2_changed_digest_resubmit() {
     let items2 = vec![BusDeliveryItem {
         stream_seq: 3,
         command_id: "cmd_01J3".to_string(),
+        target_delivery_id: "tdl_server_01J3".to_string(),
         tombstone: false,
         command: Some(make_command("cmd_01J3", "opk_01J3")),
     }];
@@ -107,17 +111,19 @@ fn test_b1_out_of_order_with_tombstone() {
     let items = vec![BusDeliveryItem {
         stream_seq: 42,
         command_id: "cmd_42".to_string(),
+        target_delivery_id: "tdl_server_42".to_string(),
         tombstone: false,
         command: Some(make_command("cmd_42", "opk_42")),
     }];
     let (acked_seq, ids, _) = inbox.receive_batch(items, now.clone());
     assert_eq!(acked_seq, 40); // 有缺号 41，停在 40
-    assert_eq!(ids, vec!["cmd_42"]); // 乱序确认
+    assert_eq!(ids, ["tdl_server_42"]); // 乱序确认
 
     // 收到 seq 41 的墓碑（撤回后 Server 发墓碑）
     let items = vec![BusDeliveryItem {
         stream_seq: 41,
         command_id: "cmd_41".to_string(),
+        target_delivery_id: "tdl_server_41".to_string(),
         tombstone: true,
         command: None,
     }];

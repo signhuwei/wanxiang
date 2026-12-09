@@ -51,6 +51,44 @@ impl Client {
 }
 
 #[tokio::test]
+async fn instance_query_reads_persisted_status_for_exact_generation() {
+    use onex_core::bus_inbox::InstanceStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("onexd.sock");
+    let db = dir.path().join("edge.sqlite");
+    let outbox = Outbox::open(&db).unwrap();
+    outbox.record_instance("cmd_c3", 7, "ins_c3", InstanceStatus::Starting).unwrap();
+    drop(outbox);
+
+    let outbox = Arc::new(Outbox::open(&db).unwrap());
+    let shutdown = CancellationToken::new();
+    let listener = ipc::bind(&path).await.unwrap();
+    let srv = Arc::new(Ipc {
+        state: Arc::new(State::default()),
+        outbox: outbox.clone(),
+        router_addr: None,
+        server_url: None,
+        launch: None,
+        credentials: None,
+        identity_transition: Default::default(),
+        shutdown: shutdown.clone(),
+    });
+    let task = tokio::spawn(ipc::serve(listener, path.clone(), srv));
+    let mut client = Client::connect(&path).await;
+    let query = |cmd, generation| json!({"cmd":"instance.query", "command_id":cmd, "generation":generation}).to_string();
+    assert_eq!(client.call(&query("cmd_c3", 7)).await, json!({"status":"starting"}));
+    assert_eq!(client.call(&query("cmd_c3", 8)).await, json!({"status":"not_found"}));
+    assert_eq!(client.call(&query("cmd_missing", 7)).await, json!({"status":"not_found"}));
+    assert!(outbox.record_instance("cmd_c3", 7, "ins_other", InstanceStatus::Running).is_err());
+    outbox.record_instance("cmd_c3", 7, "ins_c3", InstanceStatus::Running).unwrap();
+    assert!(outbox.record_instance("cmd_c3", 7, "ins_c3", InstanceStatus::Starting).is_err());
+    assert_eq!(client.call(&query("cmd_c3", 7)).await, json!({"status":"running"}));
+    shutdown.cancel();
+    timeout(T, task).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn status_login_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("onexd.sock");
