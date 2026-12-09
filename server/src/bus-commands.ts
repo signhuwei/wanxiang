@@ -106,6 +106,11 @@ export function reserveCommand(
     SELECT key FROM idempotency
     WHERE scope='bus.reserve' AND json_extract(payload_json, '$.command_id')=?
   `, [command_id]);
+  const mapped = sql.get<{ reservation_id: string | null }>(
+    'SELECT reservation_id FROM bus_commands WHERE id=?', [command_id]);
+  if (!mapped) throw new Error(JSON.stringify({ code: 'not_found', message: '命令不存在' }));
+  // The command retains its original reservation identity after ledger cleanup.
+  if (!existing && mapped.reservation_id) return mapped.reservation_id;
   const reservation_id = existing?.key ?? ('rsv_' + ulid(at));
 
   if (!existing) {
@@ -158,30 +163,27 @@ export function recoverMissingReservation(
  * Find original reservation: if valid, continue launch; if lapsed, mark failed.
  */
 export function recoverUnstartedCommand(
-  sql: Transaction,
+  sql: Reader,
   command_id: string,
-  at: string
-): { status: 'can_launch' | 'lapsed'; reservation?: CommandReservation } {
-  const reservation = readCommandReservation(sql, command_id, at);
-
-  if (!reservation) {
-    // Reservation not found or expired
-    return { status: 'lapsed' };
+  at: string | number
+): { status: 'can_launch' | 'lapsed'; reservation?: CommandReservation; reservation_id?: string; reason?: 'reservation_lapsed' } {
+  const timestamp = typeof at === 'number' ? iso(at) : at;
+  const row = sql.get<{ key: string; payload_json: string; expires_at: string }>(`
+    SELECT key, payload_json, expires_at FROM idempotency
+    WHERE scope='bus.reserve' AND json_extract(payload_json,'$.command_id')=?
+  `, [command_id]);
+  if (!row) {
+    const mapped = sql.get<{ reservation_id: string | null }>(
+      'SELECT reservation_id FROM bus_commands WHERE id=?', [command_id]);
+    return { status: 'lapsed', reason: 'reservation_lapsed',
+      ...(mapped?.reservation_id && { reservation_id: mapped.reservation_id }) };
   }
 
-  if (reservation.state === 'lapsed' || reservation.state === 'cancelled') {
-    return { status: 'lapsed', reservation };
+  const reservation = JSON.parse(row.payload_json) as CommandReservation;
+  if (row.expires_at <= timestamp || reservation.state === 'lapsed' || reservation.state === 'cancelled') {
+    return { status: 'lapsed', reservation, reservation_id: row.key, reason: 'reservation_lapsed' };
   }
-
-  // Check if usage started
-  const started = sql.get('SELECT 1 FROM usage WHERE device_id=? AND request_id=?',
-    [reservation.device_id, reservation.native_session_id]);
-
-  if (started) {
-    return { status: 'can_launch', reservation };
-  }
-
-  return { status: 'can_launch', reservation };
+  return { status: 'can_launch', reservation, reservation_id: row.key };
 }
 
 /**
@@ -189,22 +191,11 @@ export function recoverUnstartedCommand(
  * Query instance by (command_id, generation); if found, report starting/running.
  */
 export function recoverStartedCommand(
-  sql: Reader,
-  command_id: string,
-  generation: number
-): { status: 'found' | 'uncertain'; instance_id?: string } {
-  // This requires onexd integration to query instances
-  // For now, check if any delivery has evidence
-  const delivery = sql.get<{ id: string; stage: string; attempt_outcome: string; evidence_source: string | null }>(
-    `SELECT id, stage, attempt_outcome, evidence_source FROM bus_deliveries
-     WHERE command_id=? AND stage IN ('edge_received','session_received')`,
-    [command_id]
-  );
-
-  if (delivery && delivery.evidence_source) {
-    return { status: 'found' };
-  }
-
-  // Cannot determine, mark uncertain
+  _sql: Reader,
+  _command_id: string,
+  _generation: number
+): { status: 'uncertain' } {
+  // CONTRACT-PENDING: wait for Edge instance.query(command_id, generation).
+  // Delivery receipt evidence cannot prove that this generation started a host.
   return { status: 'uncertain' };
 }
