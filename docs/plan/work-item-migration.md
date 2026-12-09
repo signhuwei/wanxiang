@@ -74,7 +74,9 @@ lntn_subcaves(cave_id PK, parent_cave_id, parent_workspace_id, workspace_id UNIQ
 
 1. 按租户灰度：`work_item_write_mode = legacy | v2`。
 2. **同一租户库、同一事务**内写 `work_items` 与兼容行 `member_tasks`。两张表在同一条 SQLite 连接上，事务失败则两边都不生效，不存在"新写成功、旧写失败"的中间态。
-3. P2 只开放**旧模型可表达的子集**：`executor_kind ∈ {member}`、单一位置、旧材料受众。`open` 派工、多受众材料、跨设备位置等只在新模型成立的能力，一律返回 `not_applicable` + `detail.capability`，P3 才开放。这条是"旧表仍是完整权威"能够成立的**前提**，不是可选项。
+3. P2 只开放**旧模型可表达的子集**：`executor_kind ∈ {member}`、单一位置、旧材料受众。`open` 派工、多受众材料、跨设备位置等只在新模型成立的能力，一律返回 `not_applicable` + `detail.reason = "migration_restricted"`，P3 才开放。这条是"旧表仍是完整权威"能够成立的**前提**，不是可选项。
+
+   **范围限定：** 该兼容限制只约束**工作项迁移路径**（`/v1/work-items` 的写入）。总线投递、材料交付、会话与用量不受它影响，不因为 P2 而拒绝这些动作。
 4. 事务内写入的副作用（通知、命令下发、审计）走 outbox：与业务行同事务入队，提交后再投递。投递失败重试，不回头看业务事务。
 5. 旧写入入口（`POST /member-tasks/*`）转成 `work_items` 的适配层，不再直接写表。
 6. 验收门：灰度租户 14 天无回退请求；`member_tasks` 兼容行与新表一致率 100%；outbox 无长期积压。
@@ -121,7 +123,7 @@ lntn_subcaves(cave_id PK, parent_cave_id, parent_workspace_id, workspace_id UNIQ
 
 1. `mt_<body>` 与 `wi_<body>` 指同一个实体，`<body>` 是同一 26 位 Crockford Base32。解析函数先去前缀再查 `work_items.id = 'wi_' + body`。
 2. 所有接口**接受两种前缀**；响应一律输出规范前缀 `wi_`，并在 `legacy_id` 字段回带原值（若调用方给的是 `mt_`）。
-3. 数据库外键只存 `wi_`。旧表（`member_tasks`、审计、消息引用）保留原 `mt_` 值，不做批量改写。
+3. 外键各维持各的前缀：新表（`work_items`、`work_item_locations`、`work_item_blocks`、`bus_*` 等）一律引用 `wi_`；旧表（`member_tasks`、`member_task_deliveries/receipts`、审计、消息引用）维持 `mt_`。**不建立跨前缀外键**，两边靠解析层归一化。
 4. 详情链接、离线请求、签收记录里的旧 ID 不需要迁移：解析层统一归一化。
 5. 拒绝跨实体伪装：`<body>` 不存在时报 `not_found`，**不**按前缀猜另一张表。
 6. 该规则在 P1 起生效，P3 后继续保留；即使将来删旧表，`mt_` 别名仍能解析到 `wi_`。

@@ -20,7 +20,7 @@ HTTP 和 WS 共用。HTTP 返回 `{"error": {"code": "...", "message": "...", "d
 | `upstream_error` | 502 | 上游 Provider 出错，`detail.upstream_status` |
 | `internal` | 500 | 服务内部错误，带 `detail.trace_id` |
 | `unsupported_capability` | 409 | 设备连接**未协商**所需能力（如 `bus_v1`、`route_pool.v1`），运维显示"需升级设备"。仅用于连接或能力协商，不表示宿主不支持某个动作 |
-| `not_applicable` | 409 | 设备已协商能力，但该宿主不支持此动作。`detail.capability` 给出缺失项（csi-bus v0.1） |
+| `not_applicable` | 409 | 能力已协商，但当前对象或阶段不允许该动作。必须带 `detail.reason`：`host_unsupported`（宿主不支持此动作，`detail.capability` 给出缺失项）或 `migration_restricted`（迁移期兼容限制，`detail.capability` 给出被限制的能力，`detail.phase` 给出阶段）。两者提示文案不同（csi-bus v0.2） |
 | `expired` | 410 | 命令已过 `expires_at`，不接受新的投送（csi-bus v0.1） |
 
 ## 设备投影与应用回执的原因值

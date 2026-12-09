@@ -120,7 +120,7 @@ onexd 是本机唯一的运行现场权威。它管理受管 Agent 的实例、�
 1. 同 `submit_key`、同载荷 → 重放，返回首次 `receipt_id`。
 2. 同 `submit_key`、异载荷 → `conflict` + `duplicate_content`，保留首份。
 3. 新 `submit_key`、`deliverable_revision` 与已存相同、`content_hash` 不同 → `conflict` + `already_submitted`，提示加版本号。
-4. 新 `submit_key`、`deliverable_revision` 更大 → 新版本，生成新的 `del_`，旧版本保留。
+4. 新 `submit_key`、`deliverable_revision` 更大 → 新版本，生成新的 `del_`，旧版本保留。**新版本必须换新 `submit_key`**，不得沿用上一版的键。
 
 两个例子：
 

@@ -202,10 +202,12 @@ Edge 回 `bus_ack`：
 | 3 | （连接中断） | `bus_ack` 未发出 | 仍是 `queued`，`attempt_outcome=none`（服务端不知道尝试已发生） |
 | 4 | 用户 → Server | 撤回 `cmd_41` | — |
 | 5 | Server → Edge | `bus_cancel{command_id:cmd_41}` | — |
-| 6 | Edge → Server | `bus_cancel_result{outcome:"already_started"}` | 不改阶段；转 `run.cancel`；面板显示「已请求取消，等待宿主确认」 |
-| 7 | Server → Edge | `bus_deliver{items:[{seq:42, command:cmd_42}]}` | 41 仍未解析，**不标 skipped**；42 正常分配 |
-| 8 | Edge → Server | `bus_ack{acked_seq:40, ids:[tdl_42], ...}` | 42 → `edge_received`；`resolved` 仍是 40 |
-| 9 | Edge → Server | `bus_receipt{command_id:cmd_41, stage:"session_received", source:"hook", ...}` | 41 → `session_received`；`resolved` 推进到 42 |
+| 6 | Edge → Server | `bus_cancel_result{outcome:"already_started"}` | **撤回未生效**。不改投递阶段，不显示"撤回成功"，也不显示"已请求取消"；面板只显示「撤回未生效，宿主已开始」 |
+| 7 | 人 → Server/onexd（可选） | 产品决定继续停止时，另发 `run.cancel{run_id, generation, op_key}`；它与 `bus_cancel` 是两条命令 | 该请求持久受理后，面板才显示「已请求取消，等待宿主确认」 |
+| 8 | Server → Edge | `bus_deliver{items:[{seq:42, command:cmd_42}]}` | 41 仍未解析，**不标 skipped**；42 正常分配 |
+| 9 | Edge → Server | `bus_ack{acked_seq:40, ids:[tdl_42], ...}` | 42 → `edge_received`；`resolved` 仍是 40 |
+| 10 | Edge → Server | `bus_receipt{command_id:cmd_41, stage:"session_received", source:"hook", ...}` | 41 → `session_received`；`resolved` 推进到 41 |
+| 11 | Edge → Server | `bus_ack{acked_seq:42, ids:["tdl_41","tdl_42"], ...}`（重报 41、42） | 连续确认到 42；`resolved` 推进到 42 |
 
 四个结论与评审要求一一对应：
 
@@ -227,7 +229,7 @@ Edge 回 `bus_ack`：
 | Edge 回报 | 含义 | Server 处理 |
 | --- | --- | --- |
 | `cancelled` | 尚未入箱，或已入箱未交付宿主 | 标 `cancelled`，计入 `last_resolved_seq` |
-| `already_started` | 宿主已开始或已产生副作用 | 不改投递阶段；转交运行取消流程 |
+| `already_started` | 宿主已开始或已产生副作用 | 撤回未生效。不改投递阶段；界面只显示「撤回未生效，宿主已开始」。要继续停止须另发针对 `run_id` + 代次的 `run.cancel`，受理后才显示「已请求取消，等待宿主确认」 |
 | `unknown` | 无法判定 | `attempt_outcome = uncertain`，等待原生证据 |
 
 Server 不得仅凭"没收到 ACK"宣布撤回成功。
@@ -322,7 +324,14 @@ material_revision ──publish──► del_（available_until）
 | 对象不存在或无权知道存在 | 404 `not_found` | 同码 |
 | 命令过期 | 410 `expired` | 同码 |
 
-`detail.reason` 取值：`duplicate_content`、`stale_generation`、`target_mismatch`、`already_claimed`、`already_processed`。
+`detail.reason` 取值：`duplicate_content`、`stale_generation`、`stale_impact`、`target_mismatch`、`already_claimed`、`already_processed`、`already_decided`。
+
+`not_applicable` 必须用 `detail.reason` 区分两类原因，避免 H5 给出错误提示：
+
+| 原因 | 含义 | H5 文案 |
+| --- | --- | --- |
+| `host_unsupported` | 宿主本身没有这个动作 | 「当前 Agent 不支持该操作」+ `detail.capability` |
+| `migration_restricted` | 迁移期只开放旧模型可表达的子集 | 「迁移期间暂不可用，升级后开放」+ `detail.capability`、`detail.phase` |
 
 ## 13. 数据落点
 
