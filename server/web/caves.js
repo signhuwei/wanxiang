@@ -6,6 +6,7 @@ import { formatDateTime } from './format.js'
 import { eventText } from './observation.js'
 import { memberWorkPage, recipientPicker } from './member-work.js'
 import { materialClaimsPage } from './material-claims.js'
+import { spaceWorkPage } from './space-work.js'
 import { draftPage } from './lntn-drafts.js'
 import { directoryPage } from './lntn-directories.js'
 import { selfRequestPage } from './lntn-self-requests.js'
@@ -355,6 +356,7 @@ export async function memberWorkHome(host, api, session, signal, params) {
   if (params.get('view') === 'drafts') return draftPage(host, api, signal, params.get('cave'), params.get('open'), recipientPicker)
   if (params.get('view') === 'directories') return directoryPage(host, api, signal)
   if (params.get('view') === 'material-claims') return materialClaimsPage(host, api, signal, params.get('delivery'))
+  if (params.get('view') === 'space') return spaceWorkPage(host, api, signal, params.get('space_id'))
   const viewingCaves = params.get('view') === 'caves'
   if (!viewingCaves) memberWorkPage(host, api, signal, undefined, params.get('task'))
   let page

@@ -6,7 +6,7 @@
 
 `bun test ./server/web/tests` 默认收录 `e2e/space.test.ts`。SQLite 用例用联调迁移验证：同名目录不串、同一 `workspace_id` 不能同时绑定两个 `space_id`、目录移动和第二台设备加入后位置正确，以及显式改绑后历史命令仍归签发时的空间。
 
-**浏览器 G1/H1 暂跳过。** 等 Server 注册 `busV1Routes` 并确认已鉴权的 `/v1` 空间读接口和字段后，沿用浏览器夹具核对工作项归属与执行位置，以及无洞天目录内多 Agent 会话的粗粒度状态。SQLite 用例不代表这些 HTTP 或 UI 行为已通过。
+G1/H1 浏览器用例使用 Server `698d448` 中的正式 HTTP 接口和会话鉴权，并从真正的 `#/tenant/work?view=space&space_id=...` 页面验收：目录改绑只影响后续工作项，历史归属不变；同名空间隔离、跨设备聚合及无洞天目录中的多 Agent 状态和最近活动都与 `/v1` 响应一致。Server/Web 分支合并、`059` 迁移进入本分支后，脚本自动改用本地 Server 代码。
 
 ### 成员派工与签收
 
