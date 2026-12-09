@@ -53,6 +53,53 @@ pub struct ApprovalDecision {
     pub effective: bool, // 宿主是否已采用
 }
 
+/// 实例影响预览（instance.impact 返回）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceImpact {
+    pub instance_id: String,
+    pub generation: u64,
+    pub impact_revision: u64,
+    pub affected_sessions: Vec<String>,
+    pub affected_runs: Vec<String>,
+    pub in_flight: Vec<String>,
+}
+
+impl InstanceImpact {
+    /// 验证 impact_revision 是否匹配
+    pub fn verify_revision(&self, provided_revision: u64) -> Result<(), ImpactError> {
+        if self.impact_revision != provided_revision {
+            return Err(ImpactError::StaleImpact {
+                expected: self.impact_revision,
+                provided: provided_revision,
+            });
+        }
+        Ok(())
+    }
+
+    /// 计算影响修订号（基于受影响对象的哈希）
+    pub fn calculate_revision(sessions: &[String], runs: &[String], in_flight: &[String]) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = DefaultHasher::new();
+        for s in sessions {
+            s.hash(&mut hasher);
+        }
+        for r in runs {
+            r.hash(&mut hasher);
+        }
+        for i in in_flight {
+            i.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImpactError {
+    StaleImpact { expected: u64, provided: u64 },
+}
+
 /// 提交身份（三个独立字段）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubmitIdentity {
@@ -190,6 +237,33 @@ mod tests {
             result,
             Err(ApprovalError::StaleGeneration { expected: 6, provided: 5 })
         ));
+    }
+
+    #[test]
+    fn test_instance_impact_revision() {
+        let sessions = vec!["ses_01".to_string(), "ses_02".to_string()];
+        let runs = vec!["run_01".to_string()];
+        let in_flight = vec!["req_01".to_string()];
+
+        let revision = InstanceImpact::calculate_revision(&sessions, &runs, &in_flight);
+
+        let impact = InstanceImpact {
+            instance_id: "ins_01J".to_string(),
+            generation: 5,
+            impact_revision: revision,
+            affected_sessions: sessions.clone(),
+            affected_runs: runs.clone(),
+            in_flight: in_flight.clone(),
+        };
+
+        // 匹配的 revision
+        assert!(impact.verify_revision(revision).is_ok());
+
+        // 不匹配的 revision（会话集合已变）
+        let sessions2 = vec!["ses_01".to_string(), "ses_03".to_string()];
+        let revision2 = InstanceImpact::calculate_revision(&sessions2, &runs, &in_flight);
+        let result = impact.verify_revision(revision2);
+        assert!(matches!(result, Err(ImpactError::StaleImpact { .. })));
     }
 
     #[test]
