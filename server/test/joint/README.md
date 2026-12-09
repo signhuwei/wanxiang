@@ -46,9 +46,22 @@ test/joint/
 - 普通运行只覆盖 `logs/latest/<场景>.jsonl`；`latest/` 忽略入库。单独运行某个场景只刷新该场景的日志，未运行场景可能仍留有旧输出；整套验收前可清空本地 `latest/`，测试会重建它。
 - `logs/*.jsonl` 是人工核验后提交的 B1–B3 保留样本。只有需要更新验收证据时，才从通过的运行中逐个挑选、审阅、覆盖并提交；普通重跑不清理、不改写这些文件。不额外保留按运行时间复制的历史文件，旧版本可从 Git 查回。
 
+## 本轮验收结果与环境限制
+
+| 验收项 | 结果 |
+| --- | --- |
+| Server 合并树全量包测试 | **397 pass / 1 skip / 0 fail** |
+| Server joint（Bun 1.4.5） | **14 pass / 0 fail** |
+| Server `typecheck` | **PASS** |
+| Web 合并树全量测试 | **107 pass** |
+| Edge ↔ Server 原生联跑（ACK、C3） | **ENV-BLOCKED**。本机新编译的原生测试程序卡在 `_dyld_start`，尚未完成联跑。 |
+| bootstrap 夹具（先前一次全量运行） | **ENV-BLOCKED**：3 个 `deploy/compose/bootstrap.test.ts` 用例各超时 5 秒；合并树复跑的 Server 包全量结果为 0 fail。 |
+
+macOS 26.2 环境复现（用户已确认）：直接 `exec` 新建文件会挂起或失败。`clang` 编译的 hello-world 卡在 `_dyld_start`；将 `/bin/echo` 拷到 `/tmp` 或 `$HOME` 后直接执行，进程被信号 9 杀死；bootstrap 夹具新建的 Bash 脚本 `bin/docker` 直接执行也挂起，但运行 `bash bin/docker image load` 正常返回 0。此前三个 bootstrap 超时归类为宿主 exec 环境故障，不是回归；不改 bootstrap 代码或断言规避。
+
 ## §17 A–H 覆盖矩阵
 
-本轮 Bun 1.4.5 实跑：`bun test test/joint/` **14 PASS / 0 FAIL**，`bun run typecheck` **PASS**；`dev/p1-web@38258b4` 的 `server/web/tests/e2e/{approval,member-material,space}.test.ts` 合计 **5 PASS / 2 SKIP / 0 FAIL**。下表的 PASS 只代表列出的测试范围，不表示生产链路已验收。除 B 组外，本矩阵不依赖保留 JSONL。
+合并前 Web 定向覆盖 `server/web/tests/e2e/{approval,member-material,space}.test.ts` 使用 Bun 1.4.5 实跑，合计 **5 PASS / 2 SKIP / 0 FAIL**；合并树 `dev/p1-web@5ab1b83` 全量为 **107 pass**。下表的 PASS 只代表列出的测试范围，不表示生产链路已验收。除 B 组外，本矩阵不依赖保留 JSONL。
 
 | §17 | 覆盖它的测试／脚本／保留日志 | 当前结果 | 生产验收缺口与归属 |
 | --- | --- | --- | --- |
@@ -69,4 +82,4 @@ test/joint/
 | G1 | Web `server/web/tests/e2e/space.test.ts`：SQLite 模拟搬目录、同名隔离、第二设备绑定及历史归属 | PASS（SQLite）；SKIP（浏览器） | Server：真实位置变更与带鉴权的 space 读取；Edge：真实上报移动和第二设备；Web：启用跨设备历史展示用例 |
 | H1 | Web `server/web/tests/e2e/space.test.ts`：普通目录、多 Agent 会话及状态的浏览器占位 | SKIP；无可运行 H1 覆盖 | Edge：无插件目录的真实发现与状态上报；Server：按 `space_id` 聚合会话；Web：补可运行的展示验收 |
 
-**B 组 ACK 专项：PASS（真实 Server WS）。** `logs/latest/ack-frame-ids.jsonl` 可重生成：本帧 ACK 只用列在 `ids` 中的 Server 签发 `target_delivery_id`，按 `6bcdd9e` 对排序后的本帧 IDs 计算摘要。Server 拒绝用完整 inbox 算出的摘要，以及从 `cmd_` 推导的投递 ID。**CONTRACT-PENDING（Edge）：** `dev/p1-edge@42788c1` 的已提交实现还未接齐帧 ID、Server 投递 ID 与本帧摘要；工作树已有修正，待合入并用真实 Edge 对 Server WS 联跑。Edge 审批组件单测也不能替代 E1/E2 的生产端到端证据。
+**B 组 ACK 专项：PASS（真实 Server WS）。** `logs/latest/ack-frame-ids.jsonl` 可重生成：本帧 ACK 只用列在 `ids` 中的 Server 签发 `target_delivery_id`，按 `6bcdd9e` 对排序后的本帧 IDs 计算摘要。Server 拒绝用完整 inbox 算出的摘要，以及从 `cmd_` 推导的投递 ID。**Edge 原生联跑：ENV-BLOCKED。** 修正已合入（`dev/p1-edge@2d521fc`；merge `085bf0f`）。真实 Edge 对 Server WS 的 ACK 和 C3 联跑见上方环境限制。Edge 审批组件单测也不能替代 E1/E2 的生产端到端证据。
