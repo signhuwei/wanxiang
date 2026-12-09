@@ -32,8 +32,13 @@ pub enum Msg {
     EventsAck(EventsAck),
     BusDeliver(BusDeliver),
     BusCancel(BusCancel),
+    // CONTRACT-PENDING: C3 specifies the identity and statuses, but no WS envelope.
+    #[serde(rename = "instance.query")]
+    InstanceQuery { id: String, command_id: String, generation: u64 },
 
     // Edge → Server
+    #[serde(rename = "instance.query.result")]
+    InstanceQueryResult { re: String, status: crate::bus_inbox::InstanceStatus },
     Events(Events),
     Usage(UsageBatch),
     LeaseRenew(LeaseRenew),

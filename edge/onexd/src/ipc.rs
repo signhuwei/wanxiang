@@ -310,6 +310,16 @@ async fn handle(stream: Connection, ipc: &Arc<Ipc>, socket: &Path) -> Result<()>
 async fn dispatch(req: Request, ipc: &Arc<Ipc>, socket: &Path) -> (Value, bool) {
     match req {
         Request::Status => (ok(status(ipc)), false),
+        Request::InstanceQuery { command_id, generation } => {
+            let result = match ipc.outbox.query_instance(&command_id, generation) {
+                Ok(status) => json!({"status": status}),
+                Err(error) => {
+                    warn!(%error, "could not read instance binding");
+                    err("internal", "无法读取实例状态")
+                }
+            };
+            (result, false)
+        },
         Request::LntnGngnStart { device_id, cwd, parent, scope } => (crate::gngn::start(ipc, &device_id, &cwd, parent, scope).await, false),
         Request::LntnDraft { device_id, operation } => (crate::lntn_draft::execute(ipc, &device_id, operation).await, false),
         Request::LntnDirectorySnapshot { device_id, snapshot } =>

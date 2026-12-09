@@ -595,6 +595,19 @@ async fn connected(
                 match m {
                     Msg::Ping { id } => send(tx, &Msg::Pong { re: Some(id) }).await?,
                     Msg::Pong { .. } => {}
+                    Msg::InstanceQuery { id, command_id, generation: instance_generation } => {
+                        if state.token.borrow().as_deref() != Some(token) || state.generation() != generation {
+                            return Ok(());
+                        }
+                        let reply = match outbox.query_instance(&command_id, instance_generation) {
+                            Ok(status) => Msg::InstanceQueryResult { re: id, status },
+                            Err(error) => {
+                                warn!(%error, "could not read instance binding");
+                                ack_err(id, "internal", "无法读取实例状态")
+                            }
+                        };
+                        send(tx, &reply).await?;
+                    }
                     Msg::EventsAck(a) => {
                         if separate_execution {
                             if let (Some(p), Some((id, seq))) = (&pool, &sent_usage)

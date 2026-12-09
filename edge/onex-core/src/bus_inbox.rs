@@ -17,6 +17,24 @@ pub struct InboxState {
     pub commands: BTreeMap<u64, InboxEntry>,
     /// 墓碑序号集合（已终结但无命令体）
     pub tombstones: BTreeSet<u64>,
+    /// Execution records survive stream generation changes.
+    #[serde(default)]
+    instances: BTreeMap<String, InstanceRecord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceStatus {
+    Starting,
+    Running,
+    NotFound,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct InstanceRecord {
+    instance_id: String,
+    generation: u64,
+    status: InstanceStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,7 +52,33 @@ impl InboxState {
             acked_seq: 0,
             commands: BTreeMap::new(),
             tombstones: BTreeSet::new(),
+            instances: BTreeMap::new(),
         }
+    }
+
+    pub fn query_instance(&self, command_id: &str, generation: u64) -> InstanceStatus {
+        self.instances.get(command_id)
+            .filter(|record| record.generation == generation)
+            .map_or(InstanceStatus::NotFound, |record| record.status)
+    }
+
+    /// Called by the managed launch lifecycle, not by delivery or query handlers.
+    pub fn record_instance(
+        &mut self, command_id: &str, generation: u64, instance_id: &str, status: InstanceStatus,
+    ) -> Result<(), &'static str> {
+        if command_id.is_empty() || generation == 0 || instance_id.is_empty() || status == InstanceStatus::NotFound {
+            return Err("invalid instance binding");
+        }
+        if let Some(record) = self.instances.get(command_id) {
+            if record.generation != generation || record.instance_id != instance_id {
+                return Err("command already bound to another instance or generation");
+            }
+            if record.status == InstanceStatus::Running && status == InstanceStatus::Starting {
+                return Err("instance already running");
+            }
+        }
+        self.instances.insert(command_id.into(), InstanceRecord { instance_id: instance_id.into(), generation, status });
+        Ok(())
     }
 
     /// 处理一批投递，返回需要回 ACK 的 (acked_seq, ids, digest)
@@ -132,6 +176,22 @@ mod tests {
             retry_of: None,
             created_at: "2026-12-09T10:00:00Z".to_string(),
         }
+    }
+
+    #[test]
+    fn instance_query_survives_serialization_and_stream_change() {
+        let mut inbox: InboxState = serde_json::from_value(serde_json::json!({
+            "stream_gen":3,"acked_seq":0,"commands":{},"tombstones":[]
+        })).unwrap();
+        assert_eq!(inbox.query_instance("cmd_c3", 7), InstanceStatus::NotFound);
+        inbox.record_instance("cmd_c3", 7, "ins_c3", InstanceStatus::Starting).unwrap();
+        inbox.new_generation(4);
+        let saved = serde_json::to_vec(&inbox).unwrap();
+        let mut recovered: InboxState = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(recovered.query_instance("cmd_c3", 7), InstanceStatus::Starting);
+        assert_eq!(recovered.query_instance("cmd_c3", 8), InstanceStatus::NotFound);
+        recovered.record_instance("cmd_c3", 7, "ins_c3", InstanceStatus::Running).unwrap();
+        assert_eq!(recovered.query_instance("cmd_c3", 7), InstanceStatus::Running);
     }
 
     #[test]
