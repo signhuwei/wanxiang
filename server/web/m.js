@@ -2,6 +2,7 @@
 import { createApi } from './api.js'
 import { createSessionStore } from './session.js'
 import { approvalPage } from './work-items.js'
+import { idempotencyKey } from './idempotency.js'
 
 const approvalId = new URLSearchParams(location.search).get('approval_id')
 let approvalView
@@ -180,6 +181,79 @@ function topBar(reload) {
   return row
 }
 
+function decisionLabel(decision) {
+  if (decision === 'approved') return '已批准'
+  if (decision === 'rejected') return '已拒绝'
+  return '待处理'
+}
+
+function approvalCard(approval, reload, signal) {
+  const card = el('article', 'm-card')
+  card.dataset.approvalId = approval.id
+  const head = el('h3', null, '批准请求 ' + approval.id)
+  const status = el('span', 'm-chip' + (approval.decision ? ' live' : ' warn'), decisionLabel(approval.decision))
+  head.append(' ', status)
+  card.appendChild(head)
+  card.appendChild(el('p', 'm-muted', `实例 ${approval.instance_id || '未知'} · 原生请求 ${approval.native_request_id || '未知'}`))
+  card.appendChild(el('p', 'm-muted', '创建时间：' + clock.format(new Date(approval.created_at))))
+  const notice = el('p', 'm-error')
+  notice.setAttribute('role', 'alert')
+  const actions = el('div', 'm-row')
+  if (!approval.decision) {
+    for (const [label, decision] of [['批准', 'approved'], ['拒绝', 'rejected']]) {
+      const opKey = idempotencyKey()
+      const action = button(label, async () => {
+        if (busy || signal.aborted) return
+        busy = true
+        action.disabled = true
+        actions.querySelectorAll('button').forEach(item => { item.disabled = true })
+        notice.textContent = ''
+        try {
+          await api.post(`/approvals/${encodeURIComponent(approval.id)}/decision`, { decision },
+            { signal, idempotencyKey: opKey })
+          if (!signal.aborted) await reload()
+        } catch (error) {
+          if (!signal.aborted) {
+            if (error.code === 'conflict' && error.detail?.reason === 'already_decided') {
+              notice.textContent = `已有决定：${decisionLabel(error.detail.decision)}`
+              status.textContent = decisionLabel(error.detail.decision)
+              status.className = 'm-chip live'
+              actions.remove()
+            } else {
+              notice.textContent = errorText(error)
+              actions.querySelectorAll('button').forEach(item => { item.disabled = false })
+            }
+          }
+        } finally { busy = false }
+      }, 'secondary')
+      actions.appendChild(action)
+    }
+    card.appendChild(actions)
+  }
+  card.appendChild(notice)
+  return card
+}
+
+function approvalList(page, loadPage, reload, signal) {
+  const section = el('section')
+  section.dataset.approvalList = 'true'
+  section.appendChild(el('h2', null, '待处理批准'))
+  const items = Array.isArray(page?.items) ? page.items : []
+  if (!items.length) section.appendChild(el('p', 'm-empty', '暂无待处理批准。'))
+  for (const approval of items) section.appendChild(approvalCard(approval, reload, signal))
+  if (page?.next_cursor) {
+    section.appendChild(button('下一页', async () => {
+      try {
+        const next = await loadPage(page.next_cursor)
+        if (!signal.aborted) section.replaceWith(approvalList(next, loadPage, reload, signal))
+      } catch (error) {
+        if (!signal.aborted) section.appendChild(el('p', 'm-error', errorText(error)))
+      }
+    }, 'secondary'))
+  }
+  return section
+}
+
 async function render() {
   if (!session) return renderLogin()
   if (approvalId !== null) {
@@ -192,7 +266,15 @@ async function render() {
   }
   shell([el('p', 'm-muted', '正在载入…')])
   const reload = () => render()
+  const listController = new AbortController()
+  approvalView?.abort()
+  approvalView = listController
+  async function loadApprovals(cursor) {
+    return api.get('/approvals', { params: { limit: 25, cursor }, signal: listController.signal })
+  }
   try {
+    const approvals = await loadApprovals(null)
+    if (listController.signal.aborted) return
     // 不带 box：既看我发起的（批准/打回），也看指派给我的（停止委派）。
     const [tasks, sessions] = await Promise.all([
       api.get('/member-tasks', { params: { limit: 50 } }),
@@ -202,7 +284,7 @@ async function render() {
     const submitted = items.filter(task => task.status === 'submitted')
     const working = items.filter(task => task.status === 'working')
     const rest = items.filter(task => task.status !== 'submitted' && task.status !== 'working')
-    const children = [topBar(reload)]
+    const children = [topBar(reload), approvalList(approvals, loadApprovals, reload, listController.signal)]
 
     children.push(el('h2', null, '待签收'))
     if (!submitted.length) children.push(el('p', 'm-empty', '没有等你签收的任务。'))
@@ -225,6 +307,28 @@ async function render() {
       head.append(item.agent || 'Agent', ' ', el('span', 'm-chip' + (item.ended_at ? '' : ' live'), item.ended_at ? '已结束' : '运行中'))
       card.appendChild(head)
       card.appendChild(el('p', 'm-muted', [item.model, `${item.turn_count ?? 0} 轮`, clock.format(new Date(item.started_at))].filter(Boolean).join(' · ')))
+      if (item.status === 'active') {
+        const stopNotice = el('p', 'm-error')
+        stopNotice.setAttribute('role', 'alert')
+        card.appendChild(button('停止会话', async event => {
+          const action = event.currentTarget
+          if (busy || listController.signal.aborted) return
+          busy = true
+          action.disabled = true
+          stopNotice.textContent = ''
+          try {
+            await api.post(`/edge/sessions/${encodeURIComponent(item.id)}/stop`, undefined,
+              { signal: listController.signal, idempotencyKey: idempotencyKey() })
+            if (!listController.signal.aborted) await reload()
+          } catch (error) {
+            if (!listController.signal.aborted) {
+              stopNotice.textContent = errorText(error)
+              action.disabled = false
+            }
+          } finally { busy = false }
+        }, 'danger'))
+        card.appendChild(stopNotice)
+      }
       children.push(card)
     }
     shell(children)

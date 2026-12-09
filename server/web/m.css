@@ -32,8 +32,10 @@ h2:first-child { margin-top: 0; }
   display: block; width: 100%; min-height: 48px; margin-top: 12px; padding: 0 16px;
   border: 1px solid var(--green, #32664c); border-radius: var(--radius-control); background: var(--green, #32664c); color: var(--surface, #fff);
   font: inherit; font-size: 17px; font-weight: 600;
+  touch-action: manipulation;
 }
-.m-btn:disabled { opacity: .55; }
+.m-btn:disabled { opacity: .55; cursor: not-allowed; }
+.m-btn.secondary:disabled { color: var(--muted, #5d6e63); background: var(--canvas, #f6f8f6); border-color: var(--control-line); }
 .m-btn.secondary { background: var(--surface, #fff); color: var(--ink, #26342c); border-color: var(--control-line); }
 .m-btn.danger { background: var(--surface, #fff); color: var(--red, #934e47); border-color: var(--red, #934e47); }
 .m-link { border: 0; background: none; color: var(--green, #32664c); font: inherit; min-height: 44px; padding: 0 4px; }
