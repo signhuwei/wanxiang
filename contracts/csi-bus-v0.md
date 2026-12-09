@@ -454,6 +454,7 @@ CREATE INDEX bus_commands_by_sender ON bus_commands(sender_id, created_at DESC);
 | --- | --- | --- |
 | `bus_deliver` | `stream`、`commands[]`（每项含 `command_id`、`stream_seq`、`command`） | 批量投递 |
 | `bus_cancel` | `command_id`、`reason` | 撤回尚未开始的命令 |
+| `instance.query` | `id`、`command_id`、`generation` | 崩溃恢复时询问本机是否已有该命令的实例（C3） |
 
 **Edge → Server**
 
@@ -463,6 +464,9 @@ CREATE INDEX bus_commands_by_sender ON bus_commands(sender_id, created_at DESC);
 | `bus_cancel_result` | `command_id`、`outcome`（`cancelled`/`already_started`/`unknown`） | 撤回裁决 |
 | `bus_receipt` | `command_id`、`stage`、`instance_id?`、`session_id?`、`generation?`、`source`、`evidence` | 原生阶段回执 |
 | `run_report` | `run_id`、`event_id`、`revision`、`state`、`cancel_requested?`、`instance_id?`、`session_id?`、`generation?`、`evidence`、`at` | 运行状态变更；服务端按 `revision` 取最大，`event_id` 去重 |
+| `instance.query.result` | `re`、`status`（`starting`/`running`/`not_found`） | 应答 `instance.query`；`re` 回填请求的 `id` |
+
+`instance.query` 只用于 C3 恢复，不能用来推断送达或执行成功：`starting`/`running` 表示本机确有针对该 `command_id` 与本代次的实例，恢复时按已有实例续报，不重启；`not_found` 表示查不到，服务端只能据此把阶段记为 `uncertain`，同样不重启。查询本身不推进 `last_resolved_seq`，也不产生回执。
 
 旧 Edge 不声明 `bus_v1` 时，Server 不下发 `bus_deliver`，也不把它计入可投递目标。
 
