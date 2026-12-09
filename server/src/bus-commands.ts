@@ -102,29 +102,23 @@ export function reserveCommand(
   reservation: Omit<CommandReservation, 'command_id'>,
   at: number
 ): string {
-  const scope = 'bus.reserve';
-  const reservation_id = 'rsv_' + ulid(at);
-  const expires_at = iso(at + 30 * 24 * 3600_000); // 30 days
-
   const existing = sql.get<{ key: string }>(`
     SELECT key FROM idempotency
-    WHERE scope=? AND json_extract(payload_json,'$.command_id')=?
-  `, [scope, command_id]);
+    WHERE scope='bus.reserve' AND json_extract(payload_json, '$.command_id')=?
+  `, [command_id]);
+  const reservation_id = existing?.key ?? ('rsv_' + ulid(at));
 
-  if (existing) {
-    return existing.key;
+  if (!existing) {
+    const payload: CommandReservation = { ...reservation, command_id };
+    sql.run(`INSERT INTO idempotency(scope,key,fingerprint,status,payload_json,nonce,credential,expires_at)
+      VALUES('bus.reserve',?,?,200,?,NULL,NULL,?)`,
+      [reservation_id, payload.state, JSON.stringify(payload), iso(at + 30 * 24 * 3600_000)]
+    );
   }
 
-  const payload: CommandReservation = { command_id, ...reservation };
-
-  sql.run(`INSERT INTO idempotency(scope,key,fingerprint,status,payload_json,nonce,credential,expires_at)
-    VALUES(?,?,?,200,?,NULL,NULL,?)`,
-    [scope, reservation_id, payload.state, JSON.stringify(payload), expires_at]
-  );
-
-  // Update bus_commands with reservation_id
-  sql.run('UPDATE bus_commands SET reservation_id=? WHERE id=?', [reservation_id, command_id]);
-
+  // Reconcile the mapping even when the original reservation already exists.
+  sql.run('UPDATE bus_commands SET reservation_id=? WHERE id=? AND reservation_id IS NOT ?',
+    [reservation_id, command_id, reservation_id]);
   return reservation_id;
 }
 
