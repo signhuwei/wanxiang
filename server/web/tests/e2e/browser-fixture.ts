@@ -19,7 +19,7 @@ export async function withBrowserFixture(
       const url = new URL(request.url)
       if (url.pathname.startsWith('/v1/')) return handle(request, url)
       if (url.pathname === '/') return new Response(harness, { headers: { 'Content-Type': 'text/html' } })
-      if (!/^\/[\w.-]+\.(?:js|css|png)$/.test(url.pathname) && url.pathname !== '/m') {
+      if (!/^\/(?:mock\/)?[\w-]+\.(?:html|js|css|png)$/.test(url.pathname) && url.pathname !== '/m') {
         return new Response(null, { status: 404 })
       }
       const file = Bun.file(new URL(url.pathname === '/m' ? 'm.html' : url.pathname.slice(1), webRoot))

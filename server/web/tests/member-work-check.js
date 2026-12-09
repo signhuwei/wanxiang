@@ -12,6 +12,7 @@ import { reviewBundles, checkDownloadedBundle } from '../../test/member-bundle-f
 import { connectDeviceSocket } from '../../test/routing-ws-fixture.ts'
 import { seedWorkMember, seedWorkModel } from '../../test/member-work-fixture.ts'
 
+export async function checkMemberWork({ afterDispatch, afterSignoff } = {}) {
 const dir = await mkdtemp(join(tmpdir(), 'onex-member-work-web-'))
 let app, browser, loginCode
 try {
@@ -74,6 +75,11 @@ try {
   await issuer.getByLabel('任务说明', { exact: true }).fill('请核对 12 和 18 的合计')
   await button(issuer.locator('.inline-foot'), '派发任务').click()
   await button(issuer, '刷新详情').waitFor()
+  const task = app.store.tenant(tenantId).get('SELECT id FROM member_tasks WHERE issuer_id=? AND assignee_id=? AND title=?',
+    [author.id, reviewer.id, title])
+  assert.ok(task)
+  const fixture = { db: app.store.tenant(tenantId), tenantId, author, reviewer, taskId: task.id }
+  await afterDispatch?.(fixture)
 
   // The assignee was offline when the task was created.
   const worker = await openInbox(reviewer)
@@ -153,9 +159,13 @@ try {
   assert.equal(await button(issuer, '签收').count(), 0)
   if (bundles.length) await issuer.getByText('附件 SHA-256 ' + bundles[1].sha256, { exact: true }).waitFor()
   assert.deepEqual(errors, [])
+  await afterSignoff?.({ ...fixture, issuer, worker })
   console.log('Two regular members signed in, completed two delivery versions and recovered the same receipt after losing the response.')
 } finally {
   await browser?.close()
   await app?.close()
   await rm(dir, { recursive: true, force: true })
 }
+}
+
+if (import.meta.main) await checkMemberWork()
