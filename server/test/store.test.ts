@@ -59,7 +59,9 @@ test('migrations persist version, WAL mode and independent tenant databases', as
     expect(db.system.all('SELECT user_id FROM platform_admins')).toEqual([{ user_id: a.userId }]);
     const first = db.tenant(a.tenantId);
     expect(first.get('PRAGMA journal_mode')).toEqual({ journal_mode: 'wal' });
-    expect(first.get('PRAGMA user_version')).toEqual({ user_version: 48 });
+    const tenantVersion = Math.max(...readdirSync(join(import.meta.dir, '../migrations/tenant'))
+      .filter(name => /^\d+_.+\.sql$/.test(name)).map(name => Number(name.split('_')[0])));
+    expect(first.get('PRAGMA user_version')).toEqual({ user_version: tenantVersion });
     // 006_lease_overage：整表重建后索引还在，CHECK 放开到包含 overage_pending 但仍拒绝别的字符串
     expect(first.get("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ledger_by_kind_and_at'"))
       .toEqual({ name: 'ledger_by_kind_and_at' });
