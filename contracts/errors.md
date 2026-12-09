@@ -20,6 +20,7 @@ HTTP 和 WS 共用。HTTP 返回 `{"error": {"code": "...", "message": "...", "d
 | `upstream_error` | 502 | 上游 Provider 出错，`detail.upstream_status` |
 | `internal` | 500 | 服务内部错误，带 `detail.trace_id` |
 | `unsupported_capability` | 409 | 设备连接未协商所需能力（如 `route_pool.v1`），运维显示“需升级设备”。仅在 WS ack 中出现 |
+| `expired` | 410 | 命令已过 `expires_at`，不接受新的投送（csi-bus v0） |
 
 ## 设备投影与应用回执的原因值
 

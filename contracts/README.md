@@ -12,6 +12,11 @@
 | [capability-contract.md](capability-contract.md) | 平台合约、租户配置、有效投影和下发 |
 | [pricing-and-reconciliation.md](pricing-and-reconciliation.md) | 官方锚价、渠道采购、租户售价与对账 |
 | [errors.md](errors.md) | 错误码 |
+| [csi-bus-v0.md](csi-bus-v0.md) | 跨端投递：消息、命令、目标、逐段回执、补传、有效期（2026-12-09 草案） |
+| [onexd-api.md](onexd-api.md) | onexd 管理 API 与本地 MCP 服务（2026-12-09 草案） |
+| [work-item.md](work-item.md) | **仅引用 §2.2 工作项实体、§2.5 材料、§4 授权分级**；其余章节仍为草案，不具契约效力 |
+
+2026-12-09 草案新增后两份文件，待总督审定后再并入版本号。
 
 通用约定：
 
