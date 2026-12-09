@@ -64,7 +64,7 @@ lntn_subcaves(cave_id PK, parent_cave_id, parent_workspace_id, workspace_id UNIQ
 2. 一次性回填：`member_tasks` → `work_items`，ID 映射见 §4。
 3. 读路径加开关 `work_item_read_mode = legacy | mirror | v2`：
    - `legacy`：只读旧表（默认，可随时回退）。
-   - `mirror`：读旧表，同时读新表做**影子比对**，差异进 `work_item_mirror_diff` 表，不影响响应。
+   - `mirror`：读旧表，同时读新表做**影子比对**，差异进 `work_item_mirror_diff` 表，不影响响应。监察会话的 `space_id` 过滤与 `space_id`、粗粒度 `status`、`last_active_at` 字段属于同一读模型验收面，不能因镜像差异记录而省略。
    - `v2`：读新表。
 4. 写入一律走旧表；新表由触发器或应用层同事务双写（二选一，选应用层，理由见 §5）。
 5. `bus_member_targets.member_task_id` 继续指向 `member_tasks`。契约允许它这么做，见 csi-bus v0.1 §13。

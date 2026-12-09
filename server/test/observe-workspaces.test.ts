@@ -23,6 +23,7 @@ async function fixture() {
   const { userId: owner, tenantId } = await seedTenant(store, { target: 'owner@observe.test', now: at });
   const otherTenant = await seedTenant(store, { target: 'owner@observe.test', now: at });
   const tokens = { owner: randomToken(), member: randomToken(), group: randomToken(), otherTenant: randomToken() };
+  const deviceTokens = { dev: randomToken(), laptop: randomToken(), private: randomToken() };
   const member = await store.system.write(sql => {
     const person = ensureUser(sql, { kind: 'email', value: 'member@observe.test' }, at).id;
     const admin = ensureUser(sql, { kind: 'email', value: 'group@observe.test' }, at).id;
@@ -37,9 +38,9 @@ async function fixture() {
   await db.write(sql => {
     sql.run("INSERT INTO groups(id,name,parent_id) VALUES ('root','Root',NULL),('child','Child','root')");
     sql.run("INSERT INTO members(user_id,role,status,group_id) VALUES (?,'member','active','child'),(?,'group_admin','active','root')", [member.person, member.admin]);
-    for (const [device, user] of [['dev', member.person], ['laptop', member.person], ['private', owner]]) {
+    for (const [device, user] of [['dev', member.person], ['laptop', member.person], ['private', owner]] as const) {
       sql.run(`INSERT INTO devices(id,user_id,name,os,arch,public_key,token_hash,token_expires_at,status)
-        VALUES (?,?,'Test','darwin','arm64','test',?,?,'active')`, [device, user, hash(device), iso(at + day)]);
+        VALUES (?,?,'Test','darwin','arm64','test',?,?,'active')`, [device, user, hash(deviceTokens[device]), iso(at + day)]);
     }
     for (const [id, device, user, name] of [[alpha, 'dev', member.person, 'Alpha'], [beta, 'dev', member.person, null],
       [otherDevice, 'laptop', member.person, 'Alpha'], [privateSpace, 'private', owner, 'Private']]) {
@@ -68,11 +69,12 @@ async function fixture() {
   app.onError((error, c) => { if (error instanceof ApiError) return c.json(error.body(), error.status); throw error; });
   const observe = observationRoutes(app, store, () => at, 'test-secret');
   cleanup.push(observe.close);
-  const request = (path: string, who: keyof typeof tokens = 'member', body?: object, key?: string) =>
+  const credentials = { ...tokens, device: deviceTokens.dev };
+  const request = (path: string, who: keyof typeof credentials = 'member', body?: object, key?: string) =>
     app.request('/v1/observe/' + path, { method: body ? 'PUT' : 'GET',
-      headers: { Authorization: 'Bearer ' + tokens[who], ...(key && { 'Idempotency-Key': key }) },
+      headers: { Authorization: 'Bearer ' + credentials[who], ...(key && { 'Idempotency-Key': key }) },
       body: body && JSON.stringify(body) });
-  const page = async (path: string, who: keyof typeof tokens = 'member') => {
+  const page = async (path: string, who: keyof typeof credentials = 'member') => {
     const response = await request(path, who);
     expect(response.status).toBe(200);
     return await response.json() as { items: {id: string; actions: string[]; [key: string]: unknown}[];
@@ -80,6 +82,23 @@ async function fixture() {
   };
   return { db, store, member: member.person, owner, request, page, observe, tenantId };
 }
+
+test('Space session JSON includes space_id, coarse status and last_active_at', async () => {
+  const { db, page, member } = await fixture();
+  const space = 'spc_' + 'A'.repeat(26);
+  await db.write(sql => {
+    sql.run('INSERT INTO spaces(id,name,owner_id,created_at) VALUES (?,?,?,?)', [space, 'Space', member, iso(at)]);
+    sql.run('UPDATE agent_sessions SET space_id=? WHERE id IN (?,?)', [space, 'coder', 'kimi']);
+  });
+  for (const credential of ['member', 'device'] as const) {
+    const { total, items } = await page('sessions?space_id=' + space, credential);
+    expect(total).toBe(2);
+    expect(items.map(({ id, space_id, status, last_active_at }) => ({ id, space_id, status, last_active_at }))).toEqual([
+      { id: 'kimi', space_id: space, status: 'ended', last_active_at: iso(at + 60_000) },
+      { id: 'coder', space_id: space, status: 'active', last_active_at: iso(at + day) },
+    ]);
+  }
+});
 
 test('workspace pages group only matching visible sessions and agree with the legacy session list', async () => {
   const { member, page, request } = await fixture();
