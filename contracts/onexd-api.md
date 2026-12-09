@@ -77,8 +77,8 @@ onexd 是本机唯一的运行现场权威。它管理受管 Agent 的实例、�
 }
 ```
 
-- `op_key` 必填，由调用方在首次发送前生成并持久保存。`command_id` 由 onexd 或 Server 签发，调用方不生成。IPC、WS、HTTP、MCP 四个接入面把各自的请求映射到同一 `op_key`。
-- 受理动作的顺序固定：先把 `(tenant_id, user_id, op_key) → command_id` 原子落库，再预留预算，再启动。任一步之前崩溃，重试都能找回同一条命令。见 [csi-bus §2](csi-bus-v0.md)。
+- `op_key` 必填，由调用方在首次发送前生成并持久保存。`command_id` 的签发方按[csi-bus §2.1](csi-bus-v0.md)确定：目标是本机时由 onexd 签发；跨设备或跨人时由 Server 签发，onexd 把本地意图的 `op_key` 上送并采用返回的 `command_id`。IPC、WS、HTTP、MCP 四个接入面把各自的请求映射到同一 `op_key`。
+- 受理动作的顺序固定：先把 `(tenant_id, user_id, op_key) → command_id` 原子落库，再向 Server 申请预留，再启动。三个窗口的中断恢复见 [csi-bus §2.2](csi-bus-v0.md)；onexd 不自行创建额度，只核对 `reservation_id` 的存在、归属、有效期与金额覆盖。
 - 长动作快速返回受理结果。可靠投递、对账与后续回执由 daemon 驱动。
 - 同 `op_key` 同规范载荷：返回首次结果（含首次的 `command_id`）。同 `op_key` 异内容：`conflict`，`detail.reason = "duplicate_content"`，保留首份。
 - "重发"与"重新跑一次"是两个动作。后者必须用新的 `op_key`，可带 `retry_of` 指向前次。
@@ -96,17 +96,38 @@ onexd 是本机唯一的运行现场权威。它管理受管 Agent 的实例、�
 
 ```json
 {
+  "submit_key": "sbk_01J...",
   "command_id": "cmd_01J...",
   "session_id": "ses_01J...",
-  "content_hash": "<sha256>",
+  "deliverable_revision": 1,
+  "content_hash": "<规范化载荷的 sha256>",
   "summary": "Windows 验证完成：3 个失败用例，日志见 D2。",
   "delivery_id": "del_01J...",
   "evidence": {"kind":"native_turn","native_session_id":"...","turn_id":"..."}
 }
 ```
 
-- 幂等键是 `(command_id, session_id, content_hash)`，不复用根命令的 `op_key`。同一产物重复上报返回首次结果。
-- `evidence.kind = "native_turn"` 是 Agent 自报，只作可查证引用。适配器核对消息、会话、代次后，才能把它当作 `native_record` 推进回执。
+三个身份各管一件事，不能合并：
+
+| 字段 | 由谁生成 | 管什么 |
+| --- | --- | --- |
+| `submit_key` | 调用方，首次提交前持久化 | **重试身份**。网络重试用同一个 |
+| `deliverable_revision` | 调用方，按 `(command_id, session_id)` 单调递增 | **成果版本**。改内容必须加一 |
+| `content_hash` | 调用方，覆盖 summary 与附件清单的规范 JSON | **内容一致**。同版本同哈希才是重放 |
+
+判定：
+
+1. 同 `submit_key`、同载荷 → 重放，返回首次 `receipt_id`。
+2. 同 `submit_key`、异载荷 → `conflict` + `duplicate_content`，保留首份。
+3. 新 `submit_key`、`deliverable_revision` 与已存相同、`content_hash` 不同 → `conflict` + `already_submitted`，提示加版本号。
+4. 新 `submit_key`、`deliverable_revision` 更大 → 新版本，生成新的 `del_`，旧版本保留。
+
+两个例子：
+
+- **首次回包丢失。** 第 1 版提交成功、响应丢失。Agent 用同 `submit_key`、同版本、同内容再发 → 第 1 条命中，返回原回执，不产生第二个 `del_`。
+- **改了摘要再交。** Agent 把摘要改了一句再发。内容变了，必须用 `deliverable_revision = 2`。若仍写 1，按第 3 条拒绝；写成 2 则生成第 2 版，第 1 版仍在。**"修改摘要"是第二版成果，不是重试。**
+
+`evidence.kind = "native_turn"` 是 Agent 自报，只作可查证引用。适配器核对消息、会话、代次后，才能把它当作 `native_record` 推进回执。
 
 返回受理结果。成果是否被验收由业务后端（共工）另行裁决，本方法不代签验收。
 

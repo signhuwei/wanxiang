@@ -21,7 +21,7 @@
 通用约定：
 
 - ID 用带前缀的 ULID，例如 `ten_01J...`、`usr_`、`dev_`、`evt_`、`cmd_`、`tdl_`、`del_`、`apr_`。
-- **例外：`ses_` 不是 ULID。** 会话编号是 `UUIDv5(device_uuid_ns, "<agent>:<native_id>")` 的确定性 UUID，序列化形如 `ses_6f1c2a4e-8b3d-5c7a-9e0f-1a2b3c4d5e6f`。它必须可从设备与原生标识重算，因此不用随机 ULID。
+- **例外：`ses_` 不是 ULID。** 会话编号是 UUIDv5（命名空间为设备 ID 的 UUIDv5，名字为 `<agent>:<原生会话 ID>`），与 [edge-ws.md](edge-ws.md)「OneX session_id」一致；序列化在 UUID 文本前加 `ses_` 前缀。它必须可从设备与原生标识重算，因此不用随机 ULID。
 - 逻辑空间 `spc_` 与物理位置 `wsp_` 是两个 ID：`spc_` 跨设备稳定，`wsp_` 是设备 + 规范路径摘要。
 - 时间用 RFC 3339 UTC 字符串；时长用毫秒整数。
 - 橡皮是平台交易的计价代币，以“粒”为单位，数量可以是小数。当前 1 粒橡皮对应人民币 1 元。平台用橡皮为服务标价，便于交易和后续调价。界面录入与展示的余额、配额、用量和费用均以粒为单位，例如 0.5 粒橡皮。

@@ -40,6 +40,34 @@ C-Si-Bus 是 OneX Core 的跨端投递能力，承载人到人、人到 Agent、
 
 发送人与租户由认证连接补全，不采信载荷中的自称。一对多时，一条消息发布一份材料（一个 `del_`），对每个目标各建一条记录，状态彼此独立。
 
+### 2.1 签发归属
+
+一次逻辑操作只有一个签发方，由它决定 `command_id` 与 `reservation_id`：
+
+| 入口 | 签发方 | 说明 |
+| --- | --- | --- |
+| 灵通 H5、另一台设备、其他成员的 Agent | **Server** | 目标跨设备，必进总线 |
+| Desktop、CLI、本机 MCP，目标是本机 | **onexd** | 不进总线；需要计量时仍向 Server 申请租约 |
+| 本机发起但目标在其他设备 | **Server** | onexd 先落本地意图，把 `op_key` 交给 Server，由 Server 签发，onexd 记录同一映射 |
+
+- `command_id` 的 ULID 主体由签发方生成；接收方**不得**另发一个。
+- Server 只在 `(tenant_id, sender_id, op_key)` 未见过的情形下签发。
+- onexd 把本地 `op_key` 上送时，若 Server 已有同一 `op_key` 的映射，返回原 `command_id`；onexd 用返回的 ID 覆盖本地意图记录。这样同一次意图不会在两端各有一份命令。
+
+### 2.2 预算预留的权威与恢复
+
+**预留一律由 Server 签发和记账**，即使命令由 onexd 签发。onexd 不自行创建额度；它只核对 `reservation_id` 存在、归属一致、未过期、金额覆盖 `budget_milli`。
+
+预留以 `command_id` 为唯一键（`UNIQUE(command_id)`），重试同一 `op_key` 不会产生第二笔。三个阶段中断后的恢复：
+
+| 已完成的步骤 | 恢复后 | 不得发生 |
+| --- | --- | --- |
+| 映射已建，预留未建 | 沿原 `command_id` 创建预留，然后继续 | 重新签发命令 |
+| 预留已建，宿主未启动 | 找回原预留：有效则继续启动；已释放或过期则标 `failed`（`reason = "reservation_lapsed"`），要求新 `op_key` | 再次预留、静默启动 |
+| 宿主已启动，启动回执未保存 | 按 `(command_id, generation)` 查实例；有实例即回报 `starting`/`running`，证据源记本地持久记录；无法判定则 `attempt_outcome = uncertain`，不重启 | 再启动一次、把无证据当作未启动 |
+
+预留与租约的关系：预留是命令级的额度上限，租约是设备执行期的计量凭据。预留未用完按租约规则释放，释放不改变 `command_id`。
+
 ## 3. 按动作确定目标
 
 | 动作 | `target.kind` | 必需目标与前置 | 回执应证明 |
@@ -131,12 +159,24 @@ Agent 自报的 `native_turn` 只作可查证引用，不是独立证据；适�
 
 ## 6. 补传与 ACK
 
-事件与用量的 `ack_seq`（`edge-ws.md`「确认与保留」）保持不变。总线使用独立的投递流：
+事件与用量的 `ack_seq`（`edge-ws.md`「确认与保留」）保持不变。总线使用独立的投递流。
 
-- 流由 `(device_id, gen)` 唯一确定。分配序号时 `stream_gen` 递增的时机是设备重新注册或换发令牌；旧代行保留用于对账。
-- 服务端分别记录 `last_assigned_seq` 与 `last_resolved_seq`。解析包括：已持久入箱、已到终态（过期/撤回/跳过）。
-- 记录在投送前就到期或被撤回时，服务端就地标 `skipped` 并记原因；它计入 `last_resolved_seq`，**不依赖 Edge 回执**。这样 41 跳过、42 送达时，高水位仍可前进。
-- `bus_deliver` 的每个条目携带自己的 `stream_seq`，不共用批次序号。
+**游标定义。** `last_resolved_seq` 只表示**服务端投递队列已处置到哪个序号**，不表示送达、更不表示执行。设备是否收到由 `bus_ack` 决定，宿主是否执行由 `bus_receipt` 决定。三个量互不推导。
+
+- 流由 `(device_id, gen)` 唯一确定。`stream_gen` 在设备重新注册或换发令牌时递增；旧代行保留用于对账。
+- 服务端分别记录 `last_assigned_seq`（已分配的最高序号）与 `last_resolved_seq`（队列义务已终结的最高连续序号）。
+- 序号分配与解析彼此独立：41 未解析不阻塞 42 的分配与投送。
+
+**只有两类记录能推进 `last_resolved_seq`：**
+
+| 情形 | 条件 | 结果 |
+| --- | --- | --- |
+| 从未尝试投送 | `stage = queued`，`attempt_outcome = none`，且从未下发过 | 过期或撤回时就地标 `skipped` / `cancelled`，发墓碑，计入 `last_resolved_seq` |
+| 已尝试 | `attempt_outcome ∈ {ok, uncertain}`，或曾下发过 | **不得**跳过。过期只停止新的投送，不终结该条；解析只能等原生证据或撤回裁决 |
+
+墓碑是一个 `stream_seq` 与 `command_id` 都保留、`tombstone: true` 的条目，随下一次 `bus_deliver` 下发，让 Edge 知道该序号不必再等。Edge 收到墓碑后按普通条目回 ACK，并丢弃本地同序号的待处理项（若存在）。墓碑重复下发是幂等的。
+
+`bus_deliver` 的每个条目携带自己的 `stream_seq`，不共用批次序号。
 
 Edge 回 `bus_ack`：
 
@@ -146,12 +186,37 @@ Edge 回 `bus_ack`：
  "digest":"<gen 与已确认 id 集合的 SHA-256>","re":"m42"}
 ```
 
-- `acked_seq`：**已连续**持久入箱的最高序号。遇缺号不越过。
+- `acked_seq`：**已连续**持久入箱（含墓碑）的最高序号。遇缺号不越过；缺号未解析前，更高序号的条目只能以 `ids` 逐条确认。
 - `ids`：乱序已入箱的记录，服务端标记 `edge_received`，但不推进 `acked_seq` 之后的连续段。
 - `digest`：UTF-8 文本 `gen + "\n" + 按字典序排序、换行分隔的 id` 的 SHA-256，小写十六进制。摘要不符视为无效回执，服务端重发。
 - 这种回执**只表示设备入箱**，不表示宿主已消费。宿主消费另发 `bus_receipt`。
 
-**换代。** 新代从 0 开始分配。旧代未确认的命令以同一 `command_id` 在新代重发，不产生第二条命令。旧代的迟到回执只补历史，不覆盖新代当前投影，也不触发再次执行。
+### 6.1 逐帧例子：41 已执行、ACK 丢失、42 继续、41 迟到回执
+
+前提：设备 `dev_w`，`gen = 3`；`cmd_41` 是 `run.request`，`cmd_42` 是另一条通知。
+
+| # | 谁 → 谁 | 内容 | 服务端状态 |
+| --- | --- | --- | --- |
+| 1 | Server → Edge | `bus_deliver{items:[{seq:41, command:cmd_41}]}` | 41 `queued`，`assigned=41`，`resolved=40` |
+| 2 | Edge 本地 | 持久入箱，交付宿主，宿主开始执行 | — |
+| 3 | （连接中断） | `bus_ack` 未发出 | 仍是 `queued`，`attempt_outcome=none`（服务端不知道尝试已发生） |
+| 4 | 用户 → Server | 撤回 `cmd_41` | — |
+| 5 | Server → Edge | `bus_cancel{command_id:cmd_41}` | — |
+| 6 | Edge → Server | `bus_cancel_result{outcome:"already_started"}` | 不改阶段；转 `run.cancel`；面板显示「已请求取消，等待宿主确认」 |
+| 7 | Server → Edge | `bus_deliver{items:[{seq:42, command:cmd_42}]}` | 41 仍未解析，**不标 skipped**；42 正常分配 |
+| 8 | Edge → Server | `bus_ack{acked_seq:40, ids:[tdl_42], ...}` | 42 → `edge_received`；`resolved` 仍是 40 |
+| 9 | Edge → Server | `bus_receipt{command_id:cmd_41, stage:"session_received", source:"hook", ...}` | 41 → `session_received`；`resolved` 推进到 42 |
+
+四个结论与评审要求一一对应：
+
+1. **42 能继续送达。** 序号分配不依赖 41 的解析；Edge 用 `ids` 乱序确认 42，`acked_seq` 停在 40 直到 41 有结果。
+2. **41 保留实际状态。** 服务端在第 7 步既不跳过、也不宣布撤回；第 9 步按原生证据把 41 推为 `session_received`，而不是 `expired`。
+3. **"撤回成功"只在第 6 步返回 `cancelled` 时出现。** 本例返回 `already_started`，界面只能显示「取消请求已转交运行，等待宿主确认」；运行真正结束另由 `run_report` 证明。
+4. **迟到证据归回原命令。** `bus_receipt` 用 `command_id` + 会话 + 代次定位，不依赖序号；即使 41 已被墓碑，墓碑也会被这次证据覆盖为真实阶段（墓碑只表示"队列不再等它"，不表示"它没发生"）。
+
+若第 2 步从未发生（从未下发），第 4 步的撤回就直接把 41 标 `cancelled` 并随 42 发出墓碑；这是唯一会写 `skipped` / `cancelled` 的分支。
+
+**换代。** 新代从 0 开始分配。旧代未解析的命令以同一 `command_id` 在新代重发，不产生第二条命令。旧代的迟到回执只补历史，不覆盖新代当前投影，也不触发再次执行。
 
 **去重窗口**至少覆盖仍可能到达的有效重试。窗口外到达的同 `op_key` 命令按有效期与目标绑定拒绝。
 
@@ -401,3 +466,28 @@ CREATE INDEX bus_commands_by_sender ON bus_commands(sender_id, created_at DESC);
 - 不在总线内传输材料字节。
 - 不让成员目标伪造设备或运行。
 - 不为兼容旧稿保留五元组的通用形式；五元组只用于 `native_session` 一个动作。
+
+## 17. 联合验收用例
+
+每条都要求 Server、Edge、客户端对**同一次操作**给出相同的目标、状态与副作用次数。结构验证（DDL 载入 SQLite）不等于通过本表。
+
+| # | 场景 | 通过判据 |
+| --- | --- | --- |
+| A1 | H5 首次启动，回包丢失，用同一 `op_key` 再提交 | 一个 `command_id`、一次启动、一笔预留；第二次返回首次结果 |
+| A2 | 同一 `op_key`，内容不同 | `conflict` + `duplicate_content`；保留首份，不产生第二次启动 |
+| B1 | 41 已执行、ACK 丢失、撤回请求到达、42 已分配、41 原生证据迟到 | 按 §6.1 四个结论；41 最终 `session_received` 而非 `expired` |
+| B2 | 41 从未下发即过期，42 有效 | 41 标 `skipped` 并随 42 发墓碑；Edge 的 `acked_seq` 能越过 41；41 不显示"已执行" |
+| B3 | 同一 `op_key` 在换代前后到达 | 同一 `command_id`；旧代迟到回执不覆盖新代，不重复执行 |
+| C1 | 命令映射完成、预留未建时崩溃 | 恢复后沿原 `command_id` 补预留并启动，不重签命令 |
+| C2 | 预留已建、宿主未启动时崩溃 | 复用原预留；预留已失效则 `failed/reservation_lapsed`，要求新 `op_key`，不静默启动 |
+| C3 | 宿主已启动、回执未保存时崩溃 | 查到实例即回报 `starting`/`running`；查不到则 `uncertain`，不重启 |
+| D1 | 首次 `result.submit` 成功、响应丢失，同 `submit_key` 重发 | 返回原 `receipt_id`，只有一个 `del_` |
+| D2 | 改一句摘要、仍写 `revision=1` | `conflict` + `already_submitted`；改成 2 才生成第二版 |
+| E1 | 手机同意与桌面拒绝同一 `apr_`，随后宿主重启 | 唯一有效决定；另一入口看到 `already_decided` 与真实决定；新实例不复用旧批准 |
+| E2 | `instance.stop` 前预览影响，执行时会话集合已变 | `conflict` + `stale_impact`，要求重新预览 |
+| F1 | 给没有 Edge 的成员派工并签收 | 走 `member_tasks`，无设备、无流序号、无模型用量 |
+| F2 | 同一 `del_` 发三人：一人通过、一人离线、一人校验失败 | 一份不可变交付，三条独立领取记录 |
+| G1 | 目录移动、同名目录、第二台设备加入同一 `space_id` | 历史仍在原 `space_id`；位置按新绑定更新或新建；同名目录不串 |
+| H1 | 没有洞天插件的普通目录 | 仍能按 `space_id` 组织多 Agent 会话；粗粒度状态可见 |
+
+A/C/D 三组必须有自动化用例；B 组必须有一份保留的逐帧日志；E/F/G/H 可先做端到端脚本。

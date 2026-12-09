@@ -17,13 +17,37 @@
 | `member_tasks` | 保留。新增 `work_items` 读模型；`bus_member_targets` 继续引用 `member_tasks` 原主键 | P1 读并存 |
 | `member_task_deliveries` / `member_task_receipts` | 保留。视图映射到 `work_item_deliveries` / `work_item_receipts` | P1 |
 | `lntn_drafts` | **不迁移**。它承载的是"灵通草稿"，不是已提交工作项；按 §2.2 只映射为 `draft` 状态的候选来源 | P2 起评估 |
-| `lntn_subcaves` | **不迁移**。评审已指出它可能承载个人工作位置与受众，不能仅凭 `parent_id` 恢复 | 待确认 |
+| `lntn_subcaves` | **不迁移为 `work_items.parent_id`**。已核实建表：它保存 `parent_cave_id`、`cave_id`、`workspace_id`、`device_id`、`parent_directory_id`、`child_name`、`child_root_hash`、`directory_id`，是**洞天层级 + 位置绑定**，不是任务树。见 §2.1 | 不迁移 |
 | `task_delegations` | 语义并入 `run.request` + 租约；表保留至 P2 | P2 |
 | `task_request_holds` | 保留至 P2，由 `op_key` 幂等键吸收后再删 | P2 |
 | `task_unstarted_requests` | 同上 | P2 |
 | `cave_workspace_bindings` | 保留。`work_item_locations` 是新增，不是替换 | P2 |
 | `usage.workspace_id` | 加列、回填，**先于**任何读模型上线 | P0.5 |
 | `caves.excerpt` | 保留。`materials` 是新增 | P2 |
+
+### 2.1 `lntn_subcaves` 的结构事实
+
+`server/migrations/tenant/039_gngn_workspaces.sql:23` 建表：
+
+```sql
+lntn_subcaves(cave_id PK, parent_cave_id, parent_workspace_id, workspace_id UNIQUE,
+              device_id, user_id, parent_directory_id, child_name, child_root_hash,
+              directory_id, created_at,
+              CHECK (cave_id <> parent_cave_id AND workspace_id <> parent_workspace_id),
+              UNIQUE(parent_workspace_id, child_name),
+              UNIQUE(device_id, user_id, child_root_hash),
+              UNIQUE(device_id, user_id, directory_id),
+              FOREIGN KEY (parent_cave_id, parent_workspace_id) REFERENCES cave_workspace_bindings,
+              FOREIGN KEY (cave_id, workspace_id)        REFERENCES cave_workspace_bindings,
+              FOREIGN KEY (workspace_id, device_id, user_id)        REFERENCES workspaces,
+              FOREIGN KEY (parent_workspace_id, device_id, user_id) REFERENCES workspaces)
+```
+
+调用方：`server/src/lntn/gngn.ts`（创建、查询、祖先校验）、`work-attribution.ts`（按子洞天归因用量）、`workspace-hierarchy.ts`（可见性）。
+
+结论：一行表达的是「某个子洞天在这台设备上的哪个目录」，并强制它与父洞天、父工作区、成员都一致。把它塞进 `work_items.parent_id` 会把**位置**误写成**任务层级**，还会丢掉 `parent_directory_id` / `child_root_hash` 的校验能力。层级归 `caves` 自己，位置归 `workspace_locations`，两者都不进 `work_items`。
+
+若将来要统一，方向是做 `caves.parent_cave_id` 的规范视图，而不是迁进工作项。这张表在 P1–P3 全期保留原样。
 
 ## 3. 阶段
 
@@ -49,9 +73,20 @@
 ### P2 写入切换
 
 1. 按租户灰度：`work_item_write_mode = legacy | v2`。
-2. `v2` 写入 `work_items`，同事务写 `member_tasks` 兼容行（反向双写），供尚未升级的 Web 与 H5 读。
-3. 旧写入入口（`POST /member-tasks/*`）转成 `work_items` 的适配层，不再直接写表。
-4. 验收门：灰度租户 14 天无回退请求；`member_tasks` 兼容行与新表一致率 100%。
+2. **同一租户库、同一事务**内写 `work_items` 与兼容行 `member_tasks`。两张表在同一条 SQLite 连接上，事务失败则两边都不生效，不存在"新写成功、旧写失败"的中间态。
+3. P2 只开放**旧模型可表达的子集**：`executor_kind ∈ {member}`、单一位置、旧材料受众。`open` 派工、多受众材料、跨设备位置等只在新模型成立的能力，一律返回 `not_applicable` + `detail.capability`，P3 才开放。这条是"旧表仍是完整权威"能够成立的**前提**，不是可选项。
+4. 事务内写入的副作用（通知、命令下发、审计）走 outbox：与业务行同事务入队，提交后再投递。投递失败重试，不回头看业务事务。
+5. 旧写入入口（`POST /member-tasks/*`）转成 `work_items` 的适配层，不再直接写表。
+6. 验收门：灰度租户 14 天无回退请求；`member_tasks` 兼容行与新表一致率 100%；outbox 无长期积压。
+
+**崩溃场景（评审要求的具体过程）。** 新入口接收一次修改，事务提交前进程退出：
+
+- 事务未提交 → 两表均未变；调用方用同一 `op_key` 重试，得到同一次结果，不会执行两次。
+- 事务已提交、响应未发出 → 重试命中 `op_key` 记录，返回首次结果，不重写。
+- 事务已提交、outbox 投递未完成 → 重启后 outbox 重放；副作用按 `command_id` 幂等。
+- 用户看到的结果只有两种：成功（事务已提交）或 `uncertain`（无法判定是否提交）。**不出现"新表成功、旧表失败"这种第三种状态。**
+
+**切回 legacy 后的数据依据。** 每次 v2 写入都在同一事务写了兼容行，因此 legacy 读到的就是最新状态；切回不需要回放 v2 专有字段，因为 P2 根本不产生这类字段（第 3 条）。
 
 ### P3 收敛
 
@@ -81,6 +116,15 @@
 | 表中不存在的值 | **不映射** | 进 `work_item_migration_blocked` 表，人工裁决，不猜 |
 
 保留原 ULID 主体是为了：`bus_member_targets`、审计日志、外部链接里的旧 ID 都能直接换算，不需要额外的映射表。
+
+**别名规则（可逆，双向兼容）：**
+
+1. `mt_<body>` 与 `wi_<body>` 指同一个实体，`<body>` 是同一 26 位 Crockford Base32。解析函数先去前缀再查 `work_items.id = 'wi_' + body`。
+2. 所有接口**接受两种前缀**；响应一律输出规范前缀 `wi_`，并在 `legacy_id` 字段回带原值（若调用方给的是 `mt_`）。
+3. 数据库外键只存 `wi_`。旧表（`member_tasks`、审计、消息引用）保留原 `mt_` 值，不做批量改写。
+4. 详情链接、离线请求、签收记录里的旧 ID 不需要迁移：解析层统一归一化。
+5. 拒绝跨实体伪装：`<body>` 不存在时报 `not_found`，**不**按前缀猜另一张表。
+6. 该规则在 P1 起生效，P3 后继续保留；即使将来删旧表，`mt_` 别名仍能解析到 `wi_`。
 
 ## 5. 为什么不全程用触发器
 
