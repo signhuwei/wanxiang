@@ -14,6 +14,7 @@ fn delivery(seq: u64, command_id: &str, op_key: &str, action: &str) -> BusDelive
     BusDeliveryItem {
         stream_seq: seq,
         command_id: command_id.into(),
+        target_delivery_id: format!("tdl_fixture_{seq}"),
         tombstone: false,
         command: Some(BusCommand {
             version: 1,
@@ -158,7 +159,7 @@ fn b2_expired_before_delivery() {
         json!({"server_fixture":{"stage_41":"skipped","sent_41":false},"host_fixture":{"starts_41":0}}),
         "The fixture expires 41 before sending it.",
     );
-    let tombstone = BusDeliveryItem { stream_seq: 41, command_id: "cmd_41".into(), tombstone: true, command: None };
+    let tombstone = BusDeliveryItem { stream_seq: 41, command_id: "cmd_41".into(), target_delivery_id: "tdl_fixture_41".into(), tombstone: true, command: None };
     let second = delivery(42, "cmd_42", "opk_42", "notice");
     log.frame(
         &inbox,

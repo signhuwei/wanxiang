@@ -543,6 +543,7 @@ pub struct AgentState {
 /// Server → Edge: 批量投递命令
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BusDeliver {
+    pub id: String,
     pub stream: BusStream,
     pub commands: Vec<BusDeliveryItem>,
 }
@@ -558,6 +559,7 @@ pub struct BusStream {
 pub struct BusDeliveryItem {
     pub stream_seq: u64,
     pub command_id: String,
+    pub target_delivery_id: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tombstone: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

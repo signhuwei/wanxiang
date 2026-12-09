@@ -53,6 +53,7 @@ pub struct WsOptions {
     route_pool_leases: bool,
     isolated_route_execution: bool,
     production_route_execution: bool,
+    bus_recovery_test: bool,
     pub edge_version: String,
     pub backoff_min: Duration,
     pub backoff_max: Duration,
@@ -74,6 +75,7 @@ impl WsOptions {
             route_pool_leases: false,
             isolated_route_execution: false,
             production_route_execution: false,
+            bus_recovery_test: false,
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
@@ -130,8 +132,20 @@ impl WsOptions {
         Ok(self)
     }
 
+    /// Enable `bus_v1` on a loopback C3 fixture connection only. The production
+    /// daemon must not advertise it until it handles delivery and withdrawal.
+    #[doc(hidden)]
+    pub fn with_bus_recovery_for_isolated_test(mut self) -> Result<Self> {
+        anyhow::ensure!(crate::pool_egress::loopback(&self.url, "ws"), "C3 fixture requires loopback WS");
+        self.bus_recovery_test = true;
+        Ok(self)
+    }
+
     fn declared_capabilities(&self) -> Vec<String> {
         let mut declared: Vec<String> = DECLARED_CAPABILITIES.map(String::from).to_vec();
+        if self.bus_recovery_test && crate::pool_egress::loopback(&self.url, "ws") {
+            declared.push("bus_v1".into());
+        }
         if self.route_pool.is_some() {
             declared.push(ROUTE_POOL_V1.into());
         }
@@ -595,6 +609,17 @@ async fn connected(
                 match m {
                     Msg::Ping { id } => send(tx, &Msg::Pong { re: Some(id) }).await?,
                     Msg::Pong { .. } => {}
+                    Msg::BusDeliver(frame) if capabilities.iter().any(|cap| cap == "bus_v1") => {
+                        if state.token.borrow().as_deref() != Some(token) || state.generation() != generation {
+                            return Ok(());
+                        }
+                        if frame.stream.device_id != welcome.device_id || frame.stream.stream_gen == 0 || frame.id.is_empty() {
+                            continue;
+                        }
+                        if let Some(ack) = outbox.persist_bus_delivery(frame)? {
+                            send(tx, &Msg::BusAck(ack)).await?;
+                        }
+                    }
                     Msg::InstanceQuery { id, command_id, generation: instance_generation } => {
                         if state.token.borrow().as_deref() != Some(token) || state.generation() != generation {
                             return Ok(());
