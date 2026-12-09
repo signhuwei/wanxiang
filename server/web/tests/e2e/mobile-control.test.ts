@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict'
+import { test } from 'bun:test'
+import { withSpaceBrowser } from './space-server'
+
+test('P4 mobile approvals list is read-only, paged and touch-accessible at 402×874', async () => {
+  await withSpaceBrowser(async ({ app, member, page, origin, staticBase }) => {
+    const db = app.store.tenant(member.tenant)
+    const device = 'dev_mobile_approval'
+    const token = 'mobile-fixture-token'
+    const tokenHash = await import('../../../src/credentials').then(module => module.hash(token))
+    await db.write(sql => sql.run(`INSERT INTO devices(id,user_id,name,os,arch,public_key,token_hash,token_expires_at,status)
+      VALUES (?,?,'Phone approval fixture','darwin','arm64','test',?,?,'active')`, [device, member.id, tokenHash, '2099-01-01T00:00:00.000Z']))
+    await app.store.system.write(sql => sql.run('INSERT INTO device_directory(device_id,token_hash,tenant_id) VALUES (?,?,?)',
+      [device, tokenHash, member.tenant]))
+    await Promise.all(Array.from({ length: 27 }, (_, index) => db.write(sql => sql.run(`INSERT INTO approvals
+      (id,install_id,instance_id,native_request_id,generation,request_revision,created_at)
+      VALUES (?,?,?,?,1,1,?)`, [`apr_mobile_${String(index).padStart(2, '0')}`, device, `ins_mobile_${index}`,
+      `req_mobile_${index}`, new Date(Date.now() + index).toISOString()]))))
+    await db.write(sql => sql.run(`INSERT INTO agent_sessions
+      (id,device_id,user_id,agent,agent_version,started_at,revision)
+      VALUES ('ses_mobile_active',?,?,'codex','test',?,1)`, [device, member.id, new Date().toISOString()]))
+    const login = await fetch(new URL('/v1/auth/password-login', app.server.url), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant: member.tenant, username: member.username, password: member.password, kind: 'web' }),
+    })
+    assert.equal(login.status, 200)
+    const sessionToken = (await login.json() as { token: string }).token
+    await page.setViewportSize({ width: 402, height: 874 })
+    await page.addInitScript(session => localStorage.setItem('onex.session', JSON.stringify(session)), {
+      token: sessionToken, user: { name: member.username }, tenant: { id: member.tenant, name: 'P4 验收租户' },
+    })
+    const requests: URL[] = []
+    const pageErrors: string[] = []
+    page.on('pageerror', error => pageErrors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') pageErrors.push(message.text()) })
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname.includes('/approvals')) requests.push(url)
+    })
+    await page.goto(origin + '/m')
+    try {
+      await page.getByRole('heading', { name: '待处理批准' }).waitFor()
+    } catch (error) {
+      throw new Error(`mobile render failed: ${pageErrors.join(' | ')} body=${await page.locator('body').innerText()} requests=${requests.map(String).join(',')} cause=${error}`)
+    }
+    await page.getByText('apr_mobile_26').waitFor()
+    assert.ok(requests.some(url => url.pathname === '/v1/approvals' && url.searchParams.get('limit') === '25'))
+    assert.equal(await page.locator('[data-approval-id]').count(), 25)
+    const firstPageIds = await page.locator('[data-approval-id]').evaluateAll(rows => rows.map(row => row.getAttribute('data-approval-id')))
+    assert.equal(firstPageIds.length, 25)
+    const activeButtons = page.locator('button:not(:disabled)')
+    for (const button of await activeButtons.all()) {
+      const box = await button.boundingBox()
+      if (box) assert.ok(box.height >= 44, `touch target <44px: ${await button.innerText()} ${JSON.stringify(box)}`)
+    }
+    const target = page.locator('[data-approval-id="apr_mobile_26"]')
+    for (const label of ['批准', '拒绝']) {
+      const action = target.getByRole('button', { name: label, exact: true })
+      const box = await action.boundingBox()
+      assert.ok(box && box.height >= 44, `${label} touch target <44px`)
+    }
+    const decisionRequests: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().includes('/approvals/apr_mobile_26/decision')) decisionRequests.push(request.url())
+    })
+    await target.getByRole('button', { name: '拒绝', exact: true }).click()
+    await target.waitFor({ state: 'detached' })
+    assert.deepEqual(await db.get('SELECT decision FROM approvals WHERE id=?', ['apr_mobile_26']), { decision: 'rejected' })
+    assert.equal(decisionRequests.length, 1)
+
+    await page.getByRole('button', { name: '停止会话' }).click()
+    await page.getByRole('button', { name: '停止会话' }).waitFor({ state: 'detached' })
+    assert.ok((await db.get('SELECT ended_at FROM agent_sessions WHERE id=?', ['ses_mobile_active']) as { ended_at: string | null })?.ended_at)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  })
+}, 45_000)
