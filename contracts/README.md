@@ -12,15 +12,17 @@
 | [capability-contract.md](capability-contract.md) | 平台合约、租户配置、有效投影和下发 |
 | [pricing-and-reconciliation.md](pricing-and-reconciliation.md) | 官方锚价、渠道采购、租户售价与对账 |
 | [errors.md](errors.md) | 错误码 |
-| [csi-bus-v0.md](csi-bus-v0.md) | 跨端投递：消息、命令、目标、逐段回执、补传、有效期（2026-12-09 草案） |
-| [onexd-api.md](onexd-api.md) | onexd 管理 API 与本地 MCP 服务（2026-12-09 草案） |
+| [csi-bus-v0.md](csi-bus-v0.md) | 跨端投递：消息、命令、目标、逐段回执、补传、有效期（2026-12-09 草案 v0.1） |
+| [onexd-api.md](onexd-api.md) | onexd 管理 API 与本地 MCP 服务（2026-12-09 草案 v0.1） |
 | [work-item.md](work-item.md) | **仅引用 §2.2 工作项实体、§2.5 材料、§4 授权分级**；其余章节仍为草案，不具契约效力 |
 
-2026-12-09 草案新增后两份文件，待总督审定后再并入版本号。
+2026-12-09 草案新增后两份文件，`csi-bus` 与 `onexd-api` 已按同日五份契约评审修订为 v0.1，待总督审定后再并入版本号。
 
 通用约定：
 
-- ID 用带前缀的 ULID，例如 `ten_01J...`、`usr_`、`dev_`、`ses_`、`evt_`。
+- ID 用带前缀的 ULID，例如 `ten_01J...`、`usr_`、`dev_`、`evt_`、`cmd_`、`tdl_`、`del_`、`apr_`。
+- **例外：`ses_` 不是 ULID。** 会话编号是 `UUIDv5(device_uuid_ns, "<agent>:<native_id>")` 的确定性 UUID，序列化形如 `ses_6f1c2a4e-8b3d-5c7a-9e0f-1a2b3c4d5e6f`。它必须可从设备与原生标识重算，因此不用随机 ULID。
+- 逻辑空间 `spc_` 与物理位置 `wsp_` 是两个 ID：`spc_` 跨设备稳定，`wsp_` 是设备 + 规范路径摘要。
 - 时间用 RFC 3339 UTC 字符串；时长用毫秒整数。
 - 橡皮是平台交易的计价代币，以“粒”为单位，数量可以是小数。当前 1 粒橡皮对应人民币 1 元。平台用橡皮为服务标价，便于交易和后续调价。界面录入与展示的余额、配额、用量和费用均以粒为单位，例如 0.5 粒橡皮。
 - 账本和协议中的 `*_milli` 字段以整数记录毫橡皮，1 粒橡皮 = 1,000 毫橡皮。费率字段 `*_milli_per_mtok` 以毫橡皮/百万 token 为单位，例如每百万 token 0.5 粒橡皮对应字段值 500。

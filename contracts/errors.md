@@ -7,7 +7,7 @@ HTTP 和 WS 共用。HTTP 返回 `{"error": {"code": "...", "message": "...", "d
 | `unauthenticated` | 401 | 令牌缺失、过期或被吊销 |
 | `forbidden` | 403 | 身份有效，但没有这个操作或这个对象的权限 |
 | `not_found` | 404 | 对象不存在，或调用者无权知道它存在 |
-| `conflict` | 409 | `revision` 不一致 |
+| `conflict` | 409 | 当前状态不允许该操作，或 `revision` 不一致。`detail.reason` 说明具体原因 |
 | `too_large` | 413 | 上传内容超出大小上限 |
 | `invalid` | 422 | 参数校验失败，`detail.fields` 列出字段 |
 | `seat_limit` | 403 | 租户人数已达合约上限 |
@@ -19,8 +19,9 @@ HTTP 和 WS 共用。HTTP 返回 `{"error": {"code": "...", "message": "...", "d
 | `rate_limited` | 429 | 请求过快，`detail.retry_after_ms` |
 | `upstream_error` | 502 | 上游 Provider 出错，`detail.upstream_status` |
 | `internal` | 500 | 服务内部错误，带 `detail.trace_id` |
-| `unsupported_capability` | 409 | 设备连接未协商所需能力（如 `route_pool.v1`），运维显示“需升级设备”。仅在 WS ack 中出现 |
-| `expired` | 410 | 命令已过 `expires_at`，不接受新的投送（csi-bus v0） |
+| `unsupported_capability` | 409 | 设备连接**未协商**所需能力（如 `bus_v1`、`route_pool.v1`），运维显示"需升级设备"。仅用于连接或能力协商，不表示宿主不支持某个动作 |
+| `not_applicable` | 409 | 设备已协商能力，但该宿主不支持此动作。`detail.capability` 给出缺失项（csi-bus v0.1） |
+| `expired` | 410 | 命令已过 `expires_at`，不接受新的投送（csi-bus v0.1） |
 
 ## 设备投影与应用回执的原因值
 

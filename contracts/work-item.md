@@ -48,8 +48,8 @@ CREATE TABLE work_items (
   id            TEXT PRIMARY KEY,                 -- wi_ + ULID
   owner_id      TEXT NOT NULL REFERENCES members(user_id),   -- 发起人：付钱、回答、担责
   executor_kind TEXT NOT NULL CHECK (executor_kind IN ('member','member_agent','open')),
-  executor_id   TEXT REFERENCES members(user_id), -- member/member_agent 必填
-  agent_role    TEXT,                             -- member_agent 时必填，如 'codex'
+  executor_id   TEXT REFERENCES members(user_id),
+  agent_role    TEXT,
   cave_id       TEXT REFERENCES caves(id),        -- 可选：取得洞天归属
   parent_id     TEXT REFERENCES work_items(id),   -- 小工作项
   workspace_id  TEXT REFERENCES workspaces(id),   -- 可选：取得执行位置
@@ -62,7 +62,13 @@ CREATE TABLE work_items (
   create_fingerprint TEXT,
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL,
-  UNIQUE(owner_id, create_key_hash)
+  UNIQUE(owner_id, create_key_hash),
+  -- 已提交及之后的状态必须带齐执行主体；草稿允许待补
+  CHECK (status = 'draft' OR (
+    (executor_kind = 'member'       AND executor_id IS NOT NULL AND agent_role IS NULL) OR
+    (executor_kind = 'member_agent' AND executor_id IS NOT NULL AND agent_role IS NOT NULL) OR
+    (executor_kind = 'open'         AND executor_id IS NULL     AND agent_role IS NULL)
+  ))
 ) STRICT;
 
 CREATE INDEX work_items_by_owner   ON work_items(owner_id, updated_at DESC, id DESC);
@@ -73,17 +79,15 @@ CREATE INDEX work_items_by_parent  ON work_items(parent_id, id);
 
 `executor_kind` 三选一，对应三种派工：
 
-| 值 | 语义 | 谁可以被接单 |
-| --- | --- | --- |
-| `member` | 指定某人 | 该成员 |
-| `member_agent` | 指定某人的某个 Agent | 该成员在该角色上的会话 |
-| `open` | 不指定，谁的空闲 Agent 都能接 | 洞天成员的任意获准 Agent |
+| 值 | 语义 | 谁可以被接单 | 必填 |
+| --- | --- | --- | --- |
+| `member` | 指定某人 | 该成员 | `executor_id` |
+| `member_agent` | 指定某人的某个 Agent | 该成员在该角色上的会话 | `executor_id` + `agent_role` |
+| `open` | 不指定，谁的空闲 Agent 都能接 | 洞天成员的任意获准 Agent | 均空 |
 
-替换关系：
+校验主体与时机：`submitted` 及之后由服务端的提交转移在同一事务内复核（见 §5 `POST /work-items/:id/submit`）；草稿阶段允许待补，`PATCH` 只校验本次写入的字段。数据库约束是最后一道兜底，违反时映射为 `invalid` + `detail.fields = ["executor_kind","executor_id","agent_role"]`。
 
-- `member_tasks` → `work_items` 的一个子集（原 `issuer_id`→`owner_id`，`assignee_id`→`executor_id`）。
-- `lntn_drafts` → `work_items` 的 `draft` 状态，不再单独建表。
-- `lntn_subcaves` → `work_items.parent_id`。目录证据降级为 `work_item_locations` 绑定。
+> 本节只定义实体。与 `member_tasks`、`lntn_drafts`、`lntn_subcaves` 的替换关系**不具契约效力**，见 `docs/plan/work-item-migration.md`。
 
 ### 2.3 交付与回执（沿用语义，挂到 work_item）
 
@@ -239,7 +243,9 @@ GET /work-items/wi_01.../readiness
 **这个接口同时是验收夹具**：任何派工测试的第一步必须是 `readiness` 无 `blocked`，
 否则就是流程断裂。
 
-## 6. 与旧实体的迁移映射
+## 6. 与旧实体的迁移映射（非契约，仅供参考）
+
+> 本节不具契约效力。权威方案见 `docs/plan/work-item-migration.md`；冲突时以该计划为准。
 
 | 旧 | 新 | 处理 |
 | --- | --- | --- |

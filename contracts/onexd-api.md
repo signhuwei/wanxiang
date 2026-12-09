@@ -1,6 +1,6 @@
-# onexd 管理 API 与本地 MCP 服务 v0
+# onexd 管理 API 与本地 MCP 服务 v0.1
 
-2026-12-09 起草。基线 `232aa86`。本文定义 onexd 作为本机状态与动作权威的接口。Desktop、CLI、小灵通、灵通 H5 与受管 Agent 共用同一套方法，只是接入面不同。投递语义见[C-Si-Bus 契约](csi-bus-v0.md)。
+2026-12-09 起草，同日按五份契约评审修订为 v0.1。基线 `232aa86`。本文定义 onexd 作为本机状态与动作权威的接口。Desktop、CLI、小灵通、灵通 H5 与受管 Agent 共用同一套方法，只是接入面不同。投递语义见[C-Si-Bus 契约](csi-bus-v0.md)。
 
 ## 1. 定位
 
@@ -32,7 +32,7 @@ onexd 是本机唯一的运行现场权威。它管理受管 Agent 的实例、�
 
 **证据规则。** 每条观察标注对象、来源、观测时间和顺序，只更新它能证明的字段。工具调用结束可能只是某一步完成；进程存在可能正在等人。只能确认进程存活时，返回"实例在运行，当前步骤未知"。
 
-**状态三级通道。** hook（唯一可写回执）→ `.lntn/state.json` 或等价本地文件（兜底，仅展示）→ 进程启发式（仅展示）。每级都标注来源；低级别证据不得写回执、不得计入账本。
+**证据分级。** 只有三类证据能推进投递阶段、写回执、计入账本：结构化 hook、适配器核验过的原生记录（`native_record`）、宿主回执（`host_ack`）。三者都须与消息、会话、实例和代次匹配。`.lntn/state.json` 或等价本地文件、进程启发式只用于展示（`process`、`cache`），不写回执、不计账本、不推进阶段。每级都标注来源。
 
 ## 3. 方法
 
@@ -66,19 +66,31 @@ onexd 是本机唯一的运行现场权威。它管理受管 Agent 的实例、�
 
 ```json
 {
+  "op_key": "opk_01J...",
   "target": {"kind":"edge_launch","edge_id":"dev_01J...","agent":"codex"},
+  "space_id": "spc_01J...",
   "workspace_id": "wsp_01J...",
   "instruction": "按 D1 的测试说明运行 Windows 验证。",
   "delivery_id": "del_01J...",
   "budget_milli": 500,
-  "reply_to": {"workspace_id":"wsp_01J...","edge_id":"dev_01J...","session_id":"ses_01J..."},
-  "command_id": "cmd_01J..."
+  "reply_to": {"space_id":"spc_01J...","workspace_id":"wsp_01J...","edge_id":"dev_01J...","session_id":"ses_01J..."}
 }
 ```
 
-- 长动作快速返回受理结果与 `command_id`。可靠投递、对账与后续回执由 daemon 驱动。
-- 重复提交同一 `command_id` 同内容时返回原记录；不同内容返回 `conflict` + `detail.reason = "duplicate_content"`。
-- 未给 `command_id` 时由 onexd 生成，并由上层负责持久化幂等键。
+- `op_key` 必填，由调用方在首次发送前生成并持久保存。`command_id` 由 onexd 或 Server 签发，调用方不生成。IPC、WS、HTTP、MCP 四个接入面把各自的请求映射到同一 `op_key`。
+- 受理动作的顺序固定：先把 `(tenant_id, user_id, op_key) → command_id` 原子落库，再预留预算，再启动。任一步之前崩溃，重试都能找回同一条命令。见 [csi-bus §2](csi-bus-v0.md)。
+- 长动作快速返回受理结果。可靠投递、对账与后续回执由 daemon 驱动。
+- 同 `op_key` 同规范载荷：返回首次结果（含首次的 `command_id`）。同 `op_key` 异内容：`conflict`，`detail.reason = "duplicate_content"`，保留首份。
+- "重发"与"重新跑一次"是两个动作。后者必须用新的 `op_key`，可带 `retry_of` 指向前次。
+
+返回：
+
+```json
+{"command_id":"cmd_01J...","run_id":"run_01J...","accepted":true,
+ "accepted_stage":"queued","reservation_id":"rsv_01J...","accepted_at":"2026-12-09T09:00:00Z"}
+```
+
+`accepted: true` 只表示 onexd 受理了**请求**并持久化，不表示目标宿主已开始。`accepted_stage` 与 `run.get` 的 `stage` 取值一致。
 
 ### 3.3 `result.submit`
 
@@ -86,11 +98,15 @@ onexd 是本机唯一的运行现场权威。它管理受管 Agent 的实例、�
 {
   "command_id": "cmd_01J...",
   "session_id": "ses_01J...",
+  "content_hash": "<sha256>",
   "summary": "Windows 验证完成：3 个失败用例，日志见 D2。",
   "delivery_id": "del_01J...",
   "evidence": {"kind":"native_turn","native_session_id":"...","turn_id":"..."}
 }
 ```
+
+- 幂等键是 `(command_id, session_id, content_hash)`，不复用根命令的 `op_key`。同一产物重复上报返回首次结果。
+- `evidence.kind = "native_turn"` 是 Agent 自报，只作可查证引用。适配器核对消息、会话、代次后，才能把它当作 `native_record` 推进回执。
 
 返回受理结果。成果是否被验收由业务后端（共工）另行裁决，本方法不代签验收。
 
@@ -110,12 +126,35 @@ onexd 是本机唯一的运行现场权威。它管理受管 Agent 的实例、�
 
 | 方法 | 入参 | 返回 | 说明 |
 | --- | --- | --- | --- |
-| `run.cancel` | `run_id`,`generation` | `{accepted,effective?}` | 停本轮。只作用于该 `run_id` |
-| `instance.stop` | `instance_id`,`generation` | `{accepted,effective?,affected_sessions[]}` | 停实例，先列出受影响会话 |
-| `approval.decide` | `request_id`,`decision`（`allow_once` / `deny`） | `{recorded,effective?}` | 绑定仍待决的原生请求；宿主采用另取回执 |
+| `run.cancel` | `run_id`,`generation`,`op_key` | `{accepted,effective?}` | 停本轮。只作用于该 `run_id`。`effective` 需宿主回执 |
+| `instance.impact` | `instance_id`,`generation` | `{impact_revision,affected_sessions[],affected_runs[],in_flight[]}` | 只读预览。修订随会话与运行集合变化 |
+| `instance.stop` | `instance_id`,`generation`,`impact_revision`,`op_key` | `{accepted,effective?,affected_sessions[]}` | 先预览后执行。`impact_revision` 不符回 `conflict` + `stale_impact` |
+| `approval.decide` | `approval_id`,`decision`（`allow_once` / `deny`）,`expected_revision`,`op_key` | `{recorded,revision,effective?}` | 见下 |
 | `session.resume` | `session_id` | `{instance_id?,supported}` | 宿主不支持恢复时返回 `supported=false` 与原因 |
 
-所有控制动作区分 **已受理** 与 **已生效**。受理不等于宿主执行；生效必须有宿主回执。
+**批准句柄。** `approval_id`（`apr_` + ULID）是 OneX 签发、**永不复用**的句柄，落库时绑死：
+
+```
+(install_id, instance_id, native_request_id, run_id, generation, request_revision)
+```
+
+- 原生请求编号只在一个宿主内唯一；手机不能只凭 `request_id` 批。`approval_id` 是跨端唯一可验证的目标。
+- 首次决定按当前授权与 `expected_revision` 原子写入。重复同意返原结果；相反决定回 `conflict` + `already_decided`，并在 `detail.decision` 给出真实决定。
+- `recorded` 与 `effective` 分开。"我已决定"是 `recorded`；宿主采用该决定是 `effective`，必须有宿主回执。
+- 实例或代次已变时，旧 `approval_id` 一律 `not_found`（或 `conflict` + `stale_generation`），新实例不复用旧批准。
+
+所有控制动作区分 **已受理** 与 **已生效**。受理不等于宿主执行；生效必须有宿主回执。`op_key` 对控制动作同样去重，规则同 `run.request`。
+
+### 3.6 收件箱确认与总线确认
+
+`inbox.ack` 与 `bus_ack` 不是一回事：
+
+| 名称 | 谁发 | 语义 |
+| --- | --- | --- |
+| `bus_ack`（WS 帧） | onexd → Server | 设备已把命令**持久入箱**。只推进 `edge_received` |
+| `inbox.ack`（方法/工具） | 界面或 Agent → onexd | 某人或某 Agent 已**处理**收件箱条目。推进业务侧已读，不改投递阶段 |
+
+`inbox.list` 返回的是成员收件（复用 `member_tasks`）与本人范围内的消息摘要；它不承担设备投递流的序号语义。
 
 ## 4. MCP 工具映射
 
