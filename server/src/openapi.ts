@@ -1198,6 +1198,9 @@ export const openapi = {
       responses:{...status,404:error('会话未登记或该工作空间未绑定到可见洞天'),
         200:response('洞天配置修订及本人参与的任务数量',object({cave_id:caveId,revision,
           task_counts:{...object({assigned:sequence,working:sequence,submitted:sequence,accepted:sequence},[]),additionalProperties:false}}))}}},
+    '/v1/work-item-write-mode': { put: { summary: '设置租户工作项写入灰度模式（owner）', security: bearer,
+      requestBody: requestBody(object({ mode: { ...text, enum: ['legacy', 'v2'] } })),
+      responses: { 200: response('已更新写模式', object({ mode: { ...text, enum: ['legacy', 'v2'] }, previous_mode: { ...text, enum: ['legacy', 'v2'] } })), ...status } } },
     '/v1/work-items': {
       get: { ...listOf(workItemSummary, [
         { name: 'box', in: 'query', schema: { ...text, enum: ['owned', 'assigned', 'shared'] } },

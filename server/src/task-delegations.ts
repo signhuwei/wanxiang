@@ -12,6 +12,7 @@ import type { Store, Transaction } from './store';
 import { bindSelfWorkspace, checkDeviceTarget, ownRequest, requireSelfExecution, type SelfRequest } from './lntn/self-requests';
 import { hasReservation, leaseRemaining, readReservation, reservationAmounts, usageStarted, writeReservation } from './task-reservations';
 import { bindDeviceWorkspace, directoryHash } from './workspace-binding';
+import { mirrorMemberTaskRevision, workItemWriteMode } from './work-item-write';
 
 type Reader = Pick<Transaction, 'get' | 'all'>;
 type Work = { id: string; issuer_id: string; assignee_id: string; status: string; revision: number;
@@ -134,6 +135,8 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
           grant = grantById(sql,id);
         }
         sql.run('UPDATE member_tasks SET revision=revision+1,updated_at=? WHERE id=?',[stamp,task.id]);
+        if (workItemWriteMode(sql) === 'v2') mirrorMemberTaskRevision(sql, task.id, task.status, task.revision + 1, stamp,
+          stop ? 'member_task.delegation.stop' : 'member_task.delegation.create');
         sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
           ['aud_'+ulid(),userId,stop?'member_task.delegation.stop':'member_task.delegation.create',task.id,
             JSON.stringify({delegation_id:grant.id,budget_milli:grant.budget_milli}),stamp]);
@@ -337,7 +340,10 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
       sql.run('INSERT INTO task_delegation_results(delegation_id,content,sha256,created_at) VALUES(?,?,?,?)',[grant.id,content,sha256,iso(at)]);
       sql.run('UPDATE task_delegations SET stopped_at=? WHERE id=?',[iso(at),grant.id]);
       if (self) sql.run('UPDATE lntn_self_requests SET revision=revision+1,updated_at=? WHERE id=?',[iso(at),task.id]);
-      else sql.run('UPDATE member_tasks SET revision=revision+1,updated_at=? WHERE id=?',[iso(at),task.id]);
+      else {
+        sql.run('UPDATE member_tasks SET revision=revision+1,updated_at=? WHERE id=?',[iso(at),task.id]);
+        if (workItemWriteMode(sql) === 'v2') mirrorMemberTaskRevision(sql, task.id, task.status, task.revision + 1, iso(at), 'member_task.delegation.result');
+      }
       sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
         ['aud_'+ulid(),user,self ? 'lntn.self.result' : 'member_task.delegation.result',task.id,JSON.stringify({delegation_id:grant.id,sha256}),iso(at)]);
       return c.json({sha256});
