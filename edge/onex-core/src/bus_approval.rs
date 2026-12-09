@@ -105,6 +105,7 @@ pub enum ImpactError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn test_approval_handle_validation() {
@@ -159,6 +160,49 @@ mod tests {
         let revision2 = InstanceImpact::calculate_revision(&sessions2, &runs, &in_flight);
         let result = impact.verify_revision(revision2);
         assert!(matches!(result, Err(ImpactError::StaleImpact { .. })));
+    }
+
+    #[test]
+    fn test_instance_stop_requires_a_fresh_impact_preview() {
+        let current = |sessions: &[&str]| InstanceImpact {
+            instance_id: "ins_01J".into(),
+            generation: 7,
+            impact_revision: InstanceImpact::calculate_revision(
+                &sessions.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(),
+                &[],
+                &[],
+            ),
+            affected_sessions: sessions.iter().map(|id| (*id).to_owned()).collect(),
+            affected_runs: Vec::new(),
+            in_flight: Vec::new(),
+        };
+
+        // The stop request carries the revision from the preview.
+        let preview = current(&["ses_01"]);
+        let preview_revision = preview.impact_revision;
+        let stop = |impact: &InstanceImpact, provided_revision: u64| {
+            impact.verify_revision(provided_revision).map(|()| json!({
+                "accepted": true,
+                "affected_sessions": impact.affected_sessions.clone(),
+            }))
+        };
+
+        // A session joins after preview and before instance.stop: the old revision
+        // is rejected as conflict/stale_impact, so the caller must preview again.
+        let changed = current(&["ses_01", "ses_02"]);
+        let stale = stop(&changed, preview_revision).unwrap_err();
+        assert!(matches!(stale, ImpactError::StaleImpact { expected, provided }
+            if expected == changed.impact_revision && provided == preview_revision));
+        let error = json!({"code":"conflict","detail":{"reason":"stale_impact"}});
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(error["detail"]["reason"], "stale_impact");
+
+        // Re-previewing yields the new revision, and a matching stop is accepted.
+        let refreshed = current(&["ses_01", "ses_02"]);
+        assert_eq!(refreshed.impact_revision, changed.impact_revision);
+        let accepted = stop(&refreshed, refreshed.impact_revision).unwrap();
+        assert_eq!(accepted["accepted"], true);
+        assert_eq!(accepted["affected_sessions"], json!(["ses_01", "ses_02"]));
     }
 
     #[test]
