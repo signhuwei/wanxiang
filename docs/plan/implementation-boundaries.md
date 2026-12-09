@@ -67,7 +67,7 @@
 - 不自签跨设备 `command_id`；不重复启动已存在实例（csi-bus §2.2 第三个窗口）。
 - 不把 `session_messages`（047，Agent 间聊天）当作总线消息。
 
-### 1.3 Desktop / H5 线（`desktop-ui/`、Desktop 内嵌页）
+### 1.3 Desktop / H5 线（`server/web/`、`desktop-ui/`）
 
 **负责：**
 
@@ -151,6 +151,6 @@ D 组（`result.submit`）在 W2 与 W4 之间；A/C 组由 W1+W2 共同覆盖�
 
 1. `contracts/` 与 `docs/plan/` 只由本窗口（架构线）改；实现线发现问题发信，不直接改。
 2. 实现线与契约不一致时，先按契约写，代码标 `// CONTRACT-PENDING` 并发信；不要自作主张改语义。
-3. 每条线只改自己的目录：Server 线 `server/`，Edge 线 `edge/`，UI 线 `desktop-ui/`。
+3. 每条线只改自己的目录：Server 线 `server/src/`、`server/migrations/`、`server/test/`；Edge 线 `edge/`；UI 线 `server/web/`、`desktop-ui/`。
 4. 测试命令：Server `bun test`、`bun run typecheck`；Edge `cargo test -p onex-core`、`cargo build`。新增用例按 §7 的分组命名，例如 `bus_cursor_41_42`。
 5. 不把结构探针（SQLite 建表）当成联合用例通过；两者在报告里分开写。
