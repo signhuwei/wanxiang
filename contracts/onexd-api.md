@@ -121,6 +121,7 @@ onexd 是本机唯一的运行现场权威。它管理受管 Agent 的实例、�
 2. 同 `submit_key`、异载荷 → `conflict` + `duplicate_content`，保留首份。
 3. 新 `submit_key`、`deliverable_revision` 与已存相同、`content_hash` 不同 → `conflict` + `already_submitted`，提示加版本号。
 4. 新 `submit_key`、`deliverable_revision` 更大 → 新版本，生成新的 `del_`，旧版本保留。**新版本必须换新 `submit_key`**，不得沿用上一版的键。
+5. 新 `submit_key`、`deliverable_revision` 与已存相同、`content_hash` 也相同 → 视为同一成果的**重放**，返回该版本原有的 `receipt_id` / `delivery_id`，不生成第二个 `del_`；新 `submit_key` 绑定到同一回执，此后用它重试同样重放。调用方重启后重新生成键不应被当成新版本。重放按 `(command_id, session_id, deliverable_revision, content_hash)` 判定，与已存版本的新旧无关。
 
 两个例子：
 
