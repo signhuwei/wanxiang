@@ -44,7 +44,7 @@ function edgeInbox(gen: number, initialSeq: number, started = new Set<string>())
 async function scenario(name: string, initialSeq: number) {
   const { db, cleanup } = await setupDb()
   try {
-    const dir = join(import.meta.dir, 'logs/latest')
+    const dir = join(import.meta.dir, 'logs')
     mkdirSync(dir, { recursive: true })
     const path = join(dir, `${name}.jsonl`)
     writeFileSync(path, '')
