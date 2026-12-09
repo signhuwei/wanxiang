@@ -1,8 +1,8 @@
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
-import { ApiError, field, invalid, json } from './api';
+import { ApiError, field, invalid, json, operation } from './api';
 import { bearer, hash, iso } from './credentials';
-import { pagination, tenantActor, type ManagementOptions } from './management';
+import { enumField, pagination, tenantActor, type ManagementOptions } from './management';
 import { workspaceId } from './observe-workspaces';
 import type { Store } from './store';
 
@@ -104,6 +104,73 @@ export function busV1Routes(app: Hono, store: Store, opts: ManagementOptions) {
       WHERE a.id=? AND d.user_id=?`, [c.req.param('id'), userId]);
     if (!approval) throw new ApiError('not_found');
     return c.json(approval);
+  });
+
+  app.post('/v1/approvals/:id/decision', async c => {
+    const body = await json(c);
+    const active = await actor(c);
+    const op = operation(c, opts.codeSecret, opts.now(), active.userId, body);
+    const result = await active.db.write(sql => {
+      const at = opts.now();
+      const { userId } = active;
+      const approval = sql.get<{ id: string; install_id: string; decision: string | null; decided_by: string | null; decided_at: string | null }>(
+        `SELECT a.id,a.install_id,a.decision,a.decided_by,a.decided_at FROM approvals a
+         JOIN devices d ON d.id=a.install_id WHERE a.id=? AND d.user_id=?`, [c.req.param('id'), userId]);
+      if (!approval) throw new ApiError('not_found');
+      const replay = op.read(sql);
+      if (replay) return replay;
+      const decision = enumField(body.decision, 'decision', ['approved', 'rejected'] as const);
+      const note = body.note === undefined ? null : field(body.note, 'note', 4096);
+      if (approval.decision !== null) {
+        if (approval.decision !== decision) throw new ApiError('conflict', { reason: 'already_decided', decision: approval.decision });
+        return op.complete(sql, { status: 200, payload: { ...approval, note, already_decided: true } });
+      }
+      const decided_at = iso(at);
+      const changed = sql.run(`UPDATE approvals SET decision=?,decided_by=?,decided_at=?
+        WHERE id=? AND decision IS NULL`, [decision, userId, decided_at, approval.id]);
+      if (!changed.changes) {
+        const current = sql.get<{ decision: string }>('SELECT decision FROM approvals WHERE id=?', [approval.id]);
+        throw new ApiError('conflict', { reason: 'already_decided', decision: current?.decision ?? decision });
+      }
+      sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+        ['aud_' + ulid(), userId, 'approval.decide', approval.id, JSON.stringify({ decision, note }), decided_at]);
+      return op.complete(sql, { status: 200, payload: { id: approval.id, decision, decided_by: userId,
+        decided_at, note, effective_at: null, already_decided: false } });
+    });
+    return result;
+  });
+
+  async function stopSession(c: Context, body: Record<string, unknown>) {
+    const active = await actor(c);
+    const id = field(c.req.param('id'), 'id');
+    const op = operation(c, opts.codeSecret, opts.now(), active.userId, { id, status: 'ended', ...body });
+    return active.db.write(sql => {
+      const at = opts.now();
+      const session = sql.get<{ id: string; user_id: string; device_id: string; ended_at: string | null; revision: number }>(
+        `SELECT id,user_id,device_id,ended_at,revision FROM agent_sessions
+         WHERE id=? AND user_id=? AND (? IS NULL OR device_id=?)`, [id, active.userId, active.deviceId, active.deviceId]);
+      if (!session) throw new ApiError('not_found');
+      const replay = op.read(sql);
+      if (replay) return replay;
+      const ended_at = session.ended_at ?? iso(at);
+      const changed = session.ended_at === null
+        ? sql.run(`UPDATE agent_sessions SET ended_at=?,revision=revision+1 WHERE id=? AND ended_at IS NULL`, [ended_at, id]).changes
+        : 0;
+      if (changed) {
+        sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+          ['aud_' + ulid(), active.userId, 'session.stop', id, JSON.stringify({ ended_at }), ended_at]);
+      }
+      return op.complete(sql, { status: 200, payload: { id, status: 'ended', ended_at,
+        revision: session.revision + (changed ? 1 : 0), already_ended: !changed } });
+    });
+  }
+
+  app.post('/v1/edge/sessions/:id/stop', c => stopSession(c, {}));
+  app.put('/v1/edge/sessions/:id/status', async c => {
+    const body = await json(c);
+    if (Object.keys(body).some(key => key !== 'status')) invalid('body');
+    enumField(body.status, 'status', ['ended'] as const);
+    return stopSession(c, body);
   });
 
   app.get('/v1/runs', async c => {

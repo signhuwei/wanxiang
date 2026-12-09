@@ -6,6 +6,7 @@ import { hash, iso } from '../credentials';
 import { deviceActor } from '../device-actor';
 import { expectRevision, int, pagination, tenantActor, type ManagementOptions } from '../management';
 import { canCreateInCave, dispatchInput, insertMemberDispatch, requireDispatch, type DispatchInput } from '../member-tasks';
+import { createV2MemberDispatch, workItemWriteMode } from '../work-item-write';
 import { strictObject } from '../routing-http';
 import type { Store, Transaction } from '../store';
 import { progressWorkspace } from './work-attribution';
@@ -177,7 +178,9 @@ export function lntnDraftRoutes(app: Hono, store: Store, opts: ManagementOptions
           return readDetail(sql,user,draft,at);
         }
         expectRevision(revision,draft.revision);
-        const task = insertMemberDispatch(sql,user,draft,at);
+        const task = workItemWriteMode(sql) === 'v2'
+          ? createV2MemberDispatch(store, opts, sql, user, Date.parse(at), draft).id
+          : insertMemberDispatch(sql,user,draft,at);
         sql.run('UPDATE lntn_drafts SET task_id=?,revision=revision+1,updated_at=? WHERE id=?',[task,at,draft.id]);
         audit(sql,user,draft.id,'submit',at,{revision:revision+1,task_id:task});
         return readDetail(sql,user,ownerDraft(sql,user,draft.id),at);
