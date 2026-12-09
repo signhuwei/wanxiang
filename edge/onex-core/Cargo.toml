@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
 rand.workspace = true
 sha2 = "0.10"
 serde.workspace = true
