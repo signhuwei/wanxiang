@@ -2,6 +2,12 @@
 
 从 worktree 根目录执行。页面是无构建原生 ESM；Playwright 仅用于验收。
 
+### P1 空间验收（W7）
+
+`bun test ./server/web/tests` 默认收录 `e2e/space.test.ts`。SQLite 用例用联调迁移验证：同名目录不串、同一 `workspace_id` 不能同时绑定两个 `space_id`、目录移动和第二台设备加入后位置正确，以及显式改绑后历史命令仍归签发时的空间。
+
+**浏览器 G1/H1 暂跳过。** 等 Server 注册 `busV1Routes` 并确认已鉴权的 `/v1` 空间读接口和字段后，沿用浏览器夹具核对工作项归属与执行位置，以及无洞天目录内多 Agent 会话的粗粒度状态。SQLite 用例不代表这些 HTTP 或 UI 行为已通过。
+
 ### 成员派工与签收
 
 ```sh
