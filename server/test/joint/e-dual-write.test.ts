@@ -35,8 +35,12 @@ async function fixture() {
   expect(db.get('SELECT mode FROM work_item_write_mode WHERE id=1')).toEqual({ mode: 'v2' })
   expect(workItemWriteMode(db)).toBe('v2')
 
-  async function create(key: string, body = input(assignee)) {
-    return db.write(sql => createV2MemberWorkItem(store, options, sql, userId, now, body, key))
+  async function create(key: string, body = input(assignee), afterWrite?: () => void) {
+    return db.write(sql => {
+      const result = createV2MemberWorkItem(store, options, sql, userId, now, body, key)
+      afterWrite?.()
+      return result
+    })
   }
 
   async function close() {
@@ -67,10 +71,7 @@ function assertPair(f: Fixture, workItemId: string) {
 test('P2 dual-write / crash before commit rolls back both tables and retry creates one pair', async () => {
   const f = await fixture()
   try {
-    await expect(f.db.write(sql => {
-      createV2MemberWorkItem(
-        { dataDir: f.dataDir } as never, sql, f.userId, now,
-        input(f.assignee), 'before-commit-key')
+    await expect(f.create('before-commit-key', undefined, () => {
       throw new Error('crash before commit')
     })).rejects.toThrow('crash before commit')
     expect(f.db.get<{ n: number }>('SELECT count(*) AS n FROM work_items')?.n).toBe(0)
@@ -87,11 +88,13 @@ test('P2 dual-write / committed write with lost response replays the first resul
   const f = await fixture()
   try {
     const first = await f.create('lost-response-key')
+    const firstId = first.id as string
+    const firstCommandId = first.command_id as string
     const replay = await f.create('lost-response-key')
     expect(first).toMatchObject({ status: 201, id: expect.stringMatching(/^wi_/), command_id: expect.stringMatching(/^cmd_/) })
-    expect(replay).toEqual({ status: 200, id: first.id, command_id: first.command_id })
-    assertPair(f, first.id)
-    expect(f.db.get<{ n: number }>('SELECT count(*) AS n FROM work_item_outbox WHERE work_item_id=?', [first.id])?.n).toBe(1)
+    expect(replay).toEqual({ status: 200, id: firstId, command_id: firstCommandId })
+    assertPair(f, firstId)
+    expect(f.db.get<{ n: number }>('SELECT count(*) AS n FROM work_item_outbox WHERE work_item_id=?', [firstId])?.n).toBe(1)
   } finally { await f.close() }
 })
 
