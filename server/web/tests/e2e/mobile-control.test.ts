@@ -2,6 +2,49 @@ import assert from 'node:assert/strict'
 import { test } from 'bun:test'
 import { withSpaceBrowser } from './space-server'
 
+test('H1 mobile sessions view groups active Agents by space_id at 402×874', async () => {
+  await withSpaceBrowser(async ({ app, member, page, origin, api }) => {
+    const db = app.store.tenant(member.tenant)
+    const device = 'dev_mobile_sessions'
+    const space = 'spc_mobile_h1'
+    const now = new Date().toISOString()
+    await db.write(sql => {
+      sql.run(`INSERT INTO devices(id,user_id,name,os,arch,public_key,token_hash,token_expires_at,status)
+        VALUES (?,?,'Phone sessions fixture','darwin','arm64','test','hash','2099-01-01T00:00:00.000Z','active')`, [device, member.id])
+      sql.run(`INSERT INTO spaces(id,name,owner_id,created_at) VALUES (?,?,?,?)`, [space, 'H1 mobile space', member.id, now])
+      sql.run(`INSERT INTO agent_sessions
+        (id,device_id,user_id,agent,agent_version,model,started_at,last_event_at,workspace_id,space_id)
+        VALUES ('ses_h1_claude',?,?, 'claude-code','test','sonnet','2026-12-10T00:00:00.000Z','2026-12-10T00:04:00.000Z',NULL,? ),
+               ('ses_h1_codex',?,?, 'codex','test','o4','2026-12-10T00:01:00.000Z','2026-12-10T00:03:00.000Z',NULL,? )`,
+        [device, member.id, space, device, member.id, space])
+    })
+    const requests: URL[] = []
+    page.on('request', request => {
+      if (request.url().includes('/observe/sessions')) requests.push(new URL(request.url()))
+    })
+    await page.setViewportSize({ width: 402, height: 874 })
+    await page.goto(origin + '/m#/sessions?space_id=' + space)
+    await page.getByRole('heading', { name: '会话' }).waitFor()
+    assert.ok(requests.some(url => url.pathname === '/v1/observe/sessions'
+      && url.searchParams.get('space_id') === space
+      && url.searchParams.get('status') === 'active'
+      && url.searchParams.get('limit') === '25'))
+    assert.equal(await page.locator('[data-session-id]').count(), 2)
+    for (const id of ['ses_h1_claude', 'ses_h1_codex']) {
+      const card = page.locator(`[data-session-id="${id}"]`)
+      await card.getByText('active', { exact: true }).waitFor()
+      assert.match(await card.innerText(), new RegExp(space))
+      const box = await card.boundingBox()
+      assert.ok(box && box.width <= 402)
+    }
+    for (const action of await page.locator('button:not(:disabled)').all()) {
+      const box = await action.boundingBox()
+      if (box) assert.ok(box.height >= 44, `touch target <44px: ${await action.innerText()}`)
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  })
+}, 45_000)
+
 test('P4 mobile approvals list is read-only, paged and touch-accessible at 402×874', async () => {
   await withSpaceBrowser(async ({ app, member, page, origin, staticBase }) => {
     const db = app.store.tenant(member.tenant)

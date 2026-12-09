@@ -8,9 +8,9 @@
 
 G1/H1 浏览器用例使用 Server `698d448` 中的正式 HTTP 接口和会话鉴权，并从真正的 `#/tenant/work?view=space&space_id=...` 页面验收：目录改绑只影响后续工作项，历史归属不变；同名空间隔离、跨设备聚合及无洞天目录中的多 Agent 状态和最近活动都与 `/v1` 响应一致。Server/Web 分支合并、`059` 迁移进入本分支后，脚本自动改用本地 Server 代码。
 
-### P2 P4 移动审批与材料受众
+### P2 P4 移动审批、会话与材料受众
 
-`bun test ./server/web/tests/e2e/mobile-control.test.ts` 使用真实 Server 会话读取 `/v1/approvals?limit=25`，在 402×874 检查分页、批准决定及本人运行中会话停止，并确认无横向溢出、动作触摸目标至少 44px。decision 和 stop 通过真实 `/v1` 写路由提交。
+`bun test ./server/web/tests/e2e/mobile-control.test.ts` 使用真实 Server 会话在 402×874 检查 `#/sessions` 的 active Agent 会话列表：请求带 `space_id`、`status=active`、服务端分页参数，显示 Agent、时间、`last_active_at`、空间聚合和粗粒度状态，并验证触摸目标至少 44px、无横向溢出。该用例同时覆盖 `/v1/approvals?limit=25` 分页、批准决定及本人运行中会话停止；decision 和 stop 通过真实 `/v1` 写路由提交。
 
 `bun test ./server/web/tests/e2e/material-audience.test.ts` 使用真实 Server 检查 private、cave_members、explicit 三种受众：越权返回 404，不新增 `material.read` 审计或修改材料；授权读取成功并写审计。
 

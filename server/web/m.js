@@ -3,6 +3,7 @@ import { createApi } from './api.js'
 import { createSessionStore } from './session.js'
 import { approvalPage } from './work-items.js'
 import { idempotencyKey } from './idempotency.js'
+import { agentLabel, formatDateTime } from './format.js'
 
 const approvalId = new URLSearchParams(location.search).get('approval_id')
 let approvalView
@@ -169,11 +170,17 @@ function shell(children) {
   for (const child of children) host.appendChild(child)
 }
 
-function topBar(reload) {
+function routeLink(label, href) {
+  const link = el('a', 'm-link m-route', label)
+  link.href = href
+  return link
+}
+
+function topBar(reload, navigation) {
   const row = el('div', 'm-row')
   row.style.alignItems = 'center'
   row.style.justifyContent = 'space-between'
-  row.appendChild(el('span', 'm-muted', '只读 · 手机上确认关键动作'))
+  row.appendChild(navigation || el('span', 'm-muted', '只读 · 手机上确认关键动作'))
   const refresh = el('button', 'm-link', '刷新')
   refresh.type = 'button'
   refresh.addEventListener('click', () => { void reload() })
@@ -241,21 +248,72 @@ function approvalList(page, loadPage, reload, signal) {
   const items = Array.isArray(page?.items) ? page.items : []
   if (!items.length) section.appendChild(el('p', 'm-empty', '暂无待处理批准。'))
   for (const approval of items) section.appendChild(approvalCard(approval, reload, signal))
-  if (page?.next_cursor) {
-    section.appendChild(button('下一页', async () => {
-      try {
-        const next = await loadPage(page.next_cursor)
-        if (!signal.aborted) section.replaceWith(approvalList(next, loadPage, reload, signal))
-      } catch (error) {
-        if (!signal.aborted) section.appendChild(el('p', 'm-error', errorText(error)))
+  addNextPage(section, page?.next_cursor, loadPage, next => approvalList(next, loadPage, reload, signal), signal)
+  return section
+}
+
+function addNextPage(section, cursor, loadPage, renderPage, signal) {
+  if (!cursor) return
+  const notice = el('p', 'm-error')
+  notice.setAttribute('role', 'alert')
+  const next = button('下一页', async () => {
+    next.disabled = true
+    notice.textContent = ''
+    try {
+      const page = await loadPage(cursor)
+      if (!signal.aborted) section.replaceWith(renderPage(page))
+    } catch (error) {
+      if (!signal.aborted) {
+        notice.textContent = errorText(error)
+        next.disabled = false
       }
-    }, 'secondary'))
+    }
+  }, 'secondary')
+  section.append(next, notice)
+}
+
+function sessionPage(page, loadPage, signal, spaceId, offset = 0) {
+  const section = el('section')
+  section.appendChild(el('h2', null, '会话'))
+  if (spaceId) section.appendChild(el('p', 'm-space-title', '空间 ' + spaceId))
+  const items = page.sessions ?? page.items ?? []
+  const groups = new Map()
+  for (const item of items) {
+    if (item.status !== 'active' || (spaceId && item.space_id !== spaceId)) continue
+    const space = item.space_id || null
+    let group = groups.get(space)
+    if (!group) {
+      group = el('section')
+      groups.set(space, group)
+      if (!spaceId) {
+        const title = el('h3', 'm-space-title')
+        title.append(space ? routeLink('空间 ' + space, '#/sessions?' + new URLSearchParams({ space_id: space })) : '未绑定空间')
+        group.appendChild(title)
+      }
+      section.appendChild(group)
+    }
+    const card = el('article', 'm-card')
+    card.dataset.sessionId = item.id ?? item.session_id ?? ''
+    const head = el(spaceId ? 'h3' : 'h4')
+    head.append(agentLabel(item.agent), ' ', el('span', 'm-chip live', item.status))
+    card.append(head,
+      el('p', 'm-session-meta', '开始时间：' + formatDateTime(item.started_at)),
+      el('p', 'm-session-meta', '最近活动：' + formatDateTime(item.last_active_at)),
+      el('p', 'm-session-meta', '空间：' + (item.space_id || spaceId || '未绑定')))
+    group.appendChild(card)
   }
+  if (!groups.size) section.appendChild(el('p', 'm-empty', '暂无运行中的会话。'))
+  const nextOffset = offset + items.length
+  // The shared API encodes the row offset as a cursor. Prefer an explicit cursor when supplied.
+  const nextCursor = Object.hasOwn(page, 'next_cursor') ? page.next_cursor
+    : items.length && nextOffset < page.total && btoa(String(nextOffset)).replace(/=+$/, '')
+  addNextPage(section, nextCursor, loadPage, next => sessionPage(next, loadPage, signal, spaceId, nextOffset), signal)
   return section
 }
 
 async function render() {
   if (!session) return renderLogin()
+  const [route, query] = location.hash.slice(1).split('?')
   if (approvalId !== null) {
     approvalView?.abort()
     approvalView = new AbortController()
@@ -269,6 +327,22 @@ async function render() {
   const listController = new AbortController()
   approvalView?.abort()
   approvalView = listController
+  if (route === '/sessions') {
+    const spaceId = new URLSearchParams(query).get('space_id')
+    const { signal } = listController
+    const navigation = topBar(reload, spaceId ? routeLink('全部会话', '#/sessions') : routeLink('随身确认', '#/'))
+    try {
+      const userId = session.user?.id ?? (await api.get('/me', { signal })).user.id
+      const loadSessions = cursor => api.get('/observe/sessions', {
+        params: { user_id: userId, space_id: spaceId, status: 'active', limit: 25, cursor }, signal,
+      })
+      const page = await loadSessions(null)
+      if (!signal.aborted) shell([navigation, sessionPage(page, loadSessions, signal, spaceId)])
+    } catch (error) {
+      if (!signal.aborted) shell([navigation, el('p', 'm-error', errorText(error))])
+    }
+    return
+  }
   async function loadApprovals(cursor) {
     return api.get('/approvals', { params: { limit: 25, cursor }, signal: listController.signal })
   }
@@ -415,4 +489,5 @@ async function act(buttonNode, run) {
 }
 
 logoutButton.addEventListener('click', () => signOut(true))
+window.addEventListener('hashchange', () => { void render() })
 void render()
