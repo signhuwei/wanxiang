@@ -145,6 +145,19 @@ fn work_idempotency_key(action: WorkItemAction, session: &str, input: &Value) ->
     Some(format!("edge:{digest:x}"))
 }
 
+/// Edge↔Server contract for the three managed work-item writes:
+///
+/// * `Create` derives `Idempotency-Key` from the normalized `(session, input)` pair
+///   and sends the same value in the legacy `idempotency_key` body field. The first
+///   write returns `201 Created`; a retry with the same key and input returns `200 OK`
+///   and the same `work_item_id`.
+/// * `Submit` and `Start` derive stable keys from `(session, action, work_item_id)`.
+///   Both the first response and a replay are `200 OK`; the response must still name
+///   the requested work item. The key is never regenerated between retries.
+/// * `Start` additionally sends the `workspace_id` read from the managed session and
+///   accepts the response only when both `launch` and persisted `location` agree with
+///   that workspace and the authenticated device. This prevents a successful response
+///   for a different execution location from being exposed to the tool caller.
 pub(crate) async fn forward_work(origin: &str, token: &str, release: &str, session: &str,
     action: WorkItemAction, input: &Value, workspace_id: Option<&str>) -> anyhow::Result<(reqwest::StatusCode, Value)> {
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
@@ -444,6 +457,16 @@ pub(crate) async fn call(config: &McpConfig, params: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{extract::State, http::{HeaderMap, StatusCode as AxumStatusCode, Uri}, Json, Router};
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
+
+    #[derive(Clone, Debug)]
+    struct WorkReplayCall {
+        path: String,
+        key: String,
+        body: Value,
+    }
 
     #[test]
     fn only_an_issued_lntn_skill_enables_lntn_and_progress() {
@@ -536,6 +559,86 @@ mod tests {
                 assert!(body.get("workspace_id").is_none());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn work_actions_accept_first_and_replayed_http_receipts() {
+        let calls: Arc<Mutex<Vec<WorkReplayCall>>> = Arc::new(Mutex::new(Vec::new()));
+        let handler_calls = calls.clone();
+        let app = Router::new().fallback(
+            move |State(calls): State<Arc<Mutex<Vec<WorkReplayCall>>>>,
+                  headers: HeaderMap, uri: Uri, Json(body): Json<Value>| async move {
+                let key = headers["Idempotency-Key"].to_str().unwrap().to_owned();
+                let path = uri.path().to_owned();
+                let replay = {
+                    let mut calls = calls.lock().unwrap();
+                    let replay = calls.iter().any(|call| call.path == path);
+                    calls.push(WorkReplayCall { path: path.clone(), key, body });
+                    replay
+                };
+                let id = "wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y2";
+                let detail = if path.ends_with("/submit") {
+                    json!({"id":id,"owner_id":"usr_a","executor_id":"usr_a","status":"submitted"})
+                } else if path.ends_with("/start") {
+                    json!({"id":id,"owner_id":"usr_a","executor_id":"usr_a","status":"running",
+                        "location":{"workspace_id":"wsp_a","device_id":"dev_a"},
+                        "launch":{"work_item_id":id,"workspace_id":"wsp_a","device_id":"dev_a"}})
+                } else {
+                    json!({"id":id,"owner_id":"usr_a","executor_id":"usr_a","status":"draft"})
+                };
+                let status = if path.ends_with("/work-items") && !replay {
+                    AxumStatusCode::CREATED
+                } else {
+                    AxumStatusCode::OK
+                };
+                (status, Json(detail))
+            }
+        ).with_state(handler_calls);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let id = "wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y2";
+        let create_input = json!({"title":"title","body":"body"});
+        let (status, first_create) = forward_work(&origin, "token", "release", "session-a",
+            WorkItemAction::Create, &create_input, None).await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::CREATED);
+        assert!(work_status_accepted(WorkItemAction::Create, status));
+        let (status, replay_create) = forward_work(&origin, "token", "release", "session-a",
+            WorkItemAction::Create, &create_input, None).await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::OK);
+        assert!(work_status_accepted(WorkItemAction::Create, status));
+        assert_eq!(first_create["id"], replay_create["id"]);
+
+        let transition = json!({"work_item_id":id});
+        for action in [WorkItemAction::Submit, WorkItemAction::Start] {
+            let location = (action == WorkItemAction::Start).then_some("wsp_a");
+            let (status, first) = forward_work(&origin, "token", "release", "session-a", action,
+                &transition, location).await.unwrap();
+            assert_eq!(status, reqwest::StatusCode::OK);
+            assert!(work_status_accepted(action, status));
+            let (status, replay) = forward_work(&origin, "token", "release", "session-a", action,
+                &transition, location).await.unwrap();
+            assert_eq!(status, reqwest::StatusCode::OK);
+            assert!(work_status_accepted(action, status));
+            assert_eq!(first["id"], replay["id"]);
+            if action == WorkItemAction::Start {
+                assert!(work_receipt(action, &transition, &replay, Some(("wsp_a", "dev_a"))));
+            } else {
+                assert!(work_receipt(action, &transition, &replay, None));
+            }
+        }
+        server.abort();
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 6);
+        for pair in calls.chunks_exact(2) {
+            assert_eq!(pair[0].path, pair[1].path);
+            assert_eq!(pair[0].key, pair[1].key);
+            assert_eq!(pair[0].body, pair[1].body);
+        }
+        let create = &calls[0];
+        assert_eq!(create.body["idempotency_key"], create.key);
+        assert_eq!(calls[4].body["workspace_id"], "wsp_a");
     }
 
     #[test]
