@@ -86,12 +86,12 @@ test.skipIf(!migration061)(
 
       expect(db.query(`SELECT work_item_id,workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence
         FROM work_item_locations ORDER BY work_item_id`).all()).toEqual([
-        { work_item_id: workItems[0], workspace_id: workspaces[0], device_id: device, user_id: owner,
-          root_hash: hashes[0], claimed_at: stamp, released_at: stamp, evidence: 'manual' },
         { work_item_id: workItems[1], workspace_id: workspaces[1], device_id: device, user_id: owner,
           root_hash: hashes[1], claimed_at: stamp, released_at: stamp, evidence: 'manual' },
         { work_item_id: workItems[2], workspace_id: workspaces[2], device_id: device, user_id: owner,
           root_hash: hashes[2], claimed_at: stamp, released_at: stamp, evidence: 'manual' },
+        { work_item_id: workItems[0], workspace_id: workspaces[0], device_id: device, user_id: owner,
+          root_hash: hashes[0], claimed_at: stamp, released_at: stamp, evidence: 'manual' },
       ])
 
       expect(db.query<{ n: number }>(`SELECT count(*) AS n FROM cave_workspace_bindings b
