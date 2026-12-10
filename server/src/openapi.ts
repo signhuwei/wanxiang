@@ -148,7 +148,8 @@ const workItemLaunch = object({ work_item_id: workItemId, workspace_id: workspac
 const materialAudience = { ...text, enum: ['private', 'cave_members', 'explicit'] };
 const materialFields = { id: text, cave_id: nullableCaveId, owner_id: text, kind: { ...text, enum: ['excerpt', 'note'] },
   role: { ...text, enum: ['material', 'memory'] },
-  title: memberTaskTitle, revision, sha256: nullableText, content: nullableText, created_at: timestamp };
+  title: memberTaskTitle, revision, sha256: nullableText, content: nullableText, created_at: timestamp,
+  audiences: { type: 'array', items: materialAudience } };
 const material = object(materialFields);
 const materialWrite = object({ kind: { ...text, enum: ['excerpt', 'note'] },
   role: { ...text, enum: ['material', 'memory'] }, title: memberTaskTitle,
@@ -1239,8 +1240,9 @@ export const openapi = {
       parameters: [workItemPath, ...headers], summary: '解除阻塞并回到执行中' } },
     '/v1/work-items/{id}/cancel': { post: { ...write(object({ revision }), workItemDetail, 'update', true),
       parameters: [workItemPath, ...headers], summary: '创建者取消草稿或待认领的工作' } },
-    '/v1/materials': { post: { ...write(materialWrite, material, 'create'),
-      summary: '建材料：默认私人宝地；指定 audience=private 时只有所有者可读' } },
+    '/v1/materials': { get: { ...listOf(material), summary: '列出本人材料；每项包含受众标签' },
+      post: { ...write(materialWrite, material, 'create'),
+        summary: '建材料：默认私人宝地；指定 audience=private 时只有所有者可读' } },
     '/v1/materials/{id}': {
       get: { ...detailOf(material), summary: '读材料；不可见时按不存在处理，每次成功读取记审计',
         parameters: [idPath, { name: 'purpose', in: 'query', schema: text }] },

@@ -7,25 +7,22 @@ import { fileURLToPath } from 'node:url'
 import { withBrowserFixture } from './browser-fixture'
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url))
-const serverCommit = '698d4483f7443259f17e5c4ccd190af0264f2d82'
+const serverCommit = '5e6c3dd'
 type App = Awaited<ReturnType<typeof import('../../../src/server').createServer>>
 type Member = Awaited<ReturnType<typeof import('../../../test/member-work-fixture').seedWorkMember>>
 
-// The implementation lines are sibling branches. Run the exact handoff Server
-// until its migration lands locally, then use the merged Server automatically.
-export async function withSpaceServer(run: (app: App, member: Member) => Promise<void>) {
+// Pin the handoff Server revision so browser acceptance exercises the exact space,
+// approval, material-audience and session-stop routes under test.
+export async function withSpaceServer(run: (app: App, member: Member, peer: Member, owner: Member, tenantId: string, tenantOwner: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'onex-space-http-'))
   try {
-    let source = repo
-    if (!existsSync(join(repo, 'server/migrations/tenant/059_space_attribution.sql'))) {
-      const archive = Bun.spawnSync(['git', 'archive', serverCommit, 'server/src', 'server/migrations',
-        'server/package.json', 'server/test/member-work-fixture.ts'], { cwd: repo })
-      assert.equal(archive.exitCode, 0, archive.stderr.toString())
-      const extract = Bun.spawnSync(['tar', '-xf', '-', '-C', dir], { stdin: archive.stdout })
-      assert.equal(extract.exitCode, 0, extract.stderr.toString())
-      await symlink(join(repo, 'server/node_modules'), join(dir, 'server/node_modules'), 'dir')
-      source = dir
-    }
+    const archive = Bun.spawnSync(['git', 'archive', serverCommit, 'server/src', 'server/migrations',
+      'server/package.json', 'server/test/member-work-fixture.ts'], { cwd: repo })
+    assert.equal(archive.exitCode, 0, archive.stderr.toString())
+    const extract = Bun.spawnSync(['tar', '-xf', '-', '-C', dir], { stdin: archive.stdout })
+    assert.equal(extract.exitCode, 0, extract.stderr.toString())
+    await symlink(join(repo, 'server/node_modules'), join(dir, 'server/node_modules'), 'dir')
+    const source = dir
     const { createServer } = await import(join(source, 'server/src/server.ts'))
     const { MemoryPresence } = await import(join(source, 'server/src/presence.ts'))
     const { seedTenant } = await import(join(source, 'server/src/seed.ts'))
@@ -34,7 +31,17 @@ export async function withSpaceServer(run: (app: App, member: Member) => Promise
       tenantCacheSize: 1, heartbeatMs: 15000, commit: 'space-browser', codeSecret: crypto.randomUUID(), presence: new MemoryPresence() })
     try {
       const { tenantId } = await seedTenant(app.store, { target: 'owner@space.test' })
-      await run(app, await seedWorkMember(app.store, tenantId, 'space-member'))
+      const member = await seedWorkMember(app.store, tenantId, 'space-member')
+      const owner = await import('../../../test/member-work-fixture').then(module =>
+        module.seedWorkMember(app.store, tenantId, 'space-owner'))
+      await app.store.system.write(sql => sql.run(
+        'UPDATE tenant_login_accounts SET user_id=? WHERE tenant_id=? AND username=?', [member.id, tenantId, member.username]))
+      await app.store.system.write(sql => sql.run(
+        'UPDATE tenant_login_accounts SET user_id=? WHERE tenant_id=? AND username=?', [owner.id, tenantId, owner.username]))
+      const peer = await import('../../../test/member-work-fixture').then(module =>
+        module.seedWorkMember(app.store, tenantId, 'space-peer'))
+      const tenantOwner = owner.id
+      await run(app, member, peer, owner, tenantId, tenantOwner)
     } finally {
       await app.close()
     }
@@ -44,19 +51,28 @@ export async function withSpaceServer(run: (app: App, member: Member) => Promise
 }
 
 export async function withSpaceBrowser(run: (fixture: {
-  app: App; member: Member; page: import('playwright').Page; origin: string;
-  api: (path: string, method?: string, body?: object, status?: number) => Promise<any>;
+  app: App; member: Member; peer: Member; owner: Member; tenantId: string; tenantOwner: string; page: import('playwright').Page; origin: string;
+  staticBase: string;
+  api: (path: string, method?: string, body?: object, status?: number, actor?: Member) => Promise<any>;
 }) => Promise<void>) {
-  await withSpaceServer(async (app, member) => {
+  await withSpaceServer(async (app, member, peer, owner, tenantId, tenantOwner) => {
     const login = await fetch(new URL('/v1/auth/password-login', app.server.url), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ tenant: member.tenant, username: member.username, password: member.password, kind: 'web' }),
     })
     assert.equal(login.status, 200)
     const { token } = await login.json() as { token: string }
-    const api = async (path: string, method = 'GET', body?: object, status = 200) => {
+    const api = async (path: string, method = 'GET', body?: object, status = 200, actor: Member = member) => {
+      const actorToken = actor === member ? token : await fetch(new URL('/v1/auth/password-login', app.server.url), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenant: actor.tenant, username: actor.username, password: actor.password, kind: 'web' }),
+      }).then(async response => {
+        const body = await response.json()
+        assert.equal(response.status, 200, `login ${actor.username}: ${JSON.stringify(body)}`)
+        return (body as { token: string }).token
+      })
       const response = await fetch(new URL('/v1' + path, app.server.url), { method,
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        headers: { Authorization: 'Bearer ' + actorToken, 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
         body: body && JSON.stringify(body) })
       const data = await response.json()
       assert.equal(response.status, status, `${method} ${path}: ${JSON.stringify(data)}`)
@@ -72,7 +88,7 @@ export async function withSpaceBrowser(run: (fixture: {
       const errors: string[] = []
       page.on('pageerror', error => errors.push(error.message))
       await page.addInitScript(session => localStorage.setItem('onex.session', JSON.stringify(session)), { ...me, token })
-      await run({ app, member, page, origin, api })
+      await run({ app, member, peer, owner, tenantId, tenantOwner, page, origin, api, staticBase: `${origin}/index.html` })
       assert.deepEqual(errors, [])
     })
   })

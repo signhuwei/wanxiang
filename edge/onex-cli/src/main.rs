@@ -336,6 +336,11 @@ async fn cmd_run(agent: &str, args: &[String]) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let delegated = delegation.is_some();
     let self_dispatch = delegation.as_ref().is_some_and(|id|id.starts_with("sdg_"));
+    if self_dispatch {
+        let directory = onex_core::directory::Directory::open(&cwd)?;
+        eprintln!("OneX：本次使用已授权的目录快照。若授权包含新建绑定，将写入 {:?}。",
+            directory.path().join(".lntn").join("binding.json"));
+    }
     let req = if let Some(delegation_id) = delegation {
         Request::LaunchDelegatedCodex { delegation_id, cwd: cwd.to_string_lossy().into(), env, private_stdin: true, pinned_cwd: self_dispatch, model }
     } else { Request::Launch {

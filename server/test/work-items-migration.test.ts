@@ -98,6 +98,59 @@ test('cave workspace bindings become released location evidence of their work it
   } finally { db.close(); }
 });
 
+test('migration 061 backfills later cave bindings and freezes lntn_subcaves', () => {
+  const db = new Database(':memory:');
+  const dir = join(import.meta.dir, '../migrations/tenant');
+  const run = (file: string) => db.transaction(() => db.exec(readFileSync(join(dir, file), 'utf8')))();
+  try {
+    db.exec('PRAGMA foreign_keys=ON');
+    readdirSync(dir).filter(f => /^\d+_/.test(f) && Number(f.slice(0, 3)) <= 60).sort().forEach(run);
+    db.exec(`INSERT INTO members(user_id,role,status) VALUES('owner','member','active');
+      INSERT INTO devices(id,user_id,name,os,arch,public_key,token_hash,token_expires_at,status)
+        VALUES('dev_1','owner','laptop','darwin','arm64','pk','tok','2027-01-01','active');
+      INSERT INTO workspaces(id,device_id,user_id,display_name,canonical_root_hash) VALUES
+        ('wsp_1','dev_1','owner','parent','${'e'.repeat(64)}'),('wsp_2','dev_1','owner','child','${'f'.repeat(64)}');
+      INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at) VALUES
+        ('cav_parent','owner','Parent','review',1,'2026-01-01','2026-01-01'),
+        ('cav_child','owner','Child','review',1,'2026-01-01','2026-01-01');
+      INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES
+        ('cav_parent','owner','creator','2026-01-01','2026-01-01'),
+        ('cav_child','owner','creator','2026-01-01','2026-01-01');
+      INSERT INTO cave_workspace_bindings(cave_id,user_id,workspace_id,device_id,created_at) VALUES
+        ('cav_parent','owner','wsp_1','dev_1','2026-01-02'),('cav_child','owner','wsp_2','dev_1','2026-01-03');`);
+    db.exec(`INSERT INTO lntn_subcaves(cave_id,parent_cave_id,parent_workspace_id,workspace_id,device_id,user_id,
+      parent_directory_id,child_name,child_root_hash,directory_id,created_at)
+      VALUES('cav_child','cav_parent','wsp_1','wsp_2','dev_1','owner','${'a'.repeat(64)}','child',
+        '${'f'.repeat(64)}','${'b'.repeat(64)}','2026-01-03')`);
+    db.exec(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,cave_id,title,body,status,created_at,updated_at)
+      VALUES('wi_late','owner','member','owner','cav_child','Later','body','accepted','2026-01-04','2026-01-04');
+      INSERT INTO work_item_locations(work_item_id,workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence) VALUES
+        ('wi_late','wsp_2','dev_1','owner','${'f'.repeat(64)}','2026-01-03','2026-01-03','manual'),
+        ('wi_late','wsp_2','dev_1','owner','${'f'.repeat(64)}','2026-01-05',NULL,'managed_launch');`);
+    // A second historical binding added after the 042 snapshot models data that
+    // needs the 061 backfill, without fabricating hierarchy in work_items.
+    db.exec(`INSERT INTO cave_workspace_bindings(cave_id,user_id,workspace_id,device_id,created_at)
+      VALUES('cav_child','owner','wsp_1','dev_1','2026-01-04')`);
+    run('061_subcave_parent.sql');
+    expect(db.query(`SELECT work_item_id,workspace_id,claimed_at,released_at,evidence FROM work_item_locations
+      WHERE work_item_id='wi_late' ORDER BY workspace_id,claimed_at`).all()).toEqual([
+      { work_item_id: 'wi_late', workspace_id: 'wsp_1', claimed_at: '2026-01-04', released_at: '2026-01-04', evidence: 'manual' },
+      { work_item_id: 'wi_late', workspace_id: 'wsp_2', claimed_at: '2026-01-03', released_at: '2026-01-03', evidence: 'manual' },
+      { work_item_id: 'wi_late', workspace_id: 'wsp_2', claimed_at: '2026-01-05', released_at: null, evidence: 'managed_launch' },
+    ]);
+    expect(db.query("SELECT parent_id FROM work_items WHERE id='wi_late'").get()).toEqual({ parent_id: null });
+    expect(db.query('SELECT count(*) AS n FROM lntn_subcaves').get()).toEqual({ n: 1 });
+    // lntn_subcaves stays writable after 061: gngn nested-workflow path still writes it.
+    // Freeze happens in a later migration once gngn is migrated off lntn_subcaves.
+    db.exec(`INSERT INTO lntn_subcaves(cave_id,parent_cave_id,parent_workspace_id,workspace_id,device_id,user_id,
+      parent_directory_id,child_name,child_root_hash,directory_id,created_at)
+      VALUES('cav_parent','cav_child','wsp_2','wsp_1','dev_1','owner','${'c'.repeat(64)}','reverse',
+        '${'e'.repeat(64)}','${'d'.repeat(64)}','2026-01-05')`);
+    expect(db.query('SELECT count(*) AS n FROM lntn_subcaves').get()).toEqual({ n: 2 });
+    expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
+  } finally { db.close(); }
+});
+
 test('an existing cave excerpt becomes a cave-member material with its content intact', () => {
   const db = new Database(':memory:');
   const dir = join(import.meta.dir, '../migrations/tenant');

@@ -186,10 +186,13 @@ export function busV1Routes(app: Hono, store: Store, opts: ManagementOptions) {
     const where = `WHERE m.owner_id=? ${cave === undefined ? '' : 'AND m.cave_id=?'}`;
     const params = cave === undefined ? [userId] : [userId, field(cave, 'cave_id')];
     const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM materials m ${where}`, params)!;
-    const items = db.all(`SELECT m.*,d.id AS delivery_id,d.revision AS delivery_revision FROM materials m
+    const rows = db.all(`SELECT m.*,d.id AS delivery_id,d.revision AS delivery_revision FROM materials m
       LEFT JOIN material_deliveries d ON d.id=(SELECT id FROM material_deliveries
         WHERE material_id=m.id ORDER BY revision DESC LIMIT 1)
       ${where} ORDER BY m.created_at DESC,m.id LIMIT ? OFFSET ?`, [...params, p.limit, p.offset]);
+    const items = rows.map((row) => ({ ...(row as Record<string, unknown>),
+      audiences: db.all<{ audience: string }>('SELECT audience FROM material_audiences WHERE material_id=? ORDER BY audience', [(row as Record<string, unknown>).id as string])
+        .map(({ audience }) => audience) }));
     return c.json(p.page(items, n));
   });
 

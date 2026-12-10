@@ -8,7 +8,13 @@ import type { Store, Transaction } from './store';
 type Reader = Pick<Transaction, 'all' | 'get'>;
 type Material = { id: string; cave_id: string | null; owner_id: string; kind: string; role: string; title: string;
   revision: number; sha256: string | null; content: string | null; created_at: string };
+type MaterialResponse = Material & { audiences: string[] };
 
+function withAudiences(sql: Reader, material: Material): MaterialResponse {
+  const audiences = sql.all<{ audience: string }>(
+    'SELECT audience FROM material_audiences WHERE material_id=? ORDER BY audience', [material.id]).map(row => row.audience);
+  return { ...material, audiences };
+}
 export function canReadMaterial(sql: Reader, material: Material, user: string) {
   if (material.owner_id === user) return true;
   const audiences = sql.all<{ audience: string }>(
@@ -33,7 +39,7 @@ export function materialRoutes(app: Hono, store: Store, opts: ManagementOptions)
     await db.write(sql => sql.run(`INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)`,
       ['aud_' + ulid(), userId, 'material.read', material.id,
         JSON.stringify({ revision: material.revision, purpose }), iso(opts.now())]));
-    return c.json(material);
+    return c.json(withAudiences(db, material));
   });
   app.post(base, async (c) => {
     const body = await c.req.json<Record<string, unknown>>();
@@ -69,7 +75,7 @@ export function materialRoutes(app: Hono, store: Store, opts: ManagementOptions)
       sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
         ['aud_' + ulid(), userId, 'material.create', id, JSON.stringify({ revision: 1, audience }), at]);
     });
-    return c.json(db.get<Material>('SELECT * FROM materials WHERE id=?', [id])!, 201);
+    return c.json(withAudiences(db, db.get<Material>('SELECT * FROM materials WHERE id=?', [id])!), 201);
   });
   // Publishing a private stash item or widening/narrowing its audience is an
   // owner-only revision (contracts/work-item.md §4: 改受众 is L2). Readers are
@@ -119,6 +125,6 @@ export function materialRoutes(app: Hono, store: Store, opts: ManagementOptions)
         ['aud_' + ulid(), userId, 'material.update', id, JSON.stringify({ revision: current.revision + 1, audience }), at]);
       return sql.get<Material>('SELECT * FROM materials WHERE id=?', [id])!;
     });
-    return c.json(updated);
+    return c.json(withAudiences(db, updated));
   });
 }

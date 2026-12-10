@@ -106,7 +106,7 @@ function rehearse(source: string) {
     expect(report.compatibility.mismatches).toEqual([])
     expect((migrationDb.get('PRAGMA integrity_check') as { integrity_check: string }).integrity_check).toBe('ok')
   } finally {
-    migrationDb?.close(true)
+    migrationDb?.close()
     rmSync(dir, { recursive: true, force: true })
   }
 }

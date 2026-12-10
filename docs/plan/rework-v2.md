@@ -71,7 +71,7 @@
 | --- | --- |
 | `work_items` 建表；`member_tasks`、`lntn_drafts` 迁入 | 旧任务与草稿在新表可读，`status` 一一对应 |
 | `task_request_holds` / `task_unstarted_requests` 删除，预算并入租约 `model_budgets` | 用量只有一个入口；三个触发器可删 |
-| `lntn_subcaves` → `work_items.parent_id`；`cave_workspace_bindings` → `work_item_locations` | 三级层级用 `parent_id` 表达并通过验收 |
+| `cave_workspace_bindings` → `work_item_locations`（位置信息迁移）；`lntn_subcaves` 保留为洞天层级绑定，不迁入 `work_items.parent_id`（见 `work-item-migration.md §2.1`） | 工作项位置在 `work_item_locations` 可查；三级洞天层级通过 `lntn_subcaves` 读路径对齐通过验收 |
 | `caves.excerpt` → `materials` + 受众 | 「私人宝地」「公共材料」在数据层可区分，读审计到位 |
 | `GET /work-items/:id/readiness` | 派工前单次点名；所有派工测试第一步必须是它 |
 

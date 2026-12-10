@@ -60,7 +60,7 @@ test('P2 v2 mirror: work_items and member_tasks have zero mapped-field differenc
       })
 
       const legacy = db.get<{
-        id: string; issuer_id: string; assignee_id: string; title: string; description: string;
+        id: string; issuer_id: string; assignee_id: string | null; title: string; description: string;
         status: string; revision: number; delivery_version: number; created_at: string; updated_at: string;
         cave_id: string | null;
       }>(`SELECT id,issuer_id,assignee_id,title,description,status,revision,delivery_version,created_at,updated_at,cave_id
