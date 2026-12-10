@@ -959,15 +959,56 @@ async fn work_tool(ipc: &Ipc, launch_id: &str, capability: &str, release: &str,
         }
     });
     let Some(session) = session else { return err("not_found", "原生会话尚未登记，请稍后重试") };
+    let start_location = if action == onex_core::ipc::WorkItemAction::Start {
+        let device = ipc.state.expected_device_id.read().unwrap().clone();
+        let device = device.or_else(|| ipc.state.conn.lock().unwrap().device_id.clone());
+        let Some(device) = device else { return err("unauthenticated", "当前设备身份尚未确认") };
+        let session_input = json!({"session_id":session});
+        let result = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return err("forbidden", "受管启动已结束"),
+            _ = ipc.shutdown.cancelled() => return err("forbidden", "设备连接已结束"),
+            response = tokio::time::timeout(std::time::Duration::from_secs(3),
+                crate::cave_progress::forward_session(origin, &token, release, &session,
+                    onex_core::ipc::SessionAction::Read, &session_input)) => match response {
+                        Ok(response) => response,
+                        Err(_) => return err("unavailable", "核对工作空间超时"),
+                    },
+        };
+        let detail = match result {
+            Ok((reqwest::StatusCode::OK, detail)) => detail,
+            Ok((reqwest::StatusCode::NOT_FOUND, _)) => {
+                return err("not_found", "当前会话没有已登记的工作空间");
+            }
+            Ok((reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN, _)) => {
+                return err("forbidden", "当前没有操作这件工作项的权限");
+            }
+            _ => return err("unavailable", "无法核对当前会话的工作空间"),
+        };
+        let Some(detail) = crate::cave_progress::session_receipt(
+            onex_core::ipc::SessionAction::Read, &session_input, &session, detail,
+        ) else {
+            return err("unavailable", "当前会话回执无效");
+        };
+        let Some(workspace) = detail["workspace_id"].as_str().filter(|id| !id.is_empty()) else {
+            return err("not_found", "当前会话没有已登记的工作空间");
+        };
+        Some((workspace.to_owned(), device))
+    } else {
+        None
+    };
+    let start_location = start_location.as_ref().map(|(workspace, device)| (workspace.as_str(), device.as_str()));
     let result = tokio::select! {
         biased;
         _ = stop.cancelled() => return err("forbidden", "受管启动已结束"),
         _ = ipc.shutdown.cancelled() => return err("forbidden", "设备连接已结束"),
-        response = crate::cave_progress::forward_work(origin, &token, release, &session, action, &input) => response,
+        response = crate::cave_progress::forward_work(origin, &token, release, &session, action, &input,
+            start_location.map(|(workspace, _)| workspace)) => response,
     };
     match result {
-        Ok((reqwest::StatusCode::OK | reqwest::StatusCode::CREATED, detail))
-            if crate::cave_progress::work_receipt(action, &input, &detail) =>
+        Ok((status, detail))
+            if crate::cave_progress::work_status_accepted(action, status)
+                && crate::cave_progress::work_receipt(action, &input, &detail, start_location) =>
         {
             json!({"ok": true, "work": detail})
         }
