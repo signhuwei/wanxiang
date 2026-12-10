@@ -198,28 +198,36 @@ test('materials separate the private stash from shared material and audit every 
       sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_m',?,'member','2026-01-01','2026-01-01')", [worker.id]);
     });
     const privateNote = await f.call('materials', 201, f.owner, { kind: 'note', cave_id: 'cav_m', title: '我的宝地', content: '私人草稿' });
+    expect(privateNote.audiences).toEqual(['private']);
     // Private material: only the owner sees it, and a denied read looks missing.
-    expect((await f.call(`materials/${privateNote.id}`, 200, f.owner)).content).toBe('私人草稿');
+    expect(await f.call(`materials/${privateNote.id}`, 200, f.owner))
+      .toMatchObject({ content: '私人草稿', audiences: ['private'] });
     await f.call(`materials/${privateNote.id}`, 404, worker.token);
     await f.call('materials', 422, f.owner, { kind: 'note', title: 'T', content: 'x', audience: 'everyone' });
 
     const shared = await f.call('materials', 201, f.owner, { kind: 'note', title: '公共材料', content: '共享内容',
       cave_id: 'cav_m', audience: 'cave_members' });
-    expect((await f.call(`materials/${shared.id}?purpose=readiness`, 200, worker.token)).content).toBe('共享内容');
+    expect(shared.audiences).toEqual(['cave_members']);
+    expect(await f.call(`materials/${shared.id}?purpose=readiness`, 200, worker.token))
+      .toMatchObject({ content: '共享内容', audiences: ['cave_members'] });
     await f.call(`materials/${shared.id}`, 404, stranger.token);
 
     const explicit = await f.call('materials', 201, f.owner, { kind: 'note', title: '定向材料', content: '只给陌生人',
       cave_id: 'cav_m', audience: 'explicit', readers: [stranger.id] });
+    expect(explicit.audiences).toEqual(['explicit']);
     await f.call(`materials/${explicit.id}`, 404, worker.token);
-    expect((await f.call(`materials/${explicit.id}`, 200, stranger.token)).content).toBe('只给陌生人');
+    expect(await f.call(`materials/${explicit.id}`, 200, stranger.token))
+      .toMatchObject({ content: '只给陌生人', audiences: ['explicit'] });
+    const listed = await f.call('materials', 200, f.owner);
+    expect(listed.items.map((material: { id: string; audiences: string[] }) => [material.id, material.audiences]))
+      .toEqual(expect.arrayContaining([[privateNote.id, ['private']], [shared.id, ['cave_members']], [explicit.id, ['explicit']]]));
     await f.call('materials', 422, f.owner, { kind: 'note', title: 'T', content: 'x', cave_id: 'cav_m',
       audience: 'explicit', readers: [] });
 
     const audits = f.db().all<{ actor: string }>(`SELECT actor FROM audit WHERE action='material.read' ORDER BY at,rowid`);
-    expect(audits.map(row => row.actor)).toEqual([f.ownerId, worker.id, stranger.id].sort((a, b) => {
-      const order = [f.ownerId, worker.id, stranger.id];
-      return order.indexOf(a) - order.indexOf(b);
-    }));
+    // Three audited reads: private note (owner), shared via readiness (worker),
+    // explicit material (stranger). Denied reads leave no audit row.
+    expect(audits.map(row => row.actor)).toEqual([f.ownerId, worker.id, stranger.id]);
     // Readiness reports the cave's material inventory.
     const item = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id, cave_id: 'cav_m', title: 'T' });
     expect((await f.call(`${base}/${item.id}/readiness`, 200, f.owner)).materials)
@@ -245,7 +253,7 @@ test('materials separate the private stash from shared material and audit every 
     // The owner can publish a private stash item and later narrow it again;
     // readers are replaced with the audience on the same revision.
     const published = await f.call(`materials/${privateNote.id}`, 200, f.owner, { revision: 1, audience: 'cave_members' }, undefined, 'PATCH');
-    expect(published).toMatchObject({ revision: 2, title: '我的宝地', content: '私人草稿' });
+    expect(published).toMatchObject({ revision: 2, title: '我的宝地', content: '私人草稿', audiences: ['cave_members'] });
     expect((await f.call(`materials/${privateNote.id}`, 200, worker.token)).content).toBe('私人草稿');
     await f.call(`materials/${privateNote.id}`, 409, f.owner, { revision: 1, title: '过期修订' }, undefined, 'PATCH');
     await f.call(`materials/${privateNote.id}`, 403, worker.token, { revision: 2, title: '越权修改' }, undefined, 'PATCH');
