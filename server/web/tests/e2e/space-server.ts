@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { withBrowserFixture } from './browser-fixture'
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url))
-const serverCommit = '5e6c3dd'
+const serverCommit = '74ebee4'
 type App = Awaited<ReturnType<typeof import('../../../src/server').createServer>>
 type Member = Awaited<ReturnType<typeof import('../../../test/member-work-fixture').seedWorkMember>>
 

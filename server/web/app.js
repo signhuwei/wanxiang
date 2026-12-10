@@ -30,6 +30,7 @@ import { groupsPage } from './groups.js'
 import { bindTokenLoginTrigger, renderLogin, tenantChoiceList } from './login.js'
 import { renderMembersPage } from './members.js'
 import { memberWorkHome } from './caves.js'
+import { materialDetailPage } from './material-detail.js'
 import { clearCaveDrafts } from './cave-draft.js'
 import { releasesPage } from './releases.js'
 import { serverReleasesPage } from './server-releases.js'
@@ -394,6 +395,12 @@ function route() {
       if (session?.token === restored.token && !location.hash.startsWith('#/register-tenant') &&
           (changed || ['#/tenant/audit', '#/account/password'].includes(location.hash))) route()
     })
+  }
+
+  const materialMatch = pageHash.match(/^#\/materials\/([^/]+)$/)
+  if (materialMatch) {
+    void materialDetailPage(ws, api, lifecycle.signal, decodeURIComponent(materialMatch[1]))
+    return
   }
 
   if (hash === '#/account/tokens') {
