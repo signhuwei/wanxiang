@@ -18,6 +18,14 @@ export async function materialDetailPage(host, api, signal, materialId) {
       el('h1', null, material.title || '材料详情'),
       el('p', 'muted', `修订 ${material.revision} · ${formatDateTime(material.created_at)}`),
     )
+    if (Array.isArray(material.audiences) && material.audiences.length) {
+      const labels = { private: '仅本人', cave_members: '洞天成员', explicit: '指定接收人' }
+      const text = material.audiences.map(a => labels[a] ?? a).join('、')
+      const audience = el('p', 'muted')
+      audience.dataset.materialAudiences = material.audiences.join(',')
+      audience.textContent = '可见范围：' + text
+      detail.appendChild(audience)
+    }
     const body = el('article', 'material-content', material.content ?? '（无正文）')
     body.dataset.materialContent = 'true'
     detail.appendChild(body)
