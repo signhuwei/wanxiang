@@ -115,9 +115,11 @@ export function createV2MemberWorkItem(store: Store, opts: ManagementOptions, sq
   const legacyId = 'task_' + id.slice(3);
   sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,cave_id,title,body,status,revision,create_key_hash,create_fingerprint,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,'draft',1,?,?,?,?)`, [id, user, 'member', assignee, cave, title, description, keyHash, fingerprint, stamp, stamp]);
-  sql.run(`INSERT INTO member_tasks(id,issuer_id,assignee_id,title,description,status,revision,delivery_version,created_at,updated_at,cave_id)
-    VALUES(?,?,?,?,?,'assigned',1,0,?,?,?)`, [legacyId, user, assignee, title, description, stamp, stamp, cave]);
-  const command_id = outbox(sql, id, 'work_item.created', { work_item_id: id, member_task_id: legacyId }, stamp);
+  if (assignee !== user) {
+    sql.run(`INSERT INTO member_tasks(id,issuer_id,assignee_id,title,description,status,revision,delivery_version,created_at,updated_at,cave_id)
+      VALUES(?,?,?,?,?,'assigned',1,0,?,?,?)`, [legacyId, user, assignee, title, description, stamp, stamp, cave]);
+  }
+  const command_id = outbox(sql, id, 'work_item.created', { work_item_id: id, ...(assignee !== user && { member_task_id: legacyId }) }, stamp);
   return { id, command_id, status: 201 };
 }
 
@@ -150,6 +152,9 @@ export function mirrorMemberTaskReceipt(sql: Transaction, taskId: string, versio
 
 export function mirrorWorkItemToLegacy(sql: Transaction, item: { id: string; owner_id: string; executor_id: string | null; title: string; body: string; status: string; revision: number; created_at: string; updated_at: string; cave_id: string | null }, at: string) {
   if (!item.executor_id) migrationRestricted();
+  // member_tasks cannot represent a self-directed L1 item; keep the V2 row and
+  // outbox authoritative for that case instead of violating its legacy CHECK.
+  if (item.executor_id === item.owner_id) return outbox(sql, item.id, 'work_item.compatibility', { work_item_id: item.id, revision: item.revision }, at);
   const legacyId = item.id.startsWith('wi_') ? 'task_' + item.id.slice('wi_'.length) : item.id;
   const existing = sql.get<LegacyTask>('SELECT * FROM member_tasks WHERE id=?', [legacyId]);
   const deliveryVersion = sql.get<{ version: number }>('SELECT coalesce(max(version),0) AS version FROM work_item_deliveries WHERE work_item_id=?', [item.id])!.version;

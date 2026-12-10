@@ -4,6 +4,7 @@ import { lntnWorkflowTool, lntnWorkflowArtifact } from '../src/lntn/tooth';
 import { caveFlowFixture } from './cave-flow-fixture';
 import { cavePublisher } from './cave-package-fixture';
 import { connectDeviceSocket } from './routing-ws-fixture';
+import { setWorkItemWriteMode } from '../src/work-item-write';
 
 test('a managed agent creates, submits and starts its own work in the session workspace', async () => {
   const f = await caveFlowFixture();
@@ -24,13 +25,14 @@ test('a managed agent creates, submits and starts its own work in the session wo
         payload: { agent: 'codex', workspace: { root_hash: 'd'.repeat(64), name: 'project' } } }] });
       expect(await edge.nextOf('events_ack')).toMatchObject({ ack_seq: 1 });
       const workspace = (await f.call('observe/workspaces', 200, owner.token)).items[0].id;
-      const action = (path: string, status: number, body: object) =>
-        f.call('edge/work-items' + path, status, device.device_token, body);
+      const action = (path: string, status: number, body: object, key?: string | null) =>
+        f.call('edge/work-items' + path, status, device.device_token, body, key === undefined ? randomUUID() : key);
 
       await action('', 404, { session_id: randomUUID(), release_id: skill.id, title: 'x' });
+      await f.store.tenant(f.tenantId).write(sql => setWorkItemWriteMode(sql, 'v2', owner.id, Date.now()));
       const key = randomUUID();
       const created = await action('', 201, { session_id: session, release_id: skill.id,
-        title: '整理发布说明', body: '按昨天讨论的口径', idempotency_key: key });
+        title: '整理发布说明', body: '按昨天讨论的口径', idempotency_key: key }, key);
       expect(created.id).toMatch(/^wi_/);
       expect(created).toMatchObject({ status: 'draft', revision: 1,
         owner_id: owner.id, executor_kind: 'member', executor_id: owner.id });
