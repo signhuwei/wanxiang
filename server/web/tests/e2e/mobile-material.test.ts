@@ -24,6 +24,15 @@ test('P4-C mobile materials lists audiences and opens a read-only detail at 402�
     const explicit = await api('/materials', 'POST', {
       kind: 'note', title: '移动指定材料', content: 'EXPLICIT_MOBILE_BODY', audience: 'explicit', readers: [member.id],
     }, 201, owner)
+    await app.store.tenant(member.tenant).write(sql => {
+      for (let index = 0; index < 23; index += 1) {
+        const id = `mat_mobile_padding_${String(index).padStart(2, '0')}`
+        sql.run(`INSERT INTO materials(id,cave_id,owner_id,kind,role,title,revision,sha256,content,created_at)
+          VALUES (?,NULL,?,'note','material',?,1,NULL,?,?)`,
+          [id, owner.id, '移动分页材料 ' + String(index).padStart(2, '0'), 'PADDING_BODY', '2000-01-01T00:00:00.000Z'])
+        sql.run("INSERT INTO material_audiences(material_id,audience) VALUES (?,'private')", [id])
+      }
+    })
 
     const ownerLogin = await fetch(new URL('/v1/auth/password-login', app.server.url), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -48,12 +57,17 @@ test('P4-C mobile materials lists audiences and opens a read-only detail at 402�
       await page.getByRole('link', { name: title, exact: true }).waitFor()
     }
     assert.ok(requests.some(url => url.pathname === '/v1/materials' && url.searchParams.get('limit') === '25'))
-    assert.equal(await page.locator('[data-material-id]').count(), 3)
+    assert.equal(await page.locator('[data-material-id]').count(), 25)
     for (const [audience, label] of [['private', '仅本人'], ['cave_members', '洞天成员'], ['explicit', '指定接收人']] as const) {
-      const chip = page.locator(`[data-material-audience="${audience}"]`)
+      const chip = page.locator(`[data-material-audience="${audience}"]`).first()
       await chip.waitFor()
       assert.match(await chip.innerText(), new RegExp(`${audience}.*${label}`))
     }
+    assert.ok(await page.getByRole('button', { name: '下一页', exact: true }).count() === 1)
+    await page.getByRole('button', { name: '下一页', exact: true }).click()
+    await page.getByText('移动私人材料', { exact: true }).waitFor({ state: 'detached' })
+    assert.equal(await page.getByText(/^移动分页材料 \d{2}$/, { exact: true }).count(), 1)
+    assert.ok(requests.some(url => url.pathname === '/v1/materials' && url.searchParams.get('cursor')))
     for (const button of await page.locator('button:not(:disabled)').all()) {
       const box = await button.boundingBox()
       if (box) assert.ok(box.height >= 44, `touch target <44px: ${await button.innerText()}`)
@@ -62,7 +76,7 @@ test('P4-C mobile materials lists audiences and opens a read-only detail at 402�
 
     const detailResponse = page.waitForResponse(response =>
       response.request().method() === 'GET' && response.url().includes('/v1/materials/' + shared.id))
-    await page.getByRole('link', { name: '移动洞天材料', exact: true }).click()
+    await page.goto(origin + '/m#/materials/' + encodeURIComponent(shared.id))
     assert.equal((await detailResponse).status(), 200)
     await page.getByRole('heading', { name: '移动洞天材料', exact: true }).waitFor()
     await page.getByText('cave_members · 洞天成员', { exact: true }).waitFor()
