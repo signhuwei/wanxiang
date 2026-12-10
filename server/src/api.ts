@@ -47,8 +47,8 @@ function canonical(value: unknown): unknown {
   return value;
 }
 
-export function operation(c: Context, secret: string, now: number, scopeValue: string, params?: unknown, scopePath = c.req.path) {
-  const key = c.req.header('Idempotency-Key');
+export function operation(c: Context, secret: string, now: number, scopeValue: string, params?: unknown,
+  scopePath = c.req.path, key = c.req.header('Idempotency-Key'), replayStatus?: Result['status']) {
   if (key !== undefined && !/^[\x21-\x7e]{1,128}$/.test(key)) invalid('Idempotency-Key');
   const scope = hash(`${scopePath}:${scopeValue}`);
   const fingerprint = hmac(secret, ['request', canonical(params ?? null)]);
@@ -61,7 +61,7 @@ export function operation(c: Context, secret: string, now: number, scopeValue: s
       WHERE scope = ? AND key = ? AND expires_at > ?`, [scope, key, time]);
     if (!result) return;
     if (result.fingerprint !== fingerprint) throw new ApiError('conflict');
-    return response({ status: result.status, credential: result.credential, payload: result.payload_json ? JSON.parse(result.payload_json) : undefined },
+    return response({ status: replayStatus ?? result.status, credential: result.credential, payload: result.payload_json ? JSON.parse(result.payload_json) : undefined },
       result.nonce ? hmac(secret, ['credential', result.nonce]) : undefined);
   }
   function complete(sql: Transaction, result: Result, ttl = day) {
