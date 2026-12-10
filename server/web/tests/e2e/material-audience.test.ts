@@ -21,6 +21,7 @@ test('material detail UI renders shared content and clears it on private-materia
     const privateMaterial = await api('/materials', 'POST', {
       kind: 'note', title: '私人宝地材料', content: 'PRIVATE_MATERIAL_BODY', cave_id: caveId,
     }, 201, owner)
+    assert.deepEqual(privateMaterial.audiences, ['private'])
 
     const peerLogin = await fetch(new URL('/v1/auth/password-login', app.server.url), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -35,8 +36,12 @@ test('material detail UI renders shared content and clears it on private-materia
     const sharedResponse = page.waitForResponse(response =>
       response.request().method() === 'GET' && response.url().includes('/v1/materials/' + shared.id))
     await page.goto(origin + '/index.html#/materials/' + encodeURIComponent(shared.id))
-    assert.equal((await sharedResponse).status(), 200)
+    const sharedResult = await sharedResponse
+    assert.equal(sharedResult.status(), 200)
+    const sharedPayload = await sharedResult.json()
+    assert.deepEqual(sharedPayload.audiences, ['cave_members'])
     await page.getByRole('heading', { name: '洞天共享材料' }).waitFor()
+    await page.getByText('可见范围：洞天成员', { exact: true }).waitFor()
     await page.getByText('SHARED_MATERIAL_BODY', { exact: true }).waitFor()
 
     const deniedResponse = page.waitForResponse(response =>
@@ -72,9 +77,18 @@ test('material audiences deny unauthorized detail reads without audit or mutatio
     const privateMaterial = await create({})
     const caveMaterial = await create({ cave_id: caveId, audience: 'cave_members' })
     const explicitMaterial = await create({ audience: 'explicit', readers: [explicit.id] })
-    assert.equal((await api(`/materials/${privateMaterial.id}`, 'GET', undefined, 200, owner)).content, '不应向未授权用户返回')
-    assert.equal((await api(`/materials/${caveMaterial.id}`, 'GET', undefined, 200, peer)).content, '不应向未授权用户返回')
-    assert.equal((await api(`/materials/${explicitMaterial.id}`, 'GET', undefined, 200, explicit)).content, '不应向未授权用户返回')
+    assert.deepEqual(privateMaterial.audiences, ['private'])
+    assert.deepEqual(caveMaterial.audiences, ['cave_members'])
+    assert.deepEqual(explicitMaterial.audiences, ['explicit'])
+    const ownerRead = await api(`/materials/${privateMaterial.id}`, 'GET', undefined, 200, owner)
+    assert.equal(ownerRead.content, '不应向未授权用户返回')
+    assert.deepEqual(ownerRead.audiences, ['private'])
+    const memberRead = await api(`/materials/${caveMaterial.id}`, 'GET', undefined, 200, peer)
+    assert.equal(memberRead.content, '不应向未授权用户返回')
+    assert.deepEqual(memberRead.audiences, ['cave_members'])
+    const explicitRead = await api(`/materials/${explicitMaterial.id}`, 'GET', undefined, 200, explicit)
+    assert.equal(explicitRead.content, '不应向未授权用户返回')
+    assert.deepEqual(explicitRead.audiences, ['explicit'])
 
     const db = app.store.tenant(member.tenant)
     const materials = [privateMaterial, caveMaterial, explicitMaterial]
