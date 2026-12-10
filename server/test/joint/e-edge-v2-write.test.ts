@@ -10,7 +10,15 @@ import { connectDeviceSocket } from '../routing-ws-fixture'
 const rootHash = 'e'.repeat(64)
 const sessionId = 'ses_edge_v2_write'
 
-test('S4 × E3 fixture: device Bearer, managed workspace, V2 mode and create replay are ready', async () => {
+type WorkItemResponse = {
+  id: string
+  status: string
+  revision: number
+  location: { workspace_id: string; device_id: string; source: string } | null
+  launch?: { work_item_id: string; workspace_id: string; device_id: string }
+}
+
+test('S4 × E3: Edge create, submit and start mirror V2 writes and replay the same work item', async () => {
   const f = await caveFlowFixture()
   let edge: ReturnType<typeof connectDeviceSocket> | undefined
   try {
@@ -29,39 +37,106 @@ test('S4 × E3 fixture: device Bearer, managed workspace, V2 mode and create rep
       payload: { agent: 'codex', workspace: { root_hash: rootHash, name: 'V2 write fixture' } },
     }] })
     expect(await edge.nextOf('events_ack')).toMatchObject({ ack_seq: 1 })
-    const workspace = (await f.call('observe/workspaces', 200, owner.token)).items[0]
-    expect(workspace).toMatchObject({ device_id: device.device_id })
+    const workspaces = (await f.call('observe/workspaces', 200, owner.token)).items
+    expect(workspaces).toHaveLength(1)
+    expect(workspaces[0].device_id).toBe(device.device_id)
+    const workspaceId = workspaces[0].id as string
 
     const db = f.store.tenant(f.tenantId)
     await db.write(sql => setWorkItemWriteMode(sql, 'v2', owner.id, Date.now()))
     expect(workItemWriteMode(db)).toBe('v2')
 
-    const createBody = {
-      session_id: sessionId, release_id: skill.id, title: 'V2 Edge fixture item',
-      body: 'exercise device-authenticated creation and idempotent replay', idempotency_key: 'edge-v2-fixture-key',
+    const session = { session_id: sessionId, release_id: skill.id }
+    const title = 'V2 Edge fixture item'
+    const body = 'exercise device-authenticated creation and idempotent replay'
+    async function post(path: string, key: string, payload: object, expectedStatus: number) {
+      const response = await fetch(new URL('/v1/edge/work-items' + path, f.url), {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${device.device_token}`,
+          'content-type': 'application/json',
+          'Idempotency-Key': key,
+        },
+        body: JSON.stringify({ ...session, ...payload }),
+      })
+      const result = await response.json() as WorkItemResponse
+      expect(response.status, `POST /v1/edge/work-items${path} ${JSON.stringify(result)}`).toBe(expectedStatus)
+      return result
     }
-    const create = () => fetch(new URL('/v1/edge/work-items', f.url), {
-      method: 'POST',
-      headers: { authorization: `Bearer ${device.device_token}`, 'content-type': 'application/json' },
-      body: JSON.stringify(createBody),
-    })
-    const firstResponse = await create()
-    const first = await firstResponse.json() as { id: string; status: string; revision: number }
-    expect(firstResponse.status, JSON.stringify(first)).toBe(201)
-    expect(first.id).toMatch(/^wi_/)
-    expect(first).toMatchObject({ status: 'draft', revision: 1, owner_id: owner.id, executor_id: owner.id })
 
-    const replayResponse = await create()
-    const replay = await replayResponse.json() as { id: string }
-    expect(replayResponse.status, JSON.stringify(replay)).toBe(200)
-    expect(replay.id).toBe(first.id)
-    expect(db.get<{ n: number }>('SELECT count(*) AS n FROM work_items')?.n).toBe(1)
+    const input = { title, body }
+    const created = await post('', 'edge-v2-create', input, 201)
+    const workItemId = created.id
+    expect(workItemId).toMatch(/^wi_/)
+
+    function expectV2(item: WorkItemResponse, status: string, revision: number) {
+      expect(item).toMatchObject({ id: workItemId, status, revision })
+      expect(db.all(`SELECT id,owner_id,executor_kind,executor_id,title,body,status,revision
+        FROM work_items WHERE id=?`, [workItemId])).toEqual([{
+        id: workItemId, owner_id: owner.id, executor_kind: 'member', executor_id: owner.id,
+        title, body, status, revision,
+      }])
+      // member_tasks forbids self-assignment (assignee_id <> issuer_id). The V2 row
+      // remains authoritative for this Edge action; no invalid compatibility row is emitted.
+      expect(db.all('SELECT id FROM member_tasks WHERE id=?', ['task_' + workItemId.slice('wi_'.length)])).toEqual([])
+      expect(db.get<{ n: number }>('SELECT count(*) AS n FROM member_tasks')?.n).toBe(0)
+    }
+
+    function expectOutbox(expected: { kind: string; payload: Record<string, unknown> }[]) {
+      expect(db.all<{ kind: string; payload_json: string }>(`SELECT kind,payload_json FROM work_item_outbox
+        WHERE work_item_id=? ORDER BY rowid`, [workItemId]).map(row => ({
+        kind: row.kind, payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+      }))).toEqual(expected)
+    }
+
+    expectV2(created, 'draft', 1)
+    expectOutbox([{ kind: 'work_item.created', payload: { work_item_id: workItemId } }])
+    const createReplay = await post('', 'edge-v2-create', input, 200)
+    expect(createReplay.id, 'Idempotency-Key replay must return the same work_item_id').toBe(workItemId)
+    expectV2(createReplay, 'draft', 1)
+    expectOutbox([{ kind: 'work_item.created', payload: { work_item_id: workItemId } }])
+
+    const submitPath = `/${workItemId}/submit`
+    const submitted = await post(submitPath, 'edge-v2-submit', {}, 200)
+    expectV2(submitted, 'submitted', 2)
+    const submitOutbox = [
+      { kind: 'work_item.created', payload: { work_item_id: workItemId } },
+      { kind: 'work_item.compatibility', payload: { work_item_id: workItemId, revision: 2 } },
+    ]
+    expectOutbox(submitOutbox)
+    const submitReplay = await post(submitPath, 'edge-v2-submit', {}, 200)
+    expectV2(submitReplay, 'submitted', 2)
+    expectOutbox(submitOutbox)
+
+    const locations = () => db.all(`SELECT workspace_id,device_id,user_id,root_hash,released_at,evidence
+      FROM work_item_locations WHERE work_item_id=?`, [workItemId])
+    expect(locations()).toEqual([])
+
+    const startPath = `/${workItemId}/start`
+    const started = await post(startPath, 'edge-v2-start', {}, 200)
+    expectV2(started, 'running', 4)
+    const location = { workspace_id: workspaceId, device_id: device.device_id }
+    expect(started.location).toEqual({ ...location, source: 'managed_launch' })
+    expect(started.launch).toEqual({ ...location, work_item_id: workItemId })
+    const expectedLocations = [{ ...location, user_id: owner.id, root_hash: rootHash,
+      released_at: null, evidence: 'managed_launch' }]
+    expect(locations()).toEqual(expectedLocations)
+    expectOutbox([
+      ...submitOutbox,
+      { kind: 'work_item.compatibility', payload: { work_item_id: workItemId, revision: 4 } },
+    ])
+
+    const startReplay = await post(startPath, 'edge-v2-start', {}, 200)
+    expectV2(startReplay, 'running', 4)
+    expect(startReplay.location).toEqual(started.location)
+    expect(startReplay.launch).toEqual(started.launch)
+    expect(locations()).toEqual(expectedLocations)
+    expectOutbox([
+      ...submitOutbox,
+      { kind: 'work_item.compatibility', payload: { work_item_id: workItemId, revision: 4 } },
+    ])
   } finally {
     edge?.close()
     await f.close()
   }
 }, 20000)
-
-test.todo('S4 × E3: create in V2 mode atomically writes mapped member_tasks and replay by idempotency_key returns the same pair')
-test.todo('S4 × E3: submit mirrors work_items submitted/revision 2 to member_tasks assigned/revision 2')
-test.todo('S4 × E3: start mirrors running/revision 4 and returns the persisted active managed_launch location for this device and workspace')
