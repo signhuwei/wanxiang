@@ -41,6 +41,12 @@ export function parseQuotaEraserInput(value) {
   return { quotaMilli }
 }
 
+const MATERIAL_AUDIENCE_LABELS = { private: '仅本人', cave_members: '洞天成员', explicit: '指定接收人' }
+
+export function formatMaterialAudiences(audiences) {
+  return (audiences ?? []).map(audience => MATERIAL_AUDIENCE_LABELS[audience] ?? audience).join('、')
+}
+
 export function formatDateTime(rfc3339) {
   if (!rfc3339) return '—'
   const d = new Date(rfc3339)

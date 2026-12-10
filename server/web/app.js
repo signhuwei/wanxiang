@@ -31,6 +31,7 @@ import { bindTokenLoginTrigger, renderLogin, tenantChoiceList } from './login.js
 import { renderMembersPage } from './members.js'
 import { memberWorkHome } from './caves.js'
 import { materialDetailPage } from './material-detail.js'
+import { materialListPage } from './material-list.js'
 import { clearCaveDrafts } from './cave-draft.js'
 import { releasesPage } from './releases.js'
 import { serverReleasesPage } from './server-releases.js'
@@ -189,7 +190,7 @@ function renderTop(hash, signal) {
       const tenantLink = el('a', 'selected', '租户')
       tenantLink.href = tenantHome(session.role)
       domains.appendChild(tenantLink)
-      const pages = [['work','我的工作'], ['members','成员'], ['groups','分组'], ['contract','合约'], ['billing','橡皮'], ['observe','监察'], ['statistics','统计'], ['devices','设备']]
+      const pages = [['work','我的工作'], ['materials','材料'], ['members','成员'], ['groups','分组'], ['contract','合约'], ['billing','橡皮'], ['observe','监察'], ['statistics','统计'], ['devices','设备']]
       if (session.role === 'owner' || session.role === 'admin') pages.push(['profile','租户档案'])
       if (canReadAudit()) pages.push(['audit', '审计'])
       for (const [path, label] of pages) {
@@ -478,6 +479,7 @@ function route() {
       mountTabs(view, tabs, signal)
     }
     else if (pageHash === '#/tenant/work') void memberWorkHome(ws, api, session, signal, new URLSearchParams(parameters))
+    else if (pageHash === '#/tenant/materials') materialListPage(ws, api, signal, params)
     else if (hash === '#/tenant/devices') devicesPage(ws, api, lifecycle.signal, mockOn)
     else if (hash === '#/tenant/observe') {
       const view=el('div','policy-tabs-root');ws.append(view)
