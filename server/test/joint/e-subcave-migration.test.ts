@@ -94,11 +94,11 @@ test.skipIf(!migration061)(
           root_hash: hashes[0], claimed_at: stamp, released_at: stamp, evidence: 'manual' },
       ])
 
-      expect(db.query<{ n: number }>(`SELECT count(*) AS n FROM cave_workspace_bindings b
+      expect(db.query<{ n: number }, []>(`SELECT count(*) AS n FROM cave_workspace_bindings b
         JOIN work_items i ON i.cave_id=b.cave_id AND i.workspace_id=b.workspace_id
         JOIN work_item_locations l ON l.work_item_id=i.id AND l.workspace_id=b.workspace_id
         WHERE l.device_id=b.device_id AND l.user_id=b.user_id`).get()).toEqual({ n: 3 })
-      expect(db.query<{ n: number }>(`SELECT count(*) AS n FROM work_item_locations l
+      expect(db.query<{ n: number }, []>(`SELECT count(*) AS n FROM work_item_locations l
         LEFT JOIN work_items i ON i.id=l.work_item_id
         LEFT JOIN workspaces w ON w.id=l.workspace_id AND w.device_id=l.device_id AND w.user_id=l.user_id
         WHERE i.id IS NULL OR w.id IS NULL`).get()).toEqual({ n: 0 })
@@ -107,7 +107,7 @@ test.skipIf(!migration061)(
       // Migration is copy-only: old cave/workspace bindings remain unchanged.
       expect(db.query(`SELECT cave_id,user_id,workspace_id,device_id,created_at
         FROM cave_workspace_bindings ORDER BY cave_id`).all()).toEqual(bindingsBefore)
-      expect(db.query<{ n: number }>("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='cave_workspace_bindings'").get())
+      expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='cave_workspace_bindings'").get())
         .toEqual({ n: 1 })
     } finally { db.close() }
   },
