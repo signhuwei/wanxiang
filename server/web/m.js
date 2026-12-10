@@ -311,9 +311,72 @@ function sessionPage(page, loadPage, signal, spaceId, offset = 0) {
   return section
 }
 
+const materialAudienceLabels = { private: '仅本人', cave_members: '洞天成员', explicit: '指定接收人' }
+
+function materialAudienceChips(parent, audiences) {
+  const row = el('div', 'm-material-audiences')
+  row.setAttribute('aria-label', '可见范围')
+  const values = Array.isArray(audiences) ? audiences : []
+  if (!values.length) row.appendChild(el('span', 'm-muted', '未标注'))
+  for (const audience of values) {
+    const chip = el('span', 'm-chip m-material-audience', `${audience} · ${materialAudienceLabels[audience] || audience}`)
+    chip.dataset.materialAudience = audience
+    row.appendChild(chip)
+  }
+  parent.appendChild(row)
+}
+
+function materialList(page, loadPage, signal) {
+  const section = el('section')
+  section.dataset.materialList = 'true'
+  section.appendChild(el('h2', null, '材料'))
+  const items = Array.isArray(page?.items) ? page.items : []
+  if (!items.length) section.appendChild(el('p', 'm-empty', '暂无材料。'))
+  for (const material of items) {
+    const card = el('article', 'm-card')
+    card.dataset.materialId = material.id || ''
+    const title = routeLink(material.title || material.id || '未命名材料', '#/materials/' + encodeURIComponent(material.id))
+    title.classList.add('m-material-link')
+    const heading = el('h3')
+    heading.appendChild(title)
+    card.append(heading,
+      el('p', 'm-muted', '类型：' + (material.kind || '未知')))
+    materialAudienceChips(card, material.audiences)
+    section.appendChild(card)
+  }
+  addNextPage(section, page?.next_cursor, loadPage,
+    next => materialList(next, loadPage, signal), signal)
+  return section
+}
+
+function materialDetail(material) {
+  const card = el('section', 'm-card')
+  card.dataset.materialDetail = material.id || ''
+  card.append(
+    el('h2', null, material.title || '材料详情'),
+    el('p', 'm-muted', '类型：' + (material.kind || '未知')),
+  )
+  materialAudienceChips(card, material.audiences)
+  const content = String(material.content ?? '')
+  const summary = content.length > 280 ? content.slice(0, 280) + '…' : content
+  const body = el('p', 'm-material-summary', summary || '（无正文）')
+  body.dataset.materialContent = 'true'
+  card.append(el('h3', null, '正文摘要'), body)
+  return card
+}
+
+function materialError(error) {
+  const notFound = error?.status === 404
+  const notice = el('p', 'm-error', notFound ? '材料不存在或无权访问' : errorText(error))
+  notice.setAttribute('role', 'alert')
+  notice.dataset.materialError = notFound ? 'not-found' : 'load-failed'
+  return notice
+}
+
 async function render() {
   if (!session) return renderLogin()
   const [route, query] = location.hash.slice(1).split('?')
+  const materialMatch = route.match(/^\/materials(?:\/([^/]+))?$/)
   if (approvalId !== null) {
     approvalView?.abort()
     approvalView = new AbortController()
@@ -327,6 +390,24 @@ async function render() {
   const listController = new AbortController()
   approvalView?.abort()
   approvalView = listController
+  if (materialMatch) {
+    const materialId = materialMatch[1] ? decodeURIComponent(materialMatch[1]) : null
+    const { signal } = listController
+    const navigation = topBar(reload, materialId ? routeLink('全部材料', '#/materials') : routeLink('随身确认', '#/'))
+    try {
+      if (materialId) {
+        const material = await api.get('/materials/' + encodeURIComponent(materialId), { signal })
+        if (!signal.aborted) shell([navigation, materialDetail(material)])
+      } else {
+        const loadMaterials = cursor => api.get('/materials', { params: { limit: 25, cursor }, signal })
+        const page = await loadMaterials(null)
+        if (!signal.aborted) shell([navigation, materialList(page, loadMaterials, signal)])
+      }
+    } catch (error) {
+      if (!signal.aborted) shell([navigation, materialError(error)])
+    }
+    return
+  }
   if (route === '/sessions') {
     const spaceId = new URLSearchParams(query).get('space_id')
     const { signal } = listController
