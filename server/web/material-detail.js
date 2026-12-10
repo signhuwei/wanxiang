@@ -1,4 +1,4 @@
-import { formatDateTime } from './format.js'
+import { formatDateTime, formatMaterialAudiences } from './format.js'
 
 function el(tag, className, text) {
   const node = document.createElement(tag)
@@ -19,11 +19,9 @@ export async function materialDetailPage(host, api, signal, materialId) {
       el('p', 'muted', `修订 ${material.revision} · ${formatDateTime(material.created_at)}`),
     )
     if (Array.isArray(material.audiences) && material.audiences.length) {
-      const labels = { private: '仅本人', cave_members: '洞天成员', explicit: '指定接收人' }
-      const text = material.audiences.map(a => labels[a] ?? a).join('、')
       const audience = el('p', 'muted')
       audience.dataset.materialAudiences = material.audiences.join(',')
-      audience.textContent = '可见范围：' + text
+      audience.textContent = '可见范围：' + formatMaterialAudiences(material.audiences)
       detail.appendChild(audience)
     }
     const body = el('article', 'material-content', material.content ?? '（无正文）')

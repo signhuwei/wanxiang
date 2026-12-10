@@ -207,7 +207,11 @@ export function createLedger(host, {
   function renderPager() {
     prevBtn.disabled = loading || !pager.canPrev()
     nextBtn.disabled = loading || !pager.canNext()
-    const labels = [[pageInfo, '第 ' + (pager.page + 1) + ' 页'], [totalEl, '共 ' + total + ' 条'], [countEl, total ? total + ' 条' : '']]
+    const labels = [
+      [pageInfo, '第 ' + (pager.page + 1) + ' 页'],
+      [totalEl, total === null ? '' : '共 ' + total + ' 条'],
+      [countEl, total ? total + ' 条' : ''],
+    ]
     for (const [node, text] of labels) if (node.textContent !== text) node.textContent = text
   }
 
@@ -261,7 +265,7 @@ export function createLedger(host, {
       }
       loadError = null
       items = data.items || []
-      total = data.total ?? items.length
+      total = data.total === undefined ? items.length : data.total
       pager.applyResult(data.next_cursor ?? null)
       if (background) {
         loading = false

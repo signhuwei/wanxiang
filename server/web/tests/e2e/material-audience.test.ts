@@ -57,6 +57,92 @@ test('material detail UI renders shared content and clears it on private-materia
   })
 }, 45_000)
 
+test('material management page filters audiences, stash and project memory views', async () => {
+  await withSpaceBrowser(async ({ app, member, page, origin, owner, api }) => {
+    const caveId = 'cav_' + ulid()
+    const stamp = new Date().toISOString()
+    await app.store.tenant(member.tenant).write(sql => {
+      sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at)
+        VALUES (?,?,?,'discussion',1,?,?)`, [caveId, owner.id, '材料列表洞天', stamp, stamp])
+      sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES (?,?,'creator',?,?)",
+        [caveId, owner.id, stamp, stamp])
+    })
+    const privateMaterial = await api('/materials', 'POST', {
+      kind: 'note', title: '列表私人宝地', content: 'PRIVATE_LIST_BODY',
+    }, 201, owner)
+    const caveMaterial = await api('/materials', 'POST', {
+      kind: 'note', title: '列表公共材料', content: 'SHARED_LIST_BODY', cave_id: caveId, audience: 'cave_members',
+    }, 201, owner)
+    const memoryMaterial = await api('/materials', 'POST', {
+      kind: 'note', role: 'memory', title: '列表项目记忆', content: 'MEMORY_LIST_BODY', cave_id: caveId,
+    }, 201, owner)
+    const explicitMaterial = await api('/materials', 'POST', {
+      kind: 'note', title: '列表指定材料', content: 'EXPLICIT_LIST_BODY', audience: 'explicit', readers: [member.id],
+    }, 201, owner)
+    const explicitMemory = await api('/materials', 'POST', {
+      kind: 'note', role: 'memory', title: '列表指定记忆', content: 'EXPLICIT_MEMORY_LIST_BODY',
+      cave_id: caveId, audience: 'explicit', readers: [member.id],
+    }, 201, owner)
+    assert.deepEqual(privateMaterial.audiences, ['private'])
+    assert.deepEqual(caveMaterial.audiences, ['cave_members'])
+    assert.deepEqual(memoryMaterial.audiences, ['cave_members'])
+    assert.deepEqual(explicitMaterial.audiences, ['explicit'])
+    assert.deepEqual(explicitMemory.audiences, ['explicit'])
+
+    const login = await fetch(new URL('/v1/auth/password-login', app.server.url), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant: owner.tenant, username: owner.username, password: owner.password, kind: 'web' }),
+    })
+    assert.equal(login.status, 200)
+    const { token } = await login.json() as { token: string }
+    const me = await fetch(new URL('/v1/me', app.server.url), { headers: { Authorization: 'Bearer ' + token } }).then(response => response.json())
+    await page.addInitScript(session => localStorage.setItem('onex.session', JSON.stringify(session)), { ...me, token })
+    await page.goto(origin + '/index.html#/tenant/materials')
+    await page.getByRole('heading', { name: '材料' }).waitFor()
+    await page.getByText('列表私人宝地', { exact: true }).waitFor()
+    await page.getByText('列表公共材料', { exact: true }).waitFor()
+    await page.getByText('列表项目记忆', { exact: true }).waitFor()
+    await page.getByText('列表指定材料', { exact: true }).waitFor()
+    await page.getByText('列表指定记忆', { exact: true }).waitFor()
+    assert.ok(await page.getByText('仅本人', { exact: true }).count() >= 1)
+    assert.ok(await page.getByText('洞天成员', { exact: true }).count() >= 2)
+    assert.ok(await page.getByText('指定接收人', { exact: true }).count() >= 2)
+
+    const view = page.getByLabel('视图')
+    const audience = page.getByLabel('受众')
+    await view.selectOption('stash')
+    await page.getByText('列表私人宝地', { exact: true }).waitFor()
+    assert.equal(await page.getByText('列表公共材料', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('列表项目记忆', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('列表指定材料', { exact: true }).count(), 0)
+
+    await view.selectOption('memory')
+    await page.getByText('列表项目记忆', { exact: true }).waitFor()
+    assert.equal(await page.getByText('列表私人宝地', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('列表公共材料', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('列表指定记忆', { exact: true }).count(), 0)
+
+    await view.selectOption('all')
+    await audience.selectOption('private')
+    await page.getByText('列表私人宝地', { exact: true }).waitFor()
+    assert.equal(await page.getByText('列表公共材料', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('列表项目记忆', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('列表指定材料', { exact: true }).count(), 0)
+
+    await audience.selectOption('cave_members')
+    await page.getByText('列表公共材料', { exact: true }).waitFor()
+    await page.getByText('列表项目记忆', { exact: true }).waitFor()
+    assert.equal(await page.getByText('列表私人宝地', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('列表指定材料', { exact: true }).count(), 0)
+
+    await audience.selectOption('explicit')
+    await page.getByText('列表指定材料', { exact: true }).waitFor()
+    await page.getByText('列表指定记忆', { exact: true }).waitFor()
+    assert.equal(await page.getByText('列表私人宝地', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('列表公共材料', { exact: true }).count(), 0)
+  })
+}, 45_000)
+
 test('material audiences deny unauthorized detail reads without audit or mutation', async () => {
   await withSpaceBrowser(async ({ app, member, peer, tenantId, tenantOwner, owner, api }) => {
     const [{ tenantId: _tenant, ...explicit }, { tenantId: _other, ...outside }] = await Promise.all(['material-explicit', 'material-outsider'].map(username =>
