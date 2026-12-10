@@ -135,15 +135,35 @@ pub(crate) fn work_input(action: WorkItemAction, arguments: &Value) -> Option<Va
     Some(input)
 }
 
+fn work_idempotency_key(action: WorkItemAction, session: &str, input: &Value) -> Option<String> {
+    let (action, identity) = match action {
+        WorkItemAction::Create => ("lntn_work_create", input),
+        WorkItemAction::Submit => ("lntn_work_submit", input.get("work_item_id")?),
+        WorkItemAction::Start => ("lntn_work_start", input.get("work_item_id")?),
+    };
+    let digest = Sha256::digest(serde_json::to_vec(&(action, session, identity)).ok()?);
+    Some(format!("edge:{digest:x}"))
+}
+
 pub(crate) async fn forward_work(origin: &str, token: &str, release: &str, session: &str,
-    action: WorkItemAction, input: &Value) -> anyhow::Result<(reqwest::StatusCode, Value)> {
+    action: WorkItemAction, input: &Value, workspace_id: Option<&str>) -> anyhow::Result<(reqwest::StatusCode, Value)> {
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
+    tool_response(work_request(&client, origin, token, release, session, action, input, workspace_id)?).await
+}
+
+fn work_request(
+    client: &reqwest::Client,
+    origin: &str,
+    token: &str,
+    release: &str,
+    session: &str,
+    action: WorkItemAction,
+    input: &Value,
+    workspace_id: Option<&str>,
+) -> anyhow::Result<reqwest::RequestBuilder> {
     let mut args = json!({"session_id":session,"release_id":release});
     let endpoint = match action {
         WorkItemAction::Create => {
-            // The signed tool has no retry argument. Identical drafts from the same
-            // native session use the same key, even after an MCP restart or a lost reply.
-            let key = Sha256::digest(serde_json::to_vec(&("lntn_work_create", session, input))?);
-            args["idempotency_key"] = json!(format!("edge:{key:x}"));
             for key in ["title", "body", "cave_id"] {
                 if let Some(value) = input.get(key) {
                     args[key] = value.clone();
@@ -152,13 +172,38 @@ pub(crate) async fn forward_work(origin: &str, token: &str, release: &str, sessi
             "work-items".to_owned()
         }
         WorkItemAction::Submit => format!("work-items/{}/submit", input["work_item_id"].as_str().unwrap_or("")),
-        WorkItemAction::Start => format!("work-items/{}/start", input["work_item_id"].as_str().unwrap_or("")),
+        WorkItemAction::Start => {
+            let workspace_id = workspace_id.filter(|id| !id.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("missing managed session workspace"))?;
+            args["workspace_id"] = json!(workspace_id);
+            format!("work-items/{}/start", input["work_item_id"].as_str().unwrap_or(""))
+        }
     };
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
-    tool_response(client.post(format!("{origin}/v1/edge/{endpoint}")).bearer_auth(token).json(&args)).await
+    let key = work_idempotency_key(action, session, input)
+        .ok_or_else(|| anyhow::anyhow!("unable to build work-item idempotency key"))?;
+    if action == WorkItemAction::Create {
+        // Retain the body field until all managed Server versions read the header.
+        args["idempotency_key"] = json!(key);
+    }
+    Ok(client.post(format!("{origin}/v1/edge/{endpoint}"))
+        .bearer_auth(token)
+        .header("Idempotency-Key", key)
+        .json(&args))
 }
 
-pub(crate) fn work_receipt(action: WorkItemAction, input: &Value, detail: &Value) -> bool {
+pub(crate) fn work_status_accepted(action: WorkItemAction, status: reqwest::StatusCode) -> bool {
+    match action {
+        WorkItemAction::Create => matches!(status, reqwest::StatusCode::OK | reqwest::StatusCode::CREATED),
+        WorkItemAction::Submit | WorkItemAction::Start => status == reqwest::StatusCode::OK,
+    }
+}
+
+pub(crate) fn work_receipt(
+    action: WorkItemAction,
+    input: &Value,
+    detail: &Value,
+    start_location: Option<(&str, &str)>,
+) -> bool {
     let Some(id) = detail["id"].as_str().filter(|id| work_id(id)) else {
         return false;
     };
@@ -171,16 +216,16 @@ pub(crate) fn work_receipt(action: WorkItemAction, input: &Value, detail: &Value
     match action {
         WorkItemAction::Create => detail["status"].is_string(),
         WorkItemAction::Submit => matches!(detail["status"].as_str(), Some("submitted" | "running")),
-        WorkItemAction::Start => {
+        WorkItemAction::Start => start_location.is_some_and(|(workspace_id, device_id)| {
             let launch = &detail["launch"];
             let location = &detail["location"];
             detail["status"] == "running"
                 && launch["work_item_id"] == id
-                && location["workspace_id"].is_string()
-                && location["device_id"].is_string()
-                && launch["workspace_id"] == location["workspace_id"]
-                && launch["device_id"] == location["device_id"]
-        }
+                && launch["workspace_id"] == workspace_id
+                && launch["device_id"] == device_id
+                && location["workspace_id"] == workspace_id
+                && location["device_id"] == device_id
+        }),
     }
 }
 
@@ -449,13 +494,72 @@ mod tests {
     fn work_receipts_are_bound_to_the_requested_item_and_owner() {
         let id = "wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y2";
         let base = |status| json!({"id":id,"owner_id":"usr_a","executor_id":"usr_a","status":status});
-        assert!(work_receipt(WorkItemAction::Create, &json!({}), &base("draft")));
-        assert!(work_receipt(WorkItemAction::Submit, &json!({"work_item_id":id}), &base("submitted")));
-        let started = json!({"id":id,"owner_id":"usr_a","executor_id":"usr_a","status":"running",
+        let input = json!({"work_item_id":id});
+        assert!(work_receipt(WorkItemAction::Create, &json!({}), &base("draft"), None));
+        assert!(work_receipt(WorkItemAction::Submit, &input, &base("submitted"), None));
+        assert!(work_receipt(WorkItemAction::Submit, &input, &base("running"), None));
+
+        let mut started = json!({"id":id,"owner_id":"usr_a","executor_id":"usr_a","status":"running",
             "location":{"workspace_id":"wsp_a","device_id":"dev_a"},
             "launch":{"work_item_id":id,"workspace_id":"wsp_a","device_id":"dev_a"}});
-        assert!(work_receipt(WorkItemAction::Start, &json!({"work_item_id":id}), &started));
-        assert!(!work_receipt(WorkItemAction::Start, &json!({"work_item_id":id}), &base("running")));
+        let expected = Some(("wsp_a", "dev_a"));
+        assert!(work_receipt(WorkItemAction::Start, &input, &started, expected));
+        assert!(!work_receipt(WorkItemAction::Start, &input, &started, Some(("wsp_b", "dev_a"))));
+        assert!(!work_receipt(WorkItemAction::Start, &input, &started, Some(("wsp_a", "dev_b"))));
+        assert!(!work_receipt(WorkItemAction::Start, &input, &base("running"), expected));
+        started["location"]["workspace_id"] = json!("wsp_b");
+        assert!(!work_receipt(WorkItemAction::Start, &input, &started, expected));
+    }
+
+    #[test]
+    fn work_request_sends_header_key_and_create_compatibility_field() {
+        let client = reqwest::Client::new();
+        let create = work_request(&client, "https://example.test", "token", "release", "session-a",
+            WorkItemAction::Create, &json!({"title":"title","body":"body"}), None).unwrap().build().unwrap();
+        let create_key = create.headers().get("Idempotency-Key").unwrap().to_str().unwrap();
+        let create_body: Value = serde_json::from_slice(create.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(create_body["idempotency_key"], create_key);
+        assert_eq!(create_body["session_id"], "session-a");
+
+        let id = "wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y2";
+        for action in [WorkItemAction::Submit, WorkItemAction::Start] {
+            let workspace = (action == WorkItemAction::Start).then_some("wsp_a");
+            let request = work_request(&client, "https://example.test", "token", "release", "session-a",
+                action, &json!({"work_item_id":id}), workspace).unwrap().build().unwrap();
+            assert!(request.headers().contains_key("Idempotency-Key"));
+            let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body["session_id"], "session-a");
+            assert_eq!(body["release_id"], "release");
+            if action == WorkItemAction::Start {
+                assert_eq!(body["workspace_id"], "wsp_a");
+            } else {
+                assert!(body.get("workspace_id").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn work_action_idempotency_keys_are_stable_and_scoped() {
+        let id = "wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y2";
+        let create = json!({"title":"title","body":"body"});
+        let create_key = work_idempotency_key(WorkItemAction::Create, "session-a", &create).unwrap();
+        assert_eq!(create_key, work_idempotency_key(WorkItemAction::Create, "session-a", &create).unwrap());
+        assert_ne!(create_key, work_idempotency_key(WorkItemAction::Create, "session-b", &create).unwrap());
+
+        let start = json!({"work_item_id":id});
+        let start_key = work_idempotency_key(WorkItemAction::Start, "session-a", &start).unwrap();
+        assert_eq!(start_key, work_idempotency_key(WorkItemAction::Start, "session-a", &start).unwrap());
+        assert_ne!(start_key, work_idempotency_key(WorkItemAction::Submit, "session-a", &start).unwrap());
+        assert_ne!(start_key, work_idempotency_key(WorkItemAction::Start, "session-b", &start).unwrap());
+        let other_item = json!({"work_item_id":"wi_01J2Z0R5Q8M3N4P6T7V9W0X1Y3"});
+        assert_ne!(start_key, work_idempotency_key(WorkItemAction::Start, "session-a", &other_item).unwrap());
+        assert!(work_idempotency_key(WorkItemAction::Start, "session-a", &json!({})).is_none());
+        assert!(work_status_accepted(WorkItemAction::Create, reqwest::StatusCode::CREATED));
+        assert!(work_status_accepted(WorkItemAction::Create, reqwest::StatusCode::OK));
+        assert!(work_status_accepted(WorkItemAction::Submit, reqwest::StatusCode::OK));
+        assert!(!work_status_accepted(WorkItemAction::Submit, reqwest::StatusCode::CREATED));
+        assert!(work_status_accepted(WorkItemAction::Start, reqwest::StatusCode::OK));
+        assert!(!work_status_accepted(WorkItemAction::Start, reqwest::StatusCode::CREATED));
     }
 
     #[test]
