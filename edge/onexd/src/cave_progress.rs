@@ -137,8 +137,11 @@ pub(crate) fn work_input(action: WorkItemAction, arguments: &Value) -> Option<Va
 
 fn work_idempotency_key(action: WorkItemAction, session: &str, input: &Value) -> Option<String> {
     let (action, identity) = match action {
+        // Create: SHA-256(session + normalized input); 201 is first create, 200 is replay.
         WorkItemAction::Create => ("lntn_work_create", input),
+        // Submit: SHA-256(session + action + work_item_id); both first write and replay are 200.
         WorkItemAction::Submit => ("lntn_work_submit", input.get("work_item_id")?),
+        // Start: SHA-256(session + action + work_item_id); both first start and replay are 200.
         WorkItemAction::Start => ("lntn_work_start", input.get("work_item_id")?),
     };
     let digest = Sha256::digest(serde_json::to_vec(&(action, session, identity)).ok()?);
