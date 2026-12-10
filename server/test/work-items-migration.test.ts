@@ -98,7 +98,7 @@ test('cave workspace bindings become released location evidence of their work it
   } finally { db.close(); }
 });
 
-test('migration 061 backfills later cave bindings and freezes lntn_subcaves', () => {
+test('migration 061 backfills later cave bindings and protects lntn_subcaves after v2 cutover', () => {
   const db = new Database(':memory:');
   const dir = join(import.meta.dir, '../migrations/tenant');
   const run = (file: string) => db.transaction(() => db.exec(readFileSync(join(dir, file), 'utf8')))();
@@ -132,21 +132,31 @@ test('migration 061 backfills later cave bindings and freezes lntn_subcaves', ()
     db.exec(`INSERT INTO cave_workspace_bindings(cave_id,user_id,workspace_id,device_id,created_at)
       VALUES('cav_child','owner','wsp_1','dev_1','2026-01-04')`);
     run('061_subcave_parent.sql');
-    expect(db.query(`SELECT work_item_id,workspace_id,claimed_at,released_at,evidence FROM work_item_locations
+    expect(db.query(`SELECT workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence FROM work_item_locations
       WHERE work_item_id='wi_late' ORDER BY workspace_id,claimed_at`).all()).toEqual([
-      { work_item_id: 'wi_late', workspace_id: 'wsp_1', claimed_at: '2026-01-04', released_at: '2026-01-04', evidence: 'manual' },
-      { work_item_id: 'wi_late', workspace_id: 'wsp_2', claimed_at: '2026-01-03', released_at: '2026-01-03', evidence: 'manual' },
-      { work_item_id: 'wi_late', workspace_id: 'wsp_2', claimed_at: '2026-01-05', released_at: null, evidence: 'managed_launch' },
+      { workspace_id: 'wsp_1', device_id: 'dev_1', user_id: 'owner', root_hash: 'e'.repeat(64),
+        claimed_at: '2026-01-04', released_at: '2026-01-04', evidence: 'manual' },
+      { workspace_id: 'wsp_2', device_id: 'dev_1', user_id: 'owner', root_hash: 'f'.repeat(64),
+        claimed_at: '2026-01-03', released_at: '2026-01-03', evidence: 'manual' },
+      { workspace_id: 'wsp_2', device_id: 'dev_1', user_id: 'owner', root_hash: 'f'.repeat(64),
+        claimed_at: '2026-01-05', released_at: null, evidence: 'managed_launch' },
     ]);
     expect(db.query("SELECT parent_id FROM work_items WHERE id='wi_late'").get()).toEqual({ parent_id: null });
     expect(db.query('SELECT count(*) AS n FROM lntn_subcaves').get()).toEqual({ n: 1 });
-    // lntn_subcaves stays writable after 061: gngn nested-workflow path still writes it.
-    // Freeze happens in a later migration once gngn is migrated off lntn_subcaves.
+    // Legacy mode is the rollout default so the current GNGN writer remains
+    // compatible; v2 freezes writes while preserving the old read model.
     db.exec(`INSERT INTO lntn_subcaves(cave_id,parent_cave_id,parent_workspace_id,workspace_id,device_id,user_id,
       parent_directory_id,child_name,child_root_hash,directory_id,created_at)
       VALUES('cav_parent','cav_child','wsp_2','wsp_1','dev_1','owner','${'c'.repeat(64)}','reverse',
         '${'e'.repeat(64)}','${'d'.repeat(64)}','2026-01-05')`);
     expect(db.query('SELECT count(*) AS n FROM lntn_subcaves').get()).toEqual({ n: 2 });
+    db.exec("UPDATE work_item_read_mode SET mode='v2' WHERE id=1");
+    expect(() => db.exec(`INSERT INTO lntn_subcaves(cave_id,parent_cave_id,parent_workspace_id,workspace_id,device_id,user_id,
+      parent_directory_id,child_name,child_root_hash,directory_id,created_at)
+      VALUES('cav_parent','cav_child','wsp_2','wsp_1','dev_1','owner','${'c'.repeat(64)}','blocked',
+        '${'e'.repeat(64)}','${'d'.repeat(64)}','2026-01-06')`)).toThrow(/lntn_subcaves_read_only/);
+    expect(() => db.exec("UPDATE lntn_subcaves SET child_name='renamed' WHERE cave_id='cav_child'")).toThrow(/lntn_subcaves_read_only/);
+    expect(() => db.exec("DELETE FROM lntn_subcaves WHERE cave_id='cav_child'")).toThrow(/lntn_subcaves_read_only/);
     expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
   } finally { db.close(); }
 });
