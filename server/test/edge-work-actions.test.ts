@@ -89,6 +89,24 @@ test('a managed agent creates, submits and starts its own work in the session wo
       await action('/' + created.id + '/start', 403,
         { session_id: session, release_id: skill.id, workspace_id: 'wsp_' + '0'.repeat(32) });
 
+      edge.send({ type: 'events', id: randomUUID(), batch: [{ seq: 2, session_id: session,
+        kind: 'session_end', at: new Date().toISOString(), payload: {} }] });
+      expect(await edge.nextOf('events_ack')).toMatchObject({ ack_seq: 2 });
+      const endedWrite = await fetch(new URL('/v1/edge/work-items/' + created.id + '/submit', f.url), {
+        method: 'POST', headers: { Authorization: 'Bearer ' + device.device_token,
+          'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+        body: JSON.stringify({ session_id: session, release_id: skill.id }),
+      });
+      expect(endedWrite.status).toBe(403);
+      const strangerDevice = await f.call('devices', 201, stranger.token,
+        { name: 'stranger-host', os: 'darwin', arch: 'arm64' });
+      const hiddenWrite = await fetch(new URL('/v1/edge/work-items/' + created.id + '/submit', f.url), {
+        method: 'POST', headers: { Authorization: 'Bearer ' + strangerDevice.device_token,
+          'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+        body: JSON.stringify({ session_id: session, release_id: skill.id }),
+      });
+      expect(hiddenWrite.status).toBe(404);
+
       // Another member cannot see or write the draft; a different release is refused.
       expect((await f.call('work-items/' + created.id, 404, stranger.token)).error).toBeDefined();
       await action('/' + created.id + '/submit', 403, { session_id: session, release_id: 'tool_' + '0'.repeat(26) });

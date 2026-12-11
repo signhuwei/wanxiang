@@ -17,9 +17,11 @@ export type ManagedSession = { agent: string; workspace_id: string };
  */
 export function authorizeManagedSession(store: Store, opts: ManagementOptions, sql: Pick<Transaction, 'get' | 'all'>,
   device: string, user: string, sessionId: string, releaseId: string): ManagedSession {
-  const session = sql.get<{ agent: string; workspace_id: string | null }>(`SELECT agent,workspace_id FROM agent_sessions
-    WHERE id=? AND device_id=? AND user_id=? AND ended_at IS NULL`, [sessionId, device, user]);
-  if (!session?.workspace_id) throw new ApiError('not_found');
+  const session = sql.get<{ agent: string; workspace_id: string | null; ended_at: string | null }>(`SELECT agent,workspace_id,ended_at FROM agent_sessions
+    WHERE id=? AND device_id=? AND user_id=?`, [sessionId, device, user]);
+  if (!session) throw new ApiError('not_found');
+  if (session.ended_at !== null) throw new ApiError('forbidden');
+  if (!session.workspace_id) throw new ApiError('not_found');
   const policy = readPolicyHot(sql, user);
   if (!policy || !JSON.parse(policy.tool_release_ids_json).includes(releaseId)
     || !JSON.parse(policy.allowed_agents_json).includes(session.agent)) throw new ApiError('forbidden');
