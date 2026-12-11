@@ -116,7 +116,14 @@ export function requestRouteLease(store: Store, inputs: RoutingProjectionInputs,
     const active = sql.get<LeaseRow>("SELECT * FROM leases WHERE device_id = ? AND status = 'active'", [deviceId]);
     if (active) {
       const linked = reaffirmable(ctx, sql, active);
-      if (!linked) throw new ApiError('forbidden', { reason: 'lease_settlement_required', lease_id: active.id });
+      const head = linked && appliedHead(sql, deviceId, userId);
+      // Once a newer applied projection exists, the old lease may finish its
+      // in-flight work but must not admit another request. Its renewal is the
+      // atomic handoff point that settles the old reservation before issuing a
+      // successor bound to the new head.
+      if (!linked || !head || head.config_revision !== linked.config_revision || head.projection_id !== linked.projection_id) {
+        throw new ApiError('forbidden', { reason: 'lease_settlement_required', lease_id: active.id });
+      }
       return routeLeaseFrame(sql, active, linked);
     }
     const gate = gateNewLease(ctx, sql);

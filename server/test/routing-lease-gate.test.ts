@@ -205,6 +205,45 @@ test('renewal settles once by the original terms; the successor binds the applie
   expect(await edge.call(renew({ lease_id: 'lse_missing' }, 0))).toMatchObject({ ok: false, error: { code: 'not_found' } });
 });
 
+test('an applied successor projection refuses new work on the old lease and renews atomically onto its head', async () => {
+  const { f, edge } = await appliedSetup();
+  // Give the plan a per-model cap so the handoff also exercises model reservation release/reallocation.
+  await f.service().store.system.write(sql => sql.run(
+    "UPDATE commerce_plans SET terms_json=json_set(terms_json, '$.model_budgets', json(?)) WHERE id=?",
+    [JSON.stringify([{ model_id: 'mdl_m', monthly_milli: 260 }]), f.planId]));
+  const first = await edge.call(leaseRequest());
+  expect(first.model_budgets).toEqual({ mdl_m: 250 });
+  expect(f.live().get('SELECT reserved,used FROM commerce_model_allocations WHERE lease_id=? AND model_id=?', [first.lease_id, 'mdl_m']))
+    .toEqual({ reserved: 250, used: 0 });
+
+  await poolHead8(f);
+  await f.service().projection!.project(f.tenantId, 'dev_lin');
+  const next = await edge.nextOf('config');
+  expect(next.revision).toBe(92);
+  expect(await edge.request(applied('ca92_handoff', 92, next.route_pool.projection_id))).toMatchObject({ ok: true });
+
+  // Old in-flight work may finish against its original lease, but a new request
+  // cannot be admitted on it after the successor view is applied.
+  expect(await edge.call(leaseRequest())).toMatchObject(refused('lease_settlement_required', { lease_id: first.lease_id }));
+  expect(f.live().get('SELECT status FROM leases WHERE id=?', [first.lease_id])).toEqual({ status: 'active' });
+  expect(reserves(f)).toBe(1);
+
+  const handoff = renew(first, 10);
+  const successor = await edge.call(handoff);
+  expect(successor).toMatchObject({ type: 'lease', settled_lease_id: first.lease_id, config_revision: 92,
+    projection_id: next.route_pool.projection_id, seq: 2 });
+  expect(successor.model_budgets).toEqual({ mdl_m: 250 });
+  expect(ledger(f, first.lease_id)).toEqual({ settle: 10, release: first.budget_milli - 10 });
+  expect(f.live().get('SELECT status,used_milli FROM leases WHERE id=?', [first.lease_id])).toEqual({ status: 'settled', used_milli: 10 });
+  expect(f.live().get('SELECT reserved,used FROM commerce_model_allocations WHERE lease_id=? AND model_id=?', [first.lease_id, 'mdl_m']))
+    .toEqual({ reserved: 250, used: 10 });
+  expect(f.live().get('SELECT status FROM leases WHERE id=?', [successor.lease_id])).toEqual({ status: 'active' });
+  expect(f.live().get('SELECT reserved,used FROM commerce_model_allocations WHERE lease_id=? AND model_id=?', [successor.lease_id, 'mdl_m']))
+    .toEqual({ reserved: 250, used: 0 });
+  expect(reserves(f)).toBe(2);
+  expect(f.live().get<{ n: number }>("SELECT count(*) n FROM leases WHERE device_id='dev_lin' AND status='active'")!.n).toBe(1);
+});
+
 test('a lost successor reply replays as successor_lease_unavailable with the still-pending successor', async () => {
   const { f, edge } = await appliedSetup();
   const first = await edge.call(leaseRequest());
