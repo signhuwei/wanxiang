@@ -7,21 +7,16 @@ import { lntnWorkflowArtifact, lntnWorkflowTool } from '../../src/lntn/tooth'
 import { setWorkItemWriteMode, workItemWriteMode } from '../../src/work-item-write'
 import { connectDeviceSocket } from '../routing-ws-fixture'
 
-const rootHash = 'e'.repeat(64)
-const sessionId = 'ses_edge_v2_write'
-
 type WorkItemResponse = {
   id: string
   status: string
   revision: number
   location: { workspace_id: string; device_id: string; source: string } | null
   launch?: { work_item_id: string; workspace_id: string; device_id: string }
-  error?: { detail?: { reason?: string; active_location?: { workspace_id: string; device_id: string } } }
 }
 
-test('S4 × E3: Edge create, submit and start mirror V2 writes and replay the same work item', async () => {
+test('S4 × E3 / F1: Edge V2 writes, concurrent start conflict and winner replay', async () => {
   const f = await caveFlowFixture()
-  let edge: ReturnType<typeof connectDeviceSocket> | undefined
   try {
     const owner = await f.member('edge-v2-write', f.tenantId)
     const { platformToken } = await f.enable()
@@ -29,37 +24,52 @@ test('S4 × E3: Edge create, submit and start mirror V2 writes and replay the sa
     const skill = await publisher.publish(lntnWorkflowTool, lntnWorkflowArtifact)
     await publisher.sign([skill.id], ['codex'])
 
-    const device = await f.call('devices', 201, owner.token,
-      { name: 'edge-v2-write', os: 'darwin', arch: 'arm64' })
-    edge = connectDeviceSocket(f.url.href.replace(/^http:/, 'ws:') + 'v1/edge/ws', device.device_token)
-    await edge.hello({ os: 'darwin', arch: 'arm64' })
-    edge.send({ type: 'events', id: randomUUID(), batch: [{
-      seq: 1, session_id: sessionId, kind: 'session_start', at: new Date().toISOString(),
-      payload: { agent: 'codex', workspace: { root_hash: rootHash, name: 'V2 write fixture' } },
-    }] })
-    expect(await edge.nextOf('events_ack')).toMatchObject({ ack_seq: 1 })
-    const workspaces = (await f.call('observe/workspaces', 200, owner.token)).items
-    expect(workspaces).toHaveLength(1)
-    expect(workspaces[0].device_id).toBe(device.device_id)
-    const workspaceId = workspaces[0].id as string
-
     const db = f.store.tenant(f.tenantId)
+    async function registerSession(name: string, rootHash: string) {
+      const device = await f.call('devices', 201, owner.token,
+        { name, os: 'darwin', arch: 'arm64' }) as { device_id: string; device_token: string }
+      const sessionId = randomUUID()
+      const edge = connectDeviceSocket(f.url.href.replace(/^http:/, 'ws:') + 'v1/edge/ws', device.device_token)
+      try {
+        await edge.hello({ os: 'darwin', arch: 'arm64' })
+        edge.send({ type: 'events', id: randomUUID(), batch: [{
+          seq: 1, session_id: sessionId, kind: 'session_start', at: new Date().toISOString(),
+          payload: { agent: 'codex', workspace: { root_hash: rootHash, name } },
+        }] })
+        expect(await edge.nextOf('events_ack')).toMatchObject({ ack_seq: 1 })
+        const workspace = db.get<{ workspace_id: string }>(`SELECT workspace_id FROM agent_sessions
+          WHERE id=? AND device_id=? AND user_id=? AND ended_at IS NULL`, [sessionId, device.device_id, owner.id])
+        const workspaceId = workspace?.workspace_id
+        if (!workspaceId) throw new Error(`Missing workspace for ${name}`)
+        return { device, sessionId, workspaceId, rootHash }
+      } finally {
+        edge.close()
+      }
+    }
+
+    const first = await registerSession('edge-v2-primary', 'e'.repeat(64))
+    const second = await registerSession('edge-v2-secondary', 'd'.repeat(64))
+    expect(second.device.device_id).not.toBe(first.device.device_id)
+    expect(second.workspaceId).not.toBe(first.workspaceId)
+
     await db.write(sql => setWorkItemWriteMode(sql, 'v2', owner.id, Date.now()))
     expect(workItemWriteMode(db)).toBe('v2')
 
-    const session = { session_id: sessionId, release_id: skill.id }
     const title = 'V2 Edge fixture item'
     const body = 'exercise device-authenticated creation and idempotent replay'
-    async function post(path: string, key: string, payload: object, expectedStatus: number) {
-      const response = await fetch(new URL('/v1/edge/work-items' + path, f.url), {
+    async function request(path: string, key: string, payload: object, host: typeof first) {
+      return fetch(new URL('/v1/edge/work-items' + path, f.url), {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${device.device_token}`,
+          authorization: `Bearer ${host.device.device_token}`,
           'content-type': 'application/json',
           'Idempotency-Key': key,
         },
-        body: JSON.stringify({ ...session, ...payload }),
+        body: JSON.stringify({ session_id: host.sessionId, release_id: skill.id, ...payload }),
       })
+    }
+    async function post(path: string, key: string, payload: object, expectedStatus: number) {
+      const response = await request(path, key, payload, first)
       const result = await response.json() as WorkItemResponse
       expect(response.status, `POST /v1/edge/work-items${path} ${JSON.stringify(result)}`).toBe(expectedStatus)
       return result
@@ -114,41 +124,40 @@ test('S4 × E3: Edge create, submit and start mirror V2 writes and replay the sa
     expect(locations()).toEqual([])
 
     const startPath = `/${workItemId}/start`
-    const started = await post(startPath, 'edge-v2-start', {}, 200)
+    const start = (host: typeof first, key: string) => request(startPath, key, {}, host)
+    const results = await Promise.all([first, second].map(async (host, index) => {
+      const key = `edge-v2-start-${index}`
+      const response = await start(host, key)
+      return { host, key, status: response.status, body: await response.json() }
+    }))
+    expect(results.map(result => result.status).sort((a, b) => a - b), JSON.stringify(results.map(r => r.body)))
+      .toEqual([200, 409])
+    const winner = results.find(result => result.status === 200)!
+    const loser = results.find(result => result.status === 409)!
+    const started = winner.body as WorkItemResponse
     expectV2(started, 'running', 4)
-    const location = { workspace_id: workspaceId, device_id: device.device_id }
+    const location = { workspace_id: winner.host.workspaceId, device_id: winner.host.device.device_id }
     expect(started.location).toEqual({ ...location, source: 'managed_launch' })
     expect(started.launch).toEqual({ ...location, work_item_id: workItemId })
-    const expectedLocations = [{ ...location, user_id: owner.id, root_hash: rootHash,
+    expect(loser.body).toMatchObject({ error: { code: 'conflict', detail: {
+      reason: 'already_started', active_location: location,
+    } } })
+    const expectedLocations = [{ ...location, user_id: owner.id, root_hash: winner.host.rootHash,
       released_at: null, evidence: 'managed_launch' }]
-    expect(locations()).toEqual(expectedLocations)
-    expectOutbox([
+    const startOutbox = [
       ...submitOutbox,
       { kind: 'work_item.compatibility', payload: { work_item_id: workItemId, revision: 4 } },
-    ])
-
-    const startReplay = await post(startPath, 'edge-v2-start', {}, 200)
-    expect(startReplay.id, 'Idempotency-Key replay must retain work_item_id').toBe(workItemId)
-    expectV2(startReplay, 'running', 4)
-    expect(startReplay.location).toEqual(started.location)
-    expect(startReplay.launch).toEqual(started.launch)
+    ]
     expect(locations()).toEqual(expectedLocations)
-    expectOutbox([
-      ...submitOutbox,
-      { kind: 'work_item.compatibility', payload: { work_item_id: workItemId, revision: 4 } },
-    ])
+    expectOutbox(startOutbox)
 
-    expect(started.id, 'start response must carry work_item_id').toBe(workItemId)
+    const replay = await start(winner.host, winner.key)
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toEqual(started)
     expectV2(started, 'running', 4)
     expect(locations()).toEqual(expectedLocations)
-    expectOutbox([
-      ...submitOutbox,
-      { kind: 'work_item.compatibility', payload: { work_item_id: workItemId, revision: 4 } },
-    ])
+    expectOutbox(startOutbox)
   } finally {
-    edge?.close()
     await f.close()
   }
 }, 20000)
-
-test.todo('T8 concurrent start: two device Bearer requests yield one 200 running and one 409 already_started with active_location; winner replay returns the same work_item_id and location')
