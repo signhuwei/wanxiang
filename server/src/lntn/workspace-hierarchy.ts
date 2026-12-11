@@ -16,7 +16,11 @@ export function workspaceLevel(db: Pick<Transaction,'get'|'all'>, user:string, p
   // parent. Counts still describe direct sessions when the member opens a row.
   const cte = `WITH RECURSIVE direct AS (
       SELECT coalesce(workspace_id,'${unassigned}') AS id,session_count,last_active_at FROM (${groups})),
-    edges AS (SELECT link.workspace_id,link.parent_workspace_id ${visibleSubcaves}),
+    edges AS (
+      SELECT DISTINCT child_binding.workspace_id AS workspace_id, parent_binding.workspace_id AS parent_workspace_id
+      ${visibleSubcaves}
+      JOIN cave_workspace_bindings parent_binding ON parent_binding.cave_id=link.parent_cave_id AND parent_binding.user_id=parent.user_id
+      JOIN cave_workspace_bindings child_binding ON child_binding.cave_id=link.cave_id AND child_binding.user_id=child.user_id),
     path(id,last_active_at) AS (
       SELECT id,last_active_at FROM direct UNION
       SELECT e.parent_workspace_id,p.last_active_at FROM path p JOIN edges e ON e.workspace_id=p.id),
