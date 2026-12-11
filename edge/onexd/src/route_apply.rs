@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use crate::outbox::{Kind, Outbox};
 use crate::route_stage::AppliedIdentity;
 
-/// Versions 2–4 add isolated leases, measured receipts, and attempt identities.
-const SCHEMA_VERSION: i64 = 4;
+/// Versions 2–5 add isolated leases, measured receipts, attempt identities, and precharge rejections.
+const SCHEMA_VERSION: i64 = 5;
 
 /// 配置域：服务、租户、成员、设备。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -204,7 +204,16 @@ impl Store {
                  PRIMARY KEY(server_origin,tenant_id,user_id,device_id,attempt_id)
              );
              CREATE INDEX IF NOT EXISTS pool_runtime_attempts_request
-                 ON pool_runtime_attempts(server_origin,tenant_id,user_id,device_id,request_id);",
+                 ON pool_runtime_attempts(server_origin,tenant_id,user_id,device_id,request_id);
+             CREATE TABLE IF NOT EXISTS pool_runtime_precharge_rejections (
+                 server_origin TEXT NOT NULL, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL,
+                 request_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
+                 status_code INTEGER NOT NULL CHECK(status_code IN (402,403,429)),
+                 executed INTEGER NOT NULL CHECK(executed=0), charged INTEGER NOT NULL CHECK(charged=0),
+                 PRIMARY KEY(server_origin,tenant_id,user_id,device_id,attempt_id),
+                 FOREIGN KEY(server_origin,tenant_id,user_id,device_id,attempt_id)
+                     REFERENCES pool_runtime_attempts(server_origin,tenant_id,user_id,device_id,attempt_id)
+             );",
         )?;
         let version: Option<i64> =
             conn.query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0)).optional()?;
@@ -213,7 +222,7 @@ impl Store {
                 conn.execute("INSERT INTO meta (k, v) VALUES ('schema', ?1)", [SCHEMA_VERSION])?;
             }
             // Previous versions only need the additive tables defined above.
-            Some(1..=3) => {
+            Some(1..=4) => {
                 conn.execute("UPDATE meta SET v = ?1 WHERE k = 'schema'", [SCHEMA_VERSION])?;
             }
             Some(SCHEMA_VERSION) => {}
@@ -515,8 +524,8 @@ impl Store {
         )? == 1)
     }
 
-    /// Release a request slot only when the durable history proves that no attempt reached an upstream.
-    /// Keep the separate attempt records for review. This conditional delete is atomic with attempt writes.
+    /// Release a request slot only when durable history proves every attempt was not sent or contract-refused before execution.
+    /// Keep the separate attempt and rejection records for review. This conditional delete is atomic with attempt writes.
     pub(crate) fn release_unsent_route_request(&self, scope: &Scope, lease_id: &str, request_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let [origin, tenant, user, device] = scope_params(scope);
@@ -555,6 +564,36 @@ impl Store {
     pub fn record_connect_refusal(&self, scope: &Scope, attempt_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         Self::complete_attempt(&conn, scope, attempt_id, "connect_refused")
+    }
+
+    /// Persist a contract-verified precharge rejection and close this attempt as not sent.
+    /// Only 402/403/429 with an explicit `executed=false, charged=false` body may use this path.
+    pub fn record_precharge_rejection(
+        &self,
+        scope: &Scope,
+        request_id: &str,
+        attempt_id: &str,
+        status_code: u16,
+    ) -> Result<()> {
+        anyhow::ensure!(matches!(status_code, 402 | 403 | 429), "invalid precharge rejection status");
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let [origin, tenant, user, device] = scope_params(scope);
+        let updated = tx.execute(
+            "UPDATE pool_runtime_attempts SET outcome='connect_refused'
+             WHERE server_origin=?1 AND tenant_id=?2 AND user_id=?3 AND device_id=?4
+               AND request_id=?5 AND attempt_id=?6 AND outcome='started'",
+            params![origin, tenant, user, device, request_id, attempt_id],
+        )?;
+        anyhow::ensure!(updated == 1, "precharge rejection has no pending route attempt");
+        tx.execute(
+            "INSERT INTO pool_runtime_precharge_rejections
+             (server_origin,tenant_id,user_id,device_id,request_id,attempt_id,status_code,executed,charged)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,0,0)",
+            params![origin, tenant, user, device, request_id, attempt_id, status_code],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn complete_attempt(conn: &Connection, scope: &Scope, attempt_id: &str, outcome: &str) -> Result<()> {
