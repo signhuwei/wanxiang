@@ -16,6 +16,7 @@ type WorkItemResponse = {
   revision: number
   location: { workspace_id: string; device_id: string; source: string } | null
   launch?: { work_item_id: string; workspace_id: string; device_id: string }
+  error?: { detail?: { reason?: string; active_location?: { workspace_id: string; device_id: string } } }
 }
 
 test('S4 × E3: Edge create, submit and start mirror V2 writes and replay the same work item', async () => {
@@ -127,9 +128,18 @@ test('S4 × E3: Edge create, submit and start mirror V2 writes and replay the sa
     ])
 
     const startReplay = await post(startPath, 'edge-v2-start', {}, 200)
+    expect(startReplay.id, 'Idempotency-Key replay must retain work_item_id').toBe(workItemId)
     expectV2(startReplay, 'running', 4)
     expect(startReplay.location).toEqual(started.location)
     expect(startReplay.launch).toEqual(started.launch)
+    expect(locations()).toEqual(expectedLocations)
+    expectOutbox([
+      ...submitOutbox,
+      { kind: 'work_item.compatibility', payload: { work_item_id: workItemId, revision: 4 } },
+    ])
+
+    expect(started.id, 'start response must carry work_item_id').toBe(workItemId)
+    expectV2(started, 'running', 4)
     expect(locations()).toEqual(expectedLocations)
     expectOutbox([
       ...submitOutbox,
@@ -140,3 +150,5 @@ test('S4 × E3: Edge create, submit and start mirror V2 writes and replay the sa
     await f.close()
   }
 }, 20000)
+
+test.todo('T8 concurrent start: two device Bearer requests yield one 200 running and one 409 already_started with active_location; winner replay returns the same work_item_id and location')
