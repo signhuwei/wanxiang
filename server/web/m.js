@@ -293,9 +293,13 @@ function sessionPage(page, loadPage, signal, spaceId, offset = 0) {
       section.appendChild(group)
     }
     const card = el('article', 'm-card')
-    card.dataset.sessionId = item.id ?? item.session_id ?? ''
+    const sessionId = item.id ?? item.session_id
+    card.dataset.sessionId = sessionId ?? ''
     const head = el(spaceId ? 'h3' : 'h4')
-    head.append(agentLabel(item.agent), ' ', el('span', 'm-chip live', item.status))
+    const title = agentLabel(item.agent)
+    const query = spaceId ? '?' + new URLSearchParams({ space_id: spaceId }) : ''
+    head.append(sessionId ? routeLink(title, '#/sessions/' + encodeURIComponent(sessionId) + query) : title,
+      ' ', el('span', 'm-chip live', item.status))
     card.append(head,
       el('p', 'm-session-meta', '开始时间：' + formatDateTime(item.started_at)),
       el('p', 'm-session-meta', '最近活动：' + formatDateTime(item.last_active_at)),
@@ -373,6 +377,37 @@ function materialError(error) {
   return notice
 }
 
+const sessionMessageState = new Map()
+
+function sessionMessageDetail({ sessionId, messages }) {
+  const section = el('section')
+  section.dataset.sessionDetail = sessionId
+  const title = el('p', 'm-session-message', sessionId)
+  const list = el('section')
+  list.setAttribute('aria-label', '消息列表')
+  if (!messages.length) list.appendChild(el('p', 'm-empty', '暂无消息可显示。'))
+  for (const message of messages) {
+    const item = el('article', 'm-card')
+    item.append(
+      el('p', 'm-muted', formatDateTime(message.created_at)),
+      el('p', 'm-session-message', message.content),
+    )
+    list.appendChild(item)
+  }
+
+  const label = el('label', null, '消息内容')
+  const input = el('textarea')
+  input.name = 'content'
+  input.maxLength = 4096
+  label.appendChild(input)
+  const send = el('button', 'm-btn secondary', '发送')
+  send.type = 'button'
+  send.disabled = true
+  section.append(el('h2', null, '会话消息'), title, list, label, send,
+    el('p', 'm-muted', '消息服务尚未接通，暂不可发送。'))
+  return section
+}
+
 async function render() {
   if (!session) return renderLogin()
   const [route, query] = location.hash.slice(1).split('?')
@@ -405,6 +440,22 @@ async function render() {
       }
     } catch (error) {
       if (!signal.aborted) shell([navigation, materialError(error)])
+    }
+    return
+  }
+  const sessionMatch = route.match(/^\/sessions\/([^/]+)$/)
+  if (sessionMatch) {
+    const spaceId = new URLSearchParams(query).get('space_id')
+    const back = spaceId ? '#/sessions?' + new URLSearchParams({ space_id: spaceId }) : '#/sessions'
+    const navigation = routeLink('返回会话列表', back)
+    try {
+      const sessionId = decodeURIComponent(sessionMatch[1])
+      const state = sessionMessageState.get(sessionId) ?? { sessionId, messages: [] }
+      sessionMessageState.set(sessionId, state)
+      shell([navigation, sessionMessageDetail(state)])
+    } catch (error) {
+      if (!(error instanceof URIError)) throw error
+      shell([navigation, el('p', 'm-error', '无效的会话标识。')])
     }
     return
   }
