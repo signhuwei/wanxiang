@@ -1,4 +1,4 @@
-// 移动端只读确认页：列表只读，签收/打回/停止委派是仅有的人工写操作。
+// 移动端随身确认：任务、审批、会话和材料。
 import { createApi } from './api.js'
 import { createSessionStore } from './session.js'
 import { approvalPage } from './work-items.js'
@@ -40,11 +40,34 @@ function button(label, onClick, className) {
 }
 
 const key = () => crypto.randomUUID()
+const sessionMessageState = new Map()
+let lastMessageTimestamp = 0
+
+async function sessionMessageHash(value) {
+  const bytes = new TextEncoder().encode(value)
+  if (crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  }
+  // Non-security fingerprint for HTTP LAN deployments, where SubtleCrypto is unavailable.
+  let hash = 0xcbf29ce484222325n
+  for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n)
+  return hash.toString(16).padStart(16, '0')
+}
+
+async function newSessionMessageKey(sessionId, content) {
+  lastMessageTimestamp = Math.max(Date.now(), lastMessageTimestamp + 1)
+  const timestamp = lastMessageTimestamp
+  const hash = await sessionMessageHash(content)
+  const id = encodeURIComponent(sessionId)
+  const key = `sm:${id}:${timestamp}:${hash}`
+  return key.length <= 128 ? key : `sm@${(await sessionMessageHash(sessionId)).slice(0, 32)}:${timestamp}:${hash}`
+}
 
 function signOut(remote = true) {
   approvalView?.abort()
   const token = session?.token
-  approvalView?.abort()
+  sessionMessageState.clear()
   session = null
   pending = null
   store.clear()
@@ -377,34 +400,112 @@ function materialError(error) {
   return notice
 }
 
-const sessionMessageState = new Map()
-
-function sessionMessageDetail({ sessionId, messages }) {
+function sessionMessageDetail(sessionId, state, page, loadMessages, sendMessage, signal) {
+  let messages = [...page.items]
+  let cursor = page.next_cursor
   const section = el('section')
   section.dataset.sessionDetail = sessionId
-  const title = el('p', 'm-session-message', sessionId)
+  section.append(el('h2', null, '会话消息'), el('p', 'm-muted', sessionId))
+
   const list = el('section')
   list.setAttribute('aria-label', '消息列表')
-  if (!messages.length) list.appendChild(el('p', 'm-empty', '暂无消息可显示。'))
-  for (const message of messages) {
-    const item = el('article', 'm-card')
-    item.append(
-      el('p', 'm-muted', formatDateTime(message.created_at)),
-      el('p', 'm-session-message', message.content),
-    )
-    list.appendChild(item)
+  function renderMessages() {
+    list.replaceChildren()
+    if (!messages.length) list.appendChild(el('p', 'm-empty', '暂无消息。'))
+    for (const message of messages) {
+      const item = el('article', 'm-card')
+      item.dataset.messageId = message.id
+      item.append(
+        el('p', 'm-muted', formatDateTime(message.created_at)),
+        el('p', 'm-session-message', message.content),
+      )
+      list.appendChild(item)
+    }
   }
+  renderMessages()
 
+  const pageError = el('p', 'm-error')
+  pageError.setAttribute('role', 'alert')
+  const older = button('加载更早消息', async () => {
+    older.disabled = true
+    pageError.textContent = ''
+    try {
+      const next = await loadMessages(cursor)
+      if (signal.aborted) return
+      const seen = new Set(messages.map(message => message.id))
+      messages.push(...next.items.filter(message => !seen.has(message.id)))
+      cursor = next.next_cursor
+      older.hidden = !cursor
+      renderMessages()
+    } catch (error) {
+      if (!signal.aborted) pageError.textContent = errorText(error)
+    } finally {
+      older.disabled = signal.aborted
+    }
+  }, 'secondary')
+  older.hidden = !cursor
+
+  const form = el('form')
   const label = el('label', null, '消息内容')
   const input = el('textarea')
   input.name = 'content'
   input.maxLength = 4096
+  input.value = state.draft
   label.appendChild(input)
-  const send = el('button', 'm-btn secondary', '发送')
-  send.type = 'button'
-  send.disabled = true
-  section.append(el('h2', null, '会话消息'), title, list, label, send,
-    el('p', 'm-muted', '消息服务尚未接通，暂不可发送。'))
+  const send = el('button', 'm-btn', '发送')
+  send.type = 'submit'
+  send.disabled = !input.value.trim()
+  const notice = el('p', 'm-error')
+  notice.setAttribute('role', 'alert')
+  const receipt = el('p', 'm-session-message')
+  receipt.setAttribute('role', 'status')
+
+  input.addEventListener('input', () => {
+    state.draft = input.value
+    send.disabled = input.readOnly || !input.value.trim()
+    notice.textContent = ''
+    receipt.textContent = ''
+  })
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    const content = input.value
+    if (!content.trim() || input.readOnly || signal.aborted) return
+    input.readOnly = true
+    send.disabled = true
+    notice.textContent = ''
+    receipt.textContent = ''
+    try {
+      let idempotencyKey = state.pending.get(content)
+      if (!idempotencyKey) {
+        idempotencyKey = await newSessionMessageKey(sessionId, content)
+        if (signal.aborted) return
+        state.pending.set(content, idempotencyKey)
+      }
+      state.draft = content
+      const result = await sendMessage(content, idempotencyKey)
+      if (signal.aborted) return
+      const message = result?.message
+      if (!message?.id) throw new Error('未收到发送回执，请重试。')
+      state.pending.delete(content)
+      state.draft = ''
+      input.value = ''
+      messages = [message, ...messages.filter(item => item.id !== message.id)]
+      renderMessages()
+      receipt.textContent = `已发送，回执 ${message.id}`
+    } catch (error) {
+      if (signal.aborted) return
+      if (error.status === 409) notice.textContent = '消息发送冲突，请编辑内容后重试。'
+      else if (error.status === 403) notice.textContent = '只有会话所有者可以发送消息。'
+      else notice.textContent = errorText(error)
+    } finally {
+      input.readOnly = false
+      send.disabled = signal.aborted || !input.value.trim()
+    }
+  })
+
+  form.append(label, send, notice, receipt)
+  section.append(list, older, pageError, form)
   return section
 }
 
@@ -450,12 +551,18 @@ async function render() {
     const navigation = routeLink('返回会话列表', back)
     try {
       const sessionId = decodeURIComponent(sessionMatch[1])
-      const state = sessionMessageState.get(sessionId) ?? { sessionId, messages: [] }
+      const state = sessionMessageState.get(sessionId) ?? { draft: '', pending: new Map() }
       sessionMessageState.set(sessionId, state)
-      shell([navigation, sessionMessageDetail(state)])
+      const path = `/sessions/${encodeURIComponent(sessionId)}/messages`
+      const { signal } = listController
+      const loadMessages = cursor => api.get(path, { params: { limit: 25, cursor }, signal })
+      const sendMessage = (content, idempotencyKey) => api.post(path, { content }, { signal, idempotencyKey })
+      const page = await loadMessages(null)
+      if (!signal.aborted) shell([navigation, sessionMessageDetail(sessionId, state, page, loadMessages, sendMessage, signal)])
     } catch (error) {
-      if (!(error instanceof URIError)) throw error
-      shell([navigation, el('p', 'm-error', '无效的会话标识。')])
+      if (listController.signal.aborted) return
+      if (error instanceof URIError) shell([navigation, el('p', 'm-error', '无效的会话标识。')])
+      else shell([navigation, el('p', 'm-error', errorText(error))])
     }
     return
   }

@@ -7,12 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { withBrowserFixture } from './browser-fixture'
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url))
-const serverCommit = '74ebee4'
+const serverCommit = '1cae3f2'
 type App = Awaited<ReturnType<typeof import('../../../src/server').createServer>>
 type Member = Awaited<ReturnType<typeof import('../../../test/member-work-fixture').seedWorkMember>>
 
-// Pin the handoff Server revision so browser acceptance exercises the exact space,
-// approval, material-audience and session-stop routes under test.
+// Pin the handoff Server revision for space, approval, material-audience,
+// session-stop and Web session-message browser acceptance.
 export async function withSpaceServer(run: (app: App, member: Member, peer: Member, owner: Member, tenantId: string, tenantOwner: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'onex-space-http-'))
   try {
