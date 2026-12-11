@@ -45,6 +45,14 @@ fn blocked() -> Response {
     error(StatusCode::FORBIDDEN, "forbidden", "模型池和租约尚未通过设备确认。")
 }
 
+fn is_precharge_rejection(status: StatusCode, body: &Value) -> bool {
+    if !matches!(status, StatusCode::PAYMENT_REQUIRED | StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+        return false;
+    }
+    let refused = |value: &Value| value["executed"] == false && value["charged"] == false;
+    refused(body) || refused(&body["error"])
+}
+
 pub(crate) async fn responses(rt: Arc<Router>, headers: HeaderMap, body: Bytes) -> Response {
     let Some(mode) = rt.state.pool_execution() else { return blocked() };
     let Ok(Some(mut binding)) = rt.session_for(&headers) else {
@@ -154,6 +162,7 @@ pub(crate) async fn responses(rt: Arc<Router>, headers: HeaderMap, body: Bytes) 
     let total = Duration::from_millis(plan.pool.total_timeout_ms);
     let attempt_limit = Duration::from_millis(plan.pool.attempt_timeout_ms);
     let mut attempts = Vec::new();
+    let mut last_precharge_rejection = None;
     let mut result = None;
     let attempt_count = if binding.delegation.is_none() && (mode == PoolExecution::Isolated || runtime.is_some_and(|rules| rules.failover)) {
         plan.pool.max_attempts as usize
@@ -229,23 +238,45 @@ pub(crate) async fn responses(rt: Arc<Router>, headers: HeaderMap, body: Bytes) 
         }).await else {
             return error(StatusCode::GATEWAY_TIMEOUT, "upstream_error", "等待上游响应超时，送达情况待核对。");
         };
-        let outcome = match &response {
-            Ok(_) => "completed",
-            Err(cause) if refused_before_send(cause) => "connect_refused",
+        let response = match response {
+            Ok(response) => response,
+            Err(cause) if refused_before_send(&cause) => {
+                attempts.push(json!({"attempt_id": attempt_id, "deployment_id": route.deployment_id,
+                    "deployment_revision": route.deployment_revision, "outcome": "connect_refused"}));
+                if store.record_connect_refusal(&view.scope, &attempt_id).is_err() {
+                    return error(StatusCode::INTERNAL_SERVER_ERROR, "internal", "无法持久化连接拒绝。");
+                }
+                continue;
+            }
             Err(_) => return error(StatusCode::BAD_GATEWAY, "upstream_error", "上游送达情况待核对。"),
         };
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = match timeout_at(deadline, read_limited(response, 64 * 1024)).await {
+                Ok(Ok(bytes)) => serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                _ => Value::Null,
+            };
+            if !is_precharge_rejection(status, &body) {
+                return error(StatusCode::BAD_GATEWAY, "upstream_error", "上游拒绝原因待核对。");
+            }
+            if store.record_precharge_rejection(&view.scope, &request_id, &attempt_id, status.as_u16()).is_err() {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, "internal", "无法持久化扣费前拒绝。");
+            }
+            last_precharge_rejection = Some(status);
+            attempts.push(json!({"attempt_id": attempt_id, "deployment_id": route.deployment_id,
+                "deployment_revision": route.deployment_revision, "outcome": "connect_refused"}));
+            continue;
+        }
         attempts.push(json!({"attempt_id": attempt_id, "deployment_id": route.deployment_id,
-            "deployment_revision": route.deployment_revision, "outcome": outcome}));
-        if let Ok(response) = response {
-            result = Some((route, attempt_id, response, deadline));
-            break;
-        }
-        if store.record_connect_refusal(&view.scope, &attempt_id).is_err() {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal", "无法持久化连接拒绝。");
-        }
+            "deployment_revision": route.deployment_revision, "outcome": "completed"}));
+        result = Some((route, attempt_id, response, deadline));
+        break;
     }
     let Some((route, attempt_id, mut upstream, first_deadline)) = result else {
-        return error(StatusCode::BAD_GATEWAY, "upstream_error", "已签约渠道的连接均不可用。");
+        return match last_precharge_rejection {
+            Some(status) => error(status, "precharge_rejected", "上游在扣费前拒绝了本次请求。"),
+            None => error(StatusCode::BAD_GATEWAY, "upstream_error", "已签约渠道的连接均不可用。"),
+        };
     };
     if !upstream.status().is_success() {
         return error(StatusCode::BAD_GATEWAY, "upstream_error", "上游未返回已确认用量。");
@@ -473,6 +504,19 @@ mod tests {
     use crate::route_apply::{PoolLease, PoolLeaseState};
 
     #[test]
+    fn precharge_rejection_requires_status_and_both_explicit_false_flags() {
+        for status in [StatusCode::PAYMENT_REQUIRED, StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS] {
+            assert!(is_precharge_rejection(status, &json!({"executed":false,"charged":false})));
+            assert!(is_precharge_rejection(status, &json!({"error":{"executed":false,"charged":false}})));
+            assert!(!is_precharge_rejection(status, &json!({"executed":false,"charged":true})));
+            assert!(!is_precharge_rejection(status, &json!({"executed":true,"charged":false})));
+            assert!(!is_precharge_rejection(status, &json!({"executed":false})));
+        }
+        assert!(!is_precharge_rejection(StatusCode::BAD_GATEWAY, &json!({"executed":false,"charged":false})));
+        assert!(!is_precharge_rejection(StatusCode::INTERNAL_SERVER_ERROR, &json!({"error":{"executed":false,"charged":false}})));
+    }
+
+    #[test]
     fn first_response_requires_recognized_native_data() {
         assert!(!starts_response("response.keepalive", &json!({})));
         assert!(!starts_response("response.created", &json!({"response":{}})));
@@ -524,11 +568,26 @@ mod tests {
                 .is_err()
         );
 
+        let precharge = reserve("precharge_rejected").unwrap();
+        store.start_route_attempt(&scope, &lease.lease_id, "precharge_rejected", "attempt_d", "deployment_a", 1).unwrap();
+        store.record_precharge_rejection(&scope, "precharge_rejected", "attempt_d", 402).unwrap();
+        drop(precharge);
+        assert!(store.route_usage_for_lease(&scope, &lease.lease_id).unwrap().is_none());
+        let next_request = reserve("after_precharge_rejection").unwrap();
+        drop(next_request);
+
         let uncertain = reserve("possibly_sent").unwrap();
         store.start_route_attempt(&scope, &lease.lease_id, "possibly_sent", "attempt_c", "deployment_a", 1).unwrap();
         assert!(reserve("possibly_sent").is_none());
         drop(uncertain);
         assert!(reserve("another_request").is_none());
         assert!(store.route_usage_for_lease(&scope, &lease.lease_id).unwrap().is_some());
+
+        let rejection: (String, String, i64, i64, i64) = db.query_row(
+            "SELECT request_id,attempt_id,status_code,executed,charged FROM pool_runtime_precharge_rejections
+             WHERE request_id='precharge_rejected' AND attempt_id='attempt_d'",
+            [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+        ).unwrap();
+        assert_eq!(rejection, ("precharge_rejected".into(), "attempt_d".into(), 402, 0, 0));
     }
 }
