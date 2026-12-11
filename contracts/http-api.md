@@ -181,13 +181,21 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 
 创建回执区分客户端发生时间 `occurred_at` 和服务端首次确认时间 `created_at`。同成员同键同意图在重开数据库后仍返回原 ID 和当前可见详情，异意图返回 409。创建、中断重试和改模板均不会扩大对历史会话或其他成员文件的读取权限。停用发行或撤回签发后，洞天入口下线，洞天内写入与新执行按当期授权拒绝。既有核心工作空间、会话和独立任务继续沿用原权限。
 
+## 会话停止
+
+`POST /edge/sessions/:id/stop` 接受租户 Web Bearer 或设备 Bearer。调用者只能请求停止本人的会话，设备凭据还限于本设备。`PUT /edge/sessions/:id/status` 保留 `{status:"ended"}` 作为兼容输入，与 POST 走同一受理路径。
+
+首次受理写入 `stop_requested_at`，并返回 `status: "stop_requested"` 和 `ended_at: null`。重复受理不会再次写入审计或推进修订。有效期内重放 `Idempotency-Key` 返回原受理快照，查询当前状态请用 `/observe/sessions`。
+
+已请求停止的会话收到所属设备的有效 `session_end` 退出回执后才写入 `ended_at`。正常退出与非零退出分别记录为 `completed` 和 `failed`。桌面宿主仅确认进程退出时保留 `desktop_process_exited` 原因。`daemon_restart` 表示监视器丢失，将会话标记为 `disconnect_pending_verification`。Server 用现有的 `(device_id, seq)` 去重，并按生命周期序号防止旧回执结束已恢复的会话。停止接口返回的是 Server 持久化回执，当前接口没有按会话 ID 下发宿主停止指令。
+
 ## 监察
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/observe/people` | 人员台账：`session_count`、`cost_milli`（全部时间）、`month_cost_milli`（本月，Asia/Shanghai）、`last_active_at`、`last_agent`（最近会话的 Agent，无会话时为 null）、`quota_milli`、`month_used_milli`（个人配额口径，同 `/members`） |
 | GET | `/observe/workspaces` | 按可见会话聚合工作空间，返回通用分页。按 `last_active_at` 倒序、`id` 升序排列。 |
-| GET | `/observe/sessions` | 会话台账，按 `started_at` 倒序、`id` 升序。新增 `workspace_id`。保留主会话轮次 `turn_count`（排除子 Agent 和系统注入）、`event_count`、`cost_milli`、`pending_usage_count` 等摘要字段和原有动作。 |
+| GET | `/observe/sessions` | 会话台账，按 `started_at` 倒序、`id` 升序。新增 `workspace_id`、`stop_requested_at`、`end_reason`、`end_outcome`。保留主会话轮次 `turn_count`（排除子 Agent 和系统注入）、`event_count`、`cost_milli`、`pending_usage_count` 等摘要字段和原有动作。 |
 | GET | `/observe/sessions/:id/workspace-options` | 本人会话的可选目标空间。通用分页，按名称、ID 升序，`q` 搜索显示名称或 ID。 |
 | PUT | `/observe/sessions/:id/workspace` | 本人明确重归档。请求头 `Idempotency-Key`，JSON 请求体 `{workspace_id,revision}`。 |
 | GET | `/observe/sessions/:id/events` | `?after_seq=`，对话事件；每次读取写审计。只有会话对象的 `actions` 含 `read_content` 时才能调用；`read` 只表示能看摘要 |
@@ -203,7 +211,7 @@ Server 当前持续保存任务标题及说明、各版交付正文及退回理�
 | --- | --- |
 | `user_id`、`device_id`、`agent` | 精确匹配。Agent 取服务端托管 Agent 枚举。 |
 | `started_from`、`started_to` | 按会话开始时间查询，含下界、不含上界。接受 UTC 时间，如 `2026-12-03T00:00:00Z`，小数秒最多三位。 |
-| `status` | `active` 选取 `ended_at` 为空的会话，`ended` 选取有结束时间的会话。 |
+| `status` | `active` 选取未请求停止、未断连待核且无终态的会话；`stop_requested` 是已持久化停止请求、等待宿主回执；`disconnect_pending_verification` 是监视器重启但尚无宿主终态证据；`ended` 选取已写入终态时间的会话。终态 `end_outcome` 为 `completed`（正常退出）或 `failed`（运行失败），未知退出原因保留为 `ended`。 |
 | `workspace_id` | 指定 `wsp_` 加 32 位小写十六进制的空间 ID，或使用 `unassigned` 查看未关联会话。省略时包括全部可见会话。 |
 | `q` | 在会话 ID、Agent、模型的拼接文本中进行大小写不敏感的字面搜索，沿用原会话搜索口径。 |
 

@@ -7,6 +7,7 @@ import { deviceAllowed, reconcileUsage } from './billing';
 import { toolEvent } from './commerce-tools';
 import { usageAttribution } from './usage-attribution';
 import { int } from './management';
+import { hostEndOutcome } from './session-lifecycle';
 import type { Store, Transaction } from './store';
 
 export type IngestSummary = { type: 'session' | 'event' | 'usage' | 'cursor'; session_id?: string; user_id: string; seq: number; kind?: string };
@@ -108,8 +109,9 @@ export async function ingestEvents(store: Store, tenant: string, device: string,
           content_floor_seq = CASE WHEN content_purged_at IS NOT NULL THEN ? ELSE content_floor_seq END,
           content_floor_at = CASE WHEN content_purged_at IS NOT NULL
             THEN max(coalesce(content_floor_at, ''), coalesce(ended_at, '')) ELSE content_floor_at END,
-          ended_at = NULL, content_purged_at = NULL
-          WHERE id = ? AND ? > max(coalesce(started_seq, 0), coalesce(resumed_seq, 0), coalesce(ended_seq, 0))`,
+          stop_requested_at = CASE WHEN ended_at IS NOT NULL OR termination_unverified_seq IS NOT NULL THEN NULL ELSE stop_requested_at END,
+          ended_at = NULL, end_reason = NULL, end_outcome = NULL, termination_unverified_seq = NULL, content_purged_at = NULL
+          WHERE id = ? AND ? > max(coalesce(started_seq, 0), coalesce(resumed_seq, 0), coalesce(ended_seq, 0), coalesce(termination_unverified_seq, 0))`,
           [row.seq, row.seq, row.session, row.seq]).changes;
         if (!reopened) continue;
       } else if (row.kind === 'session_start') {
@@ -118,11 +120,27 @@ export async function ingestEvents(store: Store, tenant: string, device: string,
         sql.run(`UPDATE agent_sessions SET started_seq = ?, started_at = ?, agent = ?, agent_version = ?, model = ?
           WHERE id = ? AND (started_seq IS NULL OR started_seq < ?)`,
           [row.seq, row.at, info('agent', 'unknown'), info('agent_version', ''), info('model', null), row.session, row.seq]);
-        sql.run('UPDATE agent_sessions SET ended_at = NULL WHERE id = ? AND ended_seq < ?', [row.session, row.seq]);
+        sql.run(`UPDATE agent_sessions SET stop_requested_at = CASE WHEN ended_at IS NOT NULL THEN NULL ELSE stop_requested_at END,
+          ended_at=NULL, end_reason=NULL, end_outcome=NULL, termination_unverified_seq=NULL
+          WHERE id=? AND (ended_at IS NOT NULL AND ended_seq IS NOT NULL OR termination_unverified_seq IS NOT NULL)
+            AND ? > max(coalesce(ended_seq,0), coalesce(termination_unverified_seq,0), coalesce(resumed_seq,0)) AND started_seq=?`,
+          [row.session, row.seq, row.seq]);
       } else if (row.kind === 'session_end') {
-        sql.run(`UPDATE agent_sessions SET ended_seq = ?, ended_at = ? WHERE id = ?
-          AND ? > max(coalesce(ended_seq, 0), coalesce(started_seq, 0), coalesce(resumed_seq, 0))`,
-          [row.seq, row.at, row.session, row.seq]);
+        const reason = typeof row.payload.reason === 'string' && row.payload.reason.length <= 128 ? row.payload.reason : null;
+        const outcome = hostEndOutcome(reason);
+        const confirmed = outcome !== null || reason === 'desktop_process_exited';
+        // A restart records monitor loss. A stop request requires evidence of host exit.
+        // Preserve legacy session_end behavior when no stop or monitor loss is pending.
+        if (reason === 'daemon_restart') {
+          sql.run(`UPDATE agent_sessions SET termination_unverified_seq = ? WHERE id = ? AND ended_at IS NULL
+            AND ? > max(coalesce(termination_unverified_seq, 0), coalesce(started_seq, 0), coalesce(resumed_seq, 0), coalesce(ended_seq, 0))`,
+            [row.seq, row.session, row.seq]);
+        } else {
+          sql.run(`UPDATE agent_sessions SET ended_seq = ?, ended_at = ?, end_reason = ?, end_outcome = ?, termination_unverified_seq = NULL
+            WHERE id = ? AND (? = 1 OR (stop_requested_at IS NULL AND termination_unverified_seq IS NULL))
+              AND ? > max(coalesce(ended_seq, 0), coalesce(started_seq, 0), coalesce(resumed_seq, 0))`,
+            [row.seq, row.at, reason, outcome, row.session, Number(confirmed), row.seq]);
+        }
       }
       const work = eventWork(sql, device, user, row, row.seq <= contiguous, authorized);
       if (work && row.workHint && row.workHint.root !== row.workHint.project) {
