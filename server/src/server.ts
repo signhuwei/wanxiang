@@ -138,6 +138,7 @@ export async function createServer(opts: Options) {
       if (c.req.method === 'POST' && /^\/v1\/member-tasks\/[^/]+\/deliver$/.test(c.req.path)) return memberBundleBody(c, next);
       if (c.req.method === 'POST' && /^\/v1\/member-tasks(?:\/|$)/.test(c.req.path)) return memberTaskBody(c, next);
       if (['POST','PATCH'].includes(c.req.method) && /^\/v1\/(?:edge\/)?lntn\/(?:drafts|self-requests)(?:\/|$)/.test(c.req.path)) return memberTaskBody(c,next);
+      if (c.req.method === 'POST' && c.req.path === '/v1/edge/lntn/draft-create') return memberTaskBody(c,next);
       if (c.req.method === 'POST' && c.req.path === '/v1/caves') return caveBody(c, next);
       if (isRawUpload(c)) return next();
       const isWrite = c.req.method === 'POST' || c.req.method === 'PUT';
