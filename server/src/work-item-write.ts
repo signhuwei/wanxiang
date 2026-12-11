@@ -67,6 +67,10 @@ function findMappedWorkItem(sql: Pick<Transaction, 'get'>, taskId: string) {
     ?? sql.get<{ id: string }>('SELECT id FROM work_items WHERE id=?', [taskId]);
 }
 
+export function memberTaskWorkItemId(sql: Pick<Transaction, 'get'>, taskId: string) {
+  return findMappedWorkItem(sql, taskId)?.id ?? null;
+}
+
 function outbox(sql: Transaction, itemId: string, kind: string, payload: Record<string, unknown>, at: string) {
   const commandId = 'cmd_' + ulid();
   sql.run(`INSERT INTO work_item_outbox(command_id,work_item_id,kind,payload_json,state,attempts,next_attempt_at,created_at)
