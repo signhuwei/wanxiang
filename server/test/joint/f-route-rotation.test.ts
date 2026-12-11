@@ -1,4 +1,4 @@
-// P1/F3 route-rotation mock seam. Wire this responder into the Edge route executor when F3 lands.
+// P1/F3 mock provider responses for route rotation.
 import { expect, test } from 'bun:test'
 
 type ProviderReply = { status: number; body: { executed: boolean; charged: boolean; result?: string } }
@@ -34,4 +34,6 @@ test('P1 F3 fixture: mock first route returns a precharge rejection, then a succ
   expect(mock.requests).toEqual(['provider-primary', 'provider-secondary'])
 })
 
+// ENV-BLOCKED: this integration needs the Rust Edge route executor. The native
+// route_apply_server failover control timed out waiting for metered lease settlement.
 test.todo('P1 F3 integration: rotate to the secondary route only after a mocked 402 executed=false charged=false response')
