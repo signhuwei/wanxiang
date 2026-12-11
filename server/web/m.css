@@ -41,7 +41,9 @@ h2:first-child { margin-top: 0; }
 .m-btn.secondary:disabled { color: var(--muted, #5d6e63); background: var(--canvas, #f6f8f6); border-color: var(--control-line); }
 .m-btn.secondary { background: var(--surface, #fff); color: var(--ink, #26342c); border-color: var(--control-line); }
 .m-btn.danger { background: var(--surface, #fff); color: var(--red, #934e47); border-color: var(--red, #934e47); }
-.m-link { border: 0; background: none; color: var(--green, #32664c); font: inherit; min-height: 44px; padding: 0 4px; }
+.m-link { border: 0; background: none; color: var(--green, #32664c); font: inherit; min-width: 44px; min-height: 44px; padding: 0 4px; }
+.m-route { display: inline-flex; align-items: center; max-width: 100%; overflow-wrap: anywhere; }
+.m-session-message { white-space: pre-wrap; overflow-wrap: anywhere; }
 label { display: block; margin-top: 12px; font-size: 15px; }
 input, textarea {
   width: 100%; margin-top: 8px; padding: 12px; font: inherit;

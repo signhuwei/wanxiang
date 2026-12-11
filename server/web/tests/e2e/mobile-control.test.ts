@@ -3,7 +3,7 @@ import { test } from 'bun:test'
 import { withSpaceBrowser } from './space-server'
 
 test('H1 mobile sessions view groups active Agents by space_id at 402×874', async () => {
-  await withSpaceBrowser(async ({ app, member, page, origin, api }) => {
+  await withSpaceBrowser(async ({ app, member, page, origin }) => {
     const db = app.store.tenant(member.tenant)
     const device = 'dev_mobile_sessions'
     const space = 'spc_mobile_h1'
@@ -41,6 +41,20 @@ test('H1 mobile sessions view groups active Agents by space_id at 402×874', asy
       const box = await action.boundingBox()
       if (box) assert.ok(box.height >= 44, `touch target <44px: ${await action.innerText()}`)
     }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+
+    const sessionLink = page.locator('[data-session-id="ses_h1_claude"] a').filter({ hasText: 'Claude Code' })
+    await sessionLink.click()
+    await page.getByRole('heading', { name: '会话消息' }).waitFor()
+    await page.getByText('暂无消息可显示。', { exact: true }).waitFor()
+    assert.equal(await page.locator('[data-session-detail="ses_h1_claude"]').count(), 1)
+    const input = page.getByLabel('消息内容')
+    const inputBox = await input.boundingBox()
+    assert.ok(inputBox && inputBox.height >= 88)
+    const send = page.getByRole('button', { name: '发送', exact: true })
+    const sendBox = await send.boundingBox()
+    assert.ok(sendBox && sendBox.height >= 44)
+    assert.equal(await send.isDisabled(), true)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   })
 }, 45_000)
