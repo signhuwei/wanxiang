@@ -107,6 +107,15 @@ export function edgeWorkActionRoutes(app: Hono, store: Store, opts: ManagementOp
       const replay = op.read(sql);
       if (replay) return replay;
       const stamp = iso(at);
+      if (item.status === 'running') {
+        const active = sql.get<{ workspace_id: string; device_id: string }>(
+          `SELECT workspace_id,device_id FROM work_item_locations
+           WHERE work_item_id=? AND released_at IS NULL`, [item.id]);
+        throw new ApiError('conflict', {
+          reason: 'already_started',
+          active_location: active ?? null,
+        });
+      }
       if (item.status === 'submitted') {
         item = performWorkItemTransition(store, opts, sql,
           { item, action: 'claim', body: { workspace_id: workspace }, user, at: stamp });

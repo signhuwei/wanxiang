@@ -41,11 +41,20 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     await enableLntnPackage(app,tenantId,platform.data.token,{'access.models':['mod_a'],'lease.budget':1000});
     const assigned = await request('/member-tasks',issuer.token,{title:'检查三份凭据',assignee_id:worker.id,description:'返回合计'});
     expect(assigned.status).toBe(201);
-    // The work item shares the migrated task id; the delegation carries it from
-    // the launch receipt so usage is attributed to the work item (§2.6).
-    await db.write(sql => sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,title,body,status,created_at,updated_at)
-      VALUES(?,?,'member',?,'检查三份凭据','返回合计','running',?,?)`,
-      [assigned.data.id,issuer.id,worker.id,new Date().toISOString(),new Date().toISOString()]));
+    const caveId = 'cav_00000000000000000000000000';
+    const createdAt = new Date().toISOString();
+    await db.write(sql => {
+      sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at)
+        VALUES(?,?,'测试洞天','review',1,?,?)`, [caveId,issuer.id,createdAt,createdAt]);
+      sql.run(`INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES
+        (?,?,'creator',?,?),(?,?,'member',?,?)`,
+        [caveId,issuer.id,createdAt,createdAt,caveId,worker.id,createdAt,createdAt]);
+      // The work item shares the migrated task id; the delegation must carry
+      // that mapping so usage receives both work_item_id and cave_id (§2.6).
+      sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,cave_id,title,body,status,created_at,updated_at)
+        VALUES(?,?,'member',?,?,'检查三份凭据','返回合计','running',?,?)`,
+        [assigned.data.id,issuer.id,worker.id,caveId,createdAt,createdAt]);
+    });
     const task = '/member-tasks/'+assigned.data.id;
     const claimed = await request(task+'/claim',worker.token,{revision:1});
     const grants = task+'/delegations';
@@ -54,6 +63,9 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     expect((await request(grants,issuer.token,params)).status).toBe(403);
     const created = await request(grants,worker.token,params);
     expect(created.status).toBe(201);
+    expect(created.data.work_item_id).toBe(assigned.data.id);
+    expect(db.get('SELECT work_item_id FROM task_delegations WHERE id=?',[created.data.id]))
+      .toEqual({work_item_id:assigned.data.id});
     const id = created.data.id;
     const device = (await request('/devices',worker.token,{name:'worker',os:'darwin',arch:'arm64'})).data;
     const wrong = (await request('/devices',worker.token,{name:'other-device',os:'darwin',arch:'arm64'})).data;
@@ -65,9 +77,11 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     expect((await request(edge+'/bind',device.device_token,{session_id,agent:'codex'})).status).toBe(403);
     expect((await request(edge+'/bind',device.device_token,{session_id,agent:'codex',root_hash,work_item_id:'wi_missing'})).status).toBe(404);
     const bound = await request(edge+'/bind',device.device_token,
-      {session_id,agent:'codex',root_hash,work_item_id:assigned.data.id});
+      {session_id,agent:'codex',root_hash});
     expect(bound.data).toMatchObject({id,device_id:device.device_id,title:assigned.data.title,description:'返回合计',session_id,
       work_item_id:assigned.data.id});
+    expect(db.get('SELECT work_item_id FROM task_delegations WHERE id=?',[id]))
+      .toEqual({work_item_id:assigned.data.id});
     expect((await request(edge+'/bind',wrong.device_token,{session_id,agent:'codex',root_hash})).status).toBe(403);
     ws=connectDeviceSocket(app.server.url.href.replace(/^http:/,'ws:')+'v1/edge/ws',device.device_token);
     await ws.hello({capabilities:[]});
@@ -103,7 +117,7 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     ws.send({type:'usage',id:'complete',batch:[usage]});
     expect(await ws.nextOf('events_ack')).toMatchObject({ack_seq:1});
     expect(db.get('SELECT work_item_id,cave_id FROM usage WHERE request_id=?',[first]))
-      .toEqual({work_item_id:assigned.data.id,cave_id:null});
+      .toEqual({work_item_id:assigned.data.id,cave_id:caveId});
     ws.send({type:'usage',id:'unknown',batch:[{...usage,seq:2,request_id:'req_unknown',complete:false,cost_milli:3,status:'client_cancelled'}]});
     expect(await ws.nextOf('events_ack')).toMatchObject({ack_seq:2});
     ws.send({type:'usage',id:'replay',batch:[usage]});

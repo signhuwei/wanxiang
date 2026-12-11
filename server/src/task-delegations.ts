@@ -12,7 +12,7 @@ import type { Store, Transaction } from './store';
 import { bindSelfWorkspace, checkDeviceTarget, ownRequest, requireSelfExecution, type SelfRequest } from './lntn/self-requests';
 import { hasReservation, leaseRemaining, readReservation, reservationAmounts, usageStarted, writeReservation } from './task-reservations';
 import { bindDeviceWorkspace, directoryHash } from './workspace-binding';
-import { mirrorMemberTaskRevision, workItemWriteMode } from './work-item-write';
+import { memberTaskWorkItemId, mirrorMemberTaskRevision, workItemWriteMode } from './work-item-write';
 
 type Reader = Pick<Transaction, 'get' | 'all'>;
 type Work = { id: string; issuer_id: string; assignee_id: string; status: string; revision: number;
@@ -130,8 +130,9 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
           const budget = int(body.budget_milli,'budget_milli',1);
           if (sql.get('SELECT 1 FROM task_delegations WHERE task_id=? AND stopped_at IS NULL',[task.id])) throw new ApiError('conflict');
           const id = 'dlg_'+ulid();
-          sql.run('INSERT INTO task_delegations(id,task_id,agent,budget_milli,created_at) VALUES(?,?,?,?,?)',
-            [id,task.id,body.agent,budget,stamp]);
+          const workItemId = memberTaskWorkItemId(sql, task.id);
+          sql.run('INSERT INTO task_delegations(id,task_id,agent,budget_milli,created_at,work_item_id) VALUES(?,?,?,?,?,?)',
+            [id,task.id,body.agent,budget,stamp,workItemId]);
           grant = grantById(sql,id);
         }
         sql.run('UPDATE member_tasks SET revision=revision+1,updated_at=? WHERE id=?',[stamp,task.id]);
@@ -215,7 +216,17 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
             if (grant.workspace_id && grant.workspace_id !== bound) throw new ApiError('forbidden',{ reason: 'workspace_mismatch' });
             workspace = grant.workspace_id ?? bound;
           }
-          const workItem = body.work_item_id === undefined ? null : field(body.work_item_id, 'work_item_id');
+          const suppliedWorkItem = body.work_item_id === undefined ? null : field(body.work_item_id, 'work_item_id');
+          const mappedWorkItem = !self ? memberTaskWorkItemId(sql, task.id) : null;
+          const boundWorkItem = mappedWorkItem ?? grant.work_item_id;
+          if (suppliedWorkItem && boundWorkItem && suppliedWorkItem !== boundWorkItem) {
+            if (!sql.get('SELECT 1 FROM work_items WHERE id=?', [suppliedWorkItem])) throw new ApiError('not_found');
+            throw new ApiError('forbidden', { reason: 'work_item_mismatch' });
+          }
+          if (grant.work_item_id && boundWorkItem && grant.work_item_id !== boundWorkItem) {
+            throw new ApiError('forbidden', { reason: 'work_item_mismatch' });
+          }
+          const workItem = boundWorkItem ?? suppliedWorkItem;
           if (workItem) {
             const item = sql.get<{ owner_id: string; executor_id: string | null; cave_id: string | null }>(
               'SELECT owner_id,executor_id,cave_id FROM work_items WHERE id=?', [workItem]);
@@ -237,6 +248,9 @@ export function taskDelegationRoutes(app: Hono, store: Store, opts: ManagementOp
             }
           }
           const boundItem = grant.work_item_id ?? workItem;
+          if (boundItem && !grant.work_item_id) {
+            sql.run('UPDATE task_delegations SET work_item_id=? WHERE id=?', [boundItem, grant.id]);
+          }
           return c.json({id:grant.id,...(self ? {self_request_id:task.id} : {task_id:task.id}),title:task.title,description:task.description,
             session_id:sid,agent:grant.agent,device_id:device,...(boundItem && {work_item_id:boundItem}),
             ...(workspace && task.cave_id && { workspace_id: workspace,
