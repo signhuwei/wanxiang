@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'bun:test'
 import { withSpaceBrowser } from './space-server'
 
@@ -46,16 +47,103 @@ test('H1 mobile sessions view groups active Agents by space_id at 402×874', asy
     const sessionLink = page.locator('[data-session-id="ses_h1_claude"] a').filter({ hasText: 'Claude Code' })
     await sessionLink.click()
     await page.getByRole('heading', { name: '会话消息' }).waitFor()
-    await page.getByText('暂无消息可显示。', { exact: true }).waitFor()
+    await page.getByText('暂无消息。', { exact: true }).waitFor()
     assert.equal(await page.locator('[data-session-detail="ses_h1_claude"]').count(), 1)
-    const input = page.getByLabel('消息内容')
-    const inputBox = await input.boundingBox()
-    assert.ok(inputBox && inputBox.height >= 88)
-    const send = page.getByRole('button', { name: '发送', exact: true })
-    const sendBox = await send.boundingBox()
-    assert.ok(sendBox && sendBox.height >= 44)
+  })
+}, 45_000)
+
+test('F4 mobile session messages show the Server receipt and deduplicate retry at 402×874', async () => {
+  await withSpaceBrowser(async ({ app, member, page, origin, api }) => {
+    const sessionId = 'ses_mobile_f4'
+    const device = 'dev_mobile_f4'
+    const db = app.store.tenant(member.tenant)
+    await db.write(sql => {
+      sql.run(`INSERT INTO devices(id,user_id,name,os,arch,public_key,token_hash,token_expires_at,status)
+        VALUES (?,?,'Phone message fixture','darwin','arm64','test','hash','2099-01-01T00:00:00.000Z','active')`, [device, member.id])
+      sql.run(`INSERT INTO agent_sessions(id,device_id,user_id,agent,agent_version,started_at)
+        VALUES (?,?,?,'codex','test',?)`, [sessionId, device, member.id, new Date().toISOString()])
+    })
+    const messagesPath = `/sessions/${sessionId}/messages`
+    const existing = await api(messagesPath, 'POST', { content: '服务端已有消息' }, 201)
+    const content = '移动端 F4 消息\n' + 'long-unbroken-line'.repeat(40)
+    const attempts: string[] = []
+    let firstReceipt = ''
+    await page.route('**/v1' + messagesPath, async route => {
+      const request = route.request()
+      if (request.method() !== 'POST') return route.continue()
+      attempts.push(request.headers()['idempotency-key'])
+      if (attempts.length > 1) return route.continue()
+      const saved = await route.fetch()
+      assert.equal(saved.status(), 201)
+      firstReceipt = (await saved.json()).message.id
+      await route.abort('failed')
+    })
+
+    await page.setViewportSize({ width: 402, height: 874 })
+    await page.goto(`${origin}/m#/sessions/${sessionId}`)
+    const detail = page.locator(`[data-session-detail="${sessionId}"]`)
+    await detail.getByText('服务端已有消息', { exact: true }).waitFor()
+    assert.equal(await detail.locator(`[data-message-id="${existing.message.id}"]`).count(), 1)
+    const input = detail.getByLabel('消息内容')
+    const send = detail.getByRole('button', { name: '发送', exact: true })
     assert.equal(await send.isDisabled(), true)
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await input.fill(content)
+    for (const control of [input, send, page.getByRole('link', { name: '返回会话列表' })]) {
+      const box = await control.boundingBox()
+      assert.ok(box && box.width >= 44 && box.height >= 44)
+    }
+    await send.click()
+    await detail.getByText('网络连接失败，请检查网络后重试', { exact: true }).waitFor()
+    assert.ok(firstReceipt)
+    assert.equal(await input.inputValue(), content)
+    assert.deepEqual(db.get('SELECT id FROM session_messages WHERE to_session=? AND content=?', [sessionId, content]),
+      { id: firstReceipt })
+    await page.evaluate(() => { location.hash = '#/sessions' })
+    await page.getByRole('heading', { name: '会话', exact: true }).waitFor()
+    await page.locator(`[data-session-id="${sessionId}"]`).getByRole('link', { name: 'Codex', exact: true }).click()
+    await detail.locator(`[data-message-id="${firstReceipt}"]`).waitFor()
+    assert.equal(await input.inputValue(), content)
+    await send.click()
+    await detail.getByText(`已发送，回执 ${firstReceipt}`, { exact: true }).waitFor()
+    assert.equal(await input.inputValue(), '')
+    assert.equal(attempts.length, 2)
+    assert.equal(attempts[0], attempts[1])
+    const contentHash = createHash('sha256').update(content).digest('hex')
+    assert.match(attempts[0], new RegExp(`^sm:${sessionId}:\\d+:${contentHash}$`))
+    assert.deepEqual(db.all('SELECT id FROM session_messages WHERE to_session=? AND content=?', [sessionId, content]),
+      [{ id: firstReceipt }])
+    assert.equal(await detail.locator(`[data-message-id="${firstReceipt}"]`).count(), 1)
+    assert.ok(await page.evaluate(() => innerWidth === 402 && innerHeight === 874 && document.documentElement.scrollWidth <= innerWidth))
+
+    // Force the real Server to receive different content under the previous key.
+    await page.unroute('**/v1' + messagesPath)
+    await page.route('**/v1' + messagesPath, route => {
+      const request = route.request()
+      if (request.method() !== 'POST') return route.continue()
+      return route.continue({ headers: { ...request.headers(), 'idempotency-key': attempts[0] } })
+    })
+    const conflicting = '冲突后保留的草稿'
+    await input.fill(conflicting)
+    const conflict = page.waitForResponse(response => new URL(response.url()).pathname === '/v1' + messagesPath
+      && response.request().method() === 'POST')
+    await send.click()
+    assert.equal((await conflict).status(), 409)
+    await detail.getByText('消息发送冲突，请编辑内容后重试。', { exact: true }).waitFor()
+    assert.equal(await input.inputValue(), conflicting)
+    assert.deepEqual(db.get('SELECT count(*) AS total FROM session_messages WHERE to_session=?', [sessionId]), { total: 2 })
+
+    await page.unroute('**/v1' + messagesPath)
+    const revised = '编辑后重新发送'
+    await input.fill(revised)
+    const submitted = page.waitForResponse(response => new URL(response.url()).pathname === '/v1' + messagesPath
+      && response.request().method() === 'POST')
+    await send.click()
+    const response = await submitted
+    assert.equal(response.status(), 201)
+    const { message } = await response.json()
+    await detail.getByText(`已发送，回执 ${message.id}`, { exact: true }).waitFor()
+    await detail.getByText(revised, { exact: true }).waitFor()
+    assert.equal(await input.inputValue(), '')
   })
 }, 45_000)
 

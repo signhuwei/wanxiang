@@ -37,6 +37,7 @@ h2:first-child { margin-top: 0; }
   font: inherit; font-size: 17px; font-weight: 600;
   touch-action: manipulation;
 }
+.m-btn[hidden] { display: none; }
 .m-btn:disabled { opacity: .55; cursor: not-allowed; }
 .m-btn.secondary:disabled { color: var(--muted, #5d6e63); background: var(--canvas, #f6f8f6); border-color: var(--control-line); }
 .m-btn.secondary { background: var(--surface, #fff); color: var(--ink, #26342c); border-color: var(--control-line); }
