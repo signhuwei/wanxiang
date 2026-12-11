@@ -6,6 +6,7 @@ import { hash, iso } from '../credentials';
 import { deviceActor } from '../device-actor';
 import { expectRevision, int, pagination, tenantActor, type ManagementOptions } from '../management';
 import { canCreateInCave, dispatchInput, insertMemberDispatch, requireDispatch, type DispatchInput } from '../member-tasks';
+import { authorizeManagedSession } from '../edge-managed-session';
 import { createV2MemberDispatch, workItemWriteMode } from '../work-item-write';
 import { strictObject } from '../routing-http';
 import type { Store, Transaction } from '../store';
@@ -187,4 +188,45 @@ export function lntnDraftRoutes(app: Hono, store: Store, opts: ManagementOptions
       }));
     });
   }
+
+  // L1 managed-agent path: create a cross-member draft only. Submission is a
+  // separate user-confirmed operation and revalidates the saved target.
+  app.post('/v1/edge/lntn/draft-create', async c => {
+    const body = strictObject(await json(c), 'body', ['session_id','release_id','recipient','title','body','cave_id']);
+    const session = field(body.session_id, 'session_id');
+    const release = field(body.release_id, 'release_id');
+    const recipient = field(body.recipient, 'recipient');
+    const cave = field(body.cave_id, 'cave_id');
+    const input = dispatchInput({ assignee_id: recipient, title: body.title, description: body.body ?? '', cave_id: cave });
+    const rawKey = c.req.header('Idempotency-Key');
+    if (rawKey !== undefined && !/^[\x21-\x7e]{1,128}$/.test(rawKey)) invalid('Idempotency-Key');
+    const key = rawKey ? hash(rawKey) : null;
+    const fingerprint = key && hash(JSON.stringify([session, release, input]));
+    const actor = deviceActor(store, c, opts.now());
+    const created = await store.tenant(actor.tenant).write(sql => {
+      const at = opts.now();
+      const current = deviceActor(store, c, at);
+      if (current.tenant !== actor.tenant || current.device !== actor.device || current.user !== actor.user) throw new ApiError('forbidden');
+      authorizeManagedSession(store, opts, sql, current.device, current.user, session, release);
+      if (key) {
+        const prior = sql.get<{id:string;create_fingerprint:string}>('SELECT id,create_fingerprint FROM lntn_drafts WHERE owner_id=? AND create_key_hash=?',
+          [current.user, key]);
+        if (prior) {
+          if (prior.create_fingerprint !== fingerprint) throw new ApiError('conflict');
+          const row = ownerDraft(sql, current.user, prior.id);
+          return { draft_id: row.id, recipient: row.assignee_id, revision: row.revision };
+        }
+      }
+      requireDispatch(store, opts.dataDir, sql, current.user, input);
+      const inspect = inspectSession(sql, current.user, cave, session);
+      const id = 'draft_' + ulid();
+      const stamp = iso(at);
+      sql.run(`INSERT INTO lntn_drafts(id,owner_id,assignee_id,title,description,cave_id,inspect_session_id,create_key_hash,create_fingerprint,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [id, current.user, input.assignee_id, input.title, input.description, input.cave_id, inspect, key, fingerprint, stamp, stamp]);
+      audit(sql, current.user, id, 'create', stamp, { revision: 1, managed_session_id: session, recipient: input.assignee_id });
+      return { draft_id: id, recipient: input.assignee_id, revision: 1 };
+    });
+    c.header('Cache-Control', 'no-store');
+    return c.json(created, 201);
+  });
 }
