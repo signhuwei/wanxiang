@@ -68,7 +68,9 @@ test('a work item moves through draft, submitted, claimed, running, returned and
     const worker = await f.member('worker');
     const stranger = await f.member('stranger');
     await f.grant();
-    const { workspaceId } = await f.device(worker.id, 'w');
+    const { deviceId, workspaceId } = await f.device(worker.id, 'w');
+    await f.db().write(sql => sql.run(`INSERT INTO leases(id,device_id,user_id,budget_milli,used_milli,expires_at,status)
+      VALUES('lease-worker',?,?,1000,0,'2099-01-01T00:00:00.000Z','active')`, [deviceId, worker.id]));
 
     const key = crypto.randomUUID();
     const created = await f.call(base, 201, f.owner, {
@@ -124,13 +126,66 @@ test('a work item moves through draft, submitted, claimed, running, returned and
   } finally { await f.close(); }
 });
 
+test('v2 member actions claim and start atomically with the same location, lease, revision and replay checks', async () => {
+  const f = await fixture();
+  try {
+    const worker = await f.member('v2-claim-worker');
+    await f.grant();
+    const { deviceId, workspaceId } = await f.device(worker.id, 'v2-claim');
+    await f.db().write(sql => sql.run(`INSERT INTO leases(id,device_id,user_id,budget_milli,used_milli,expires_at,status)
+      VALUES('lease-v2-claim',?,?,100,0,'2099-01-01T00:00:00.000Z','active')`, [deviceId, worker.id]));
+    await f.call('work-item-write-mode', 200, f.owner, { mode: 'v2' }, undefined, 'PUT');
+
+    const created = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: worker.id,
+      title: 'V2 dispatch', body: 'Claim and start' }, crypto.randomUUID());
+    const submitted = await f.call(`${base}/${created.id}/submit`, 200, f.owner, { revision: 1 });
+    const inbox = await f.call(`${base}?box=assigned`, 200, worker.token);
+    expect(inbox.items[0]).toMatchObject({ id: created.id, status: 'submitted', actions: ['read', 'claim'] });
+    expect((await f.call(`${base}/${created.id}/readiness`, 200, f.owner)).eligible)
+      .toEqual([{ user_id: worker.id, agent_role: null, device_id: deviceId }]);
+
+    const claimKey = 'v2-claim-once';
+    const claimBody = { revision: submitted.revision, workspace_id: workspaceId };
+    const claimed = await f.call(`${base}/${created.id}/claim`, 200, worker.token, claimBody, claimKey);
+    expect(claimed).toMatchObject({ status: 'claimed', revision: 3,
+      location: { workspace_id: workspaceId, device_id: deviceId, source: 'manual' } });
+    expect(await f.call(`${base}/${created.id}/claim`, 200, worker.token, claimBody, claimKey)).toEqual(claimed);
+    expect(f.db().get('SELECT count(*) AS n FROM work_item_locations WHERE work_item_id=? AND released_at IS NULL',
+      [created.id])).toEqual({ n: 1 });
+    await f.call(`${base}/${created.id}/start`, 409, worker.token, { revision: 2 }, 'stale-start');
+
+    const startKey = 'v2-start-once';
+    const startBody = { revision: claimed.revision };
+    const started = await f.call(`${base}/${created.id}/start`, 200, worker.token, startBody, startKey);
+    expect(started).toMatchObject({ status: 'running', revision: 4,
+      location: { workspace_id: workspaceId, device_id: deviceId, source: 'managed_launch' } });
+    expect(await f.call(`${base}/${created.id}/start`, 200, worker.token, startBody, startKey)).toEqual(started);
+    expect(f.db().get('SELECT status,revision FROM member_tasks WHERE id=?', ['task_'+created.id.slice(3)]))
+      .toMatchObject({ status: 'working', revision: 4 });
+    expect(f.db().get('SELECT count(*) AS n FROM work_item_outbox WHERE work_item_id=? AND kind IN (\'work_item.compatibility\')',
+      [created.id])).toEqual({ n: 3 });
+
+    const offline = await f.member('v2-no-location');
+    const blocked = await f.call(base, 201, f.owner, { executor_kind: 'member', executor_id: offline.id, title: 'No claim location' }, crypto.randomUUID());
+    await f.call(`${base}/${blocked.id}/submit`, 200, f.owner, { revision: 1 });
+    expect((await f.call(`${base}?box=assigned`, 200, offline.token)).items.find((row: { id: string }) => row.id === blocked.id).actions)
+      .not.toContain('claim');
+    await f.call(`${base}/${blocked.id}/claim`, 404, offline.token, { revision: 2, workspace_id: 'wsp_missing' });
+    expect(f.db().get('SELECT status,revision FROM work_items WHERE id=?', [blocked.id]))
+      .toMatchObject({ status: 'submitted', revision: 2 });
+    expect(f.db().get('SELECT count(*) AS n FROM work_item_locations WHERE work_item_id=?', [blocked.id])).toEqual({ n: 0 });
+  } finally { await f.close(); }
+});
+
 test('open work in a cave is claimable by a member, can wait in blocked, and nests up to three levels', async () => {
   const f = await fixture();
   try {
     const worker = await f.member('worker');
     await f.grant();
-    const { workspaceId } = await f.device(worker.id, 'w');
+    const { deviceId, workspaceId } = await f.device(worker.id, 'w');
     await f.db().write(sql => {
+      sql.run(`INSERT INTO leases(id,device_id,user_id,budget_milli,used_milli,expires_at,status)
+        VALUES('lease-open-worker',?,?,1000,0,'2099-01-01T00:00:00.000Z','active')`, [deviceId, worker.id]);
       sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at)
         VALUES('cav_1',?,'Team','discussion',1,'2026-01-01','2026-01-01')`, [f.ownerId]);
       sql.run("INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES('cav_1',?,'creator','2026-01-01','2026-01-01')", [f.ownerId]);

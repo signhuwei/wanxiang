@@ -81,25 +81,71 @@ function executes(sql: Reader, item: Item, user: string) {
   return activeClaim(sql, item.id)?.user_id === user;
 }
 
-function mayClaim(sql: Reader, item: Item, user: string) {
-  if (item.executor_id) return item.executor_id === user;
-  return !!item.cave_id && isCaveMember(sql, item.cave_id, user);
+function activeMember(sql: Reader, user: string) {
+  return !!sql.get("SELECT 1 FROM members WHERE user_id=? AND status='active'", [user]);
 }
 
-function actionsFor(sql: Reader, item: Item, user: string) {
+function mayClaim(sql: Reader, item: Item, user: string) {
+  if (!activeMember(sql, user) || (item.cave_id && !isCaveMember(sql, item.cave_id, user))) return false;
+  if (item.executor_id) return item.executor_id === user;
+  return !!item.cave_id;
+}
+
+function workspaceLease(sql: Reader, workspace: string, user: string, at: number) {
+  return sql.get<{ workspace_id: string; device_id: string; root_hash: string | null }>(`SELECT w.id AS workspace_id,w.device_id,w.canonical_root_hash AS root_hash
+    FROM workspaces w JOIN devices d ON d.id=w.device_id AND d.user_id=w.user_id
+    WHERE w.id=? AND w.user_id=? AND d.status='active' AND d.token_expires_at>?
+      AND EXISTS (SELECT 1 FROM leases l WHERE l.device_id=d.id AND l.user_id=d.user_id
+        AND l.status='active' AND l.expires_at>? AND l.budget_milli>l.used_milli)`,
+    [workspace, user, iso(at), iso(at)]);
+}
+
+function claimableWorkspace(sql: Reader, item: Item, user: string, at: number, requested?: string | null) {
+  if (item.workspace_id && requested && requested !== item.workspace_id) return null;
+  if (requested) return workspaceLease(sql, requested, user, at);
+  if (item.workspace_id) return workspaceLease(sql, item.workspace_id, user, at);
+  return sql.get<{ workspace_id: string; device_id: string; root_hash: string | null }>(`SELECT w.id AS workspace_id,w.device_id,w.canonical_root_hash AS root_hash
+    FROM workspaces w JOIN devices d ON d.id=w.device_id AND d.user_id=w.user_id
+    WHERE w.user_id=? AND d.status='active' AND d.token_expires_at>?
+      AND EXISTS (SELECT 1 FROM leases l WHERE l.device_id=d.id AND l.user_id=d.user_id
+        AND l.status='active' AND l.expires_at>? AND l.budget_milli>l.used_milli)
+    ORDER BY coalesce(d.last_seen_at,'') DESC,d.id,w.id LIMIT 1`, [user, iso(at), iso(at)]);
+}
+
+function hasClaimLocation(sql: Reader, item: Item, user: string, at: number) {
+  return !!claimableWorkspace(sql, item, user, at, item.workspace_id);
+}
+
+function hasRunnableClaim(sql: Reader, item: Item, user: string, at: number) {
+  const claim = activeClaim(sql, item.id);
+  if (!claim || claim.user_id !== user || (item.cave_id && !isCaveMember(sql, item.cave_id, user))) return false;
+  if (item.workspace_id && claim.workspace_id !== item.workspace_id) return false;
+  return workspaceLease(sql, claim.workspace_id, user, at)?.device_id === claim.device_id;
+}
+
+function budgetAvailable(sql: Reader, item: Item, at: number) {
+  const quota = quotaBinding(sql, item.owner_id, at);
+  return !quota || quota.remaining_milli > 0;
+}
+
+function actionsFor(sql: Reader, item: Item, user: string, at?: number) {
   const actions = ['read'];
-  const members = sql.get<{ owner_active: number; executor_active: number }>(`SELECT
-      (SELECT count(*) FROM members WHERE user_id=? AND status='active') AS owner_active,
-      (SELECT count(*) FROM members WHERE user_id=? AND status='active') AS executor_active`,
-    [item.owner_id, item.executor_id ?? ''])!;
-  const active = item.executor_id
-    ? members.owner_active > 0 && members.executor_active > 0
-    : members.owner_active > 0;
+  const active = activeMember(sql, item.owner_id) && (!item.executor_id || activeMember(sql, item.executor_id));
   if (!active) return actions;
+  const v2 = workItemWriteMode(sql) === 'v2';
   for (const [action, rule] of Object.entries(transitions) as [Action, (typeof transitions)[Action]][]) {
-    if (!(rule.from as readonly Status[]).includes(item.status)) continue;
+    if (!(rule.from as readonly string[]).includes(item.status)) continue;
+    if (v2 && ['release','block','resume','cancel'].includes(action)) continue;
+    if (v2 && (action === 'claim' || action === 'start') && item.executor_kind !== 'member') continue;
     if (rule.by === 'owner' && item.owner_id !== user) continue;
-    if (rule.by === 'executor' && !(action === 'claim' ? mayClaim(sql, item, user) : executes(sql, item, user))) continue;
+    if (rule.by === 'executor') {
+      const allowed = action === 'claim'
+        ? mayClaim(sql, item, user) && (!v2 || (hasClaimLocation(sql, item, user, at ?? Date.now()) && budgetAvailable(sql, item, at ?? Date.now())))
+        : action === 'start'
+          ? executes(sql, item, user) && (!v2 || (hasRunnableClaim(sql, item, user, at ?? Date.now()) && budgetAvailable(sql, item, at ?? Date.now())))
+          : executes(sql, item, user);
+      if (!allowed) continue;
+    }
     if (rule.by === 'either' && item.owner_id !== user && !executes(sql, item, user)) continue;
     actions.push(action);
   }
@@ -137,7 +183,7 @@ function detail(sql: Reader, store: Store, item: Item, user: string) {
   const reason = item.status === 'blocked' ? blockReason(sql, item.id) : undefined;
   return { ...item, owner_name: names.get(item.owner_id) ?? item.owner_id,
     ...(item.executor_id && { executor_name: names.get(item.executor_id) ?? item.executor_id }),
-    ...(reason && { blocked_reason: reason }), actions: actionsFor(sql, item, user), deliveries,
+    ...(reason && { blocked_reason: reason }), actions: actionsFor(sql, item, user, Date.now()), deliveries,
     ...(receipt && { receipt }), location };
 }
 
@@ -146,7 +192,7 @@ function summary(sql: Reader, store: Store, item: Item, user: string) {
   const names = memberNames(store, [item.owner_id, item.executor_id]);
   const reason = item.status === 'blocked' ? blockReason(sql, item.id) : undefined;
   return { ...row, location: itemLocation(sql, item), ...(item.executor_id && { executor_name: names.get(item.executor_id) ?? item.executor_id }),
-    ...(reason && { blocked_reason: reason }), actions: actionsFor(sql, item, user) };
+    ...(reason && { blocked_reason: reason }), actions: actionsFor(sql, item, user, Date.now()) };
 }
 
 function createInput(body: Record<string, unknown>, owner: string) {
@@ -361,8 +407,24 @@ export function workItemRoutes(app: Hono, store: Store, opts: ManagementOptions)
         const replay = op.read(sql);
         if (replay) return replay;
         expectRevision(body.revision, item.revision);
-        if (workItemWriteMode(sql) === 'v2' && (action === 'claim' || action === 'start' || action === 'release'
-          || action === 'block' || action === 'resume' || action === 'cancel')) migrationRestricted();
+        const writeMode = workItemWriteMode(sql);
+        if (writeMode === 'v2' && ['release','block','resume','cancel'].includes(action)) migrationRestricted();
+        if (writeMode === 'v2' && (action === 'claim' || action === 'start') && item.executor_kind !== 'member') migrationRestricted();
+        if (writeMode === 'v2' && (action === 'claim' || action === 'start') &&
+            (!activeMember(sql, item.owner_id) || (item.executor_id && !activeMember(sql, item.executor_id)))) {
+          throw new ApiError('forbidden');
+        }
+        if (writeMode === 'v2' && (action === 'claim' || action === 'start') && !budgetAvailable(sql, item, at)) {
+          throw new ApiError('conflict', { reason: 'budget_pending' });
+        }
+        if (writeMode === 'v2' && action === 'claim' && body.workspace_id !== undefined) {
+          const requested = field(body.workspace_id, 'workspace_id');
+          const eligible = workspaceLease(sql, requested, userId, at);
+          if (!eligible) throw new ApiError('not_found', { reason: 'eligible_workspace_required' });
+        }
+        if (writeMode === 'v2' && action === 'start' && !hasRunnableClaim(sql, item, userId, at)) {
+          throw new ApiError('conflict', { reason: 'active_location_required' });
+        }
         performWorkItemTransition(store, opts, sql, { item, action, body, user: userId, at: timestamp });
         const updated = findItem(sql, item.id);
         if (workItemWriteMode(sql) === 'v2') mirrorWorkItemToLegacy(sql, updated, timestamp);
@@ -386,16 +448,20 @@ function applyTransition(sql: Transaction, store: Store, opts: ManagementOptions
   { item, action, body, user, at }: { item: Item; action: Action; body: Record<string, unknown>; user: string; at: string }) {
   const rule = transitions[action];
   if (action === 'claim') {
-    const workspace = field(body.workspace_id, 'workspace_id');
-    const row = sql.get<{ device_id: string; user_id: string; canonical_root_hash: string | null }>(
-      'SELECT device_id,user_id,canonical_root_hash FROM workspaces WHERE id=?', [workspace]);
-    if (!row || row.user_id !== user) throw new ApiError('not_found');
+    const v2 = workItemWriteMode(sql) === 'v2';
+    const requestedWorkspace = body.workspace_id === undefined ? null : field(body.workspace_id, 'workspace_id');
+    const row = v2
+      ? claimableWorkspace(sql, item, user, Date.parse(at), requestedWorkspace)
+      : requestedWorkspace ? sql.get<{ workspace_id: string; device_id: string; root_hash: string | null }>(
+        'SELECT id AS workspace_id,device_id,canonical_root_hash AS root_hash FROM workspaces WHERE id=? AND user_id=?', [requestedWorkspace,user])
+        : null;
+    if (!row) throw new ApiError('not_found', { reason: 'eligible_workspace_required' });
     if (item.cave_id && !isCaveMember(sql, item.cave_id, user)) throw new ApiError('not_found');
     if (activeClaim(sql, item.id)) throw new ApiError('conflict', { reason: 'already_claimed' });
     sql.run(`INSERT INTO work_item_locations(work_item_id,workspace_id,device_id,user_id,root_hash,claimed_at,released_at,evidence)
-      VALUES(?,?,?,?,?,?,NULL,'manual')`, [item.id, workspace, row.device_id, user, row.canonical_root_hash, at]);
-    sql.run(`UPDATE work_items SET space_id=(SELECT space_id FROM space_workspaces WHERE workspace_id=?)
-      WHERE id=? AND space_id IS NULL`, [workspace, item.id]);
+      VALUES(?,?,?,?,?,?,NULL,'manual')`, [item.id, row.workspace_id, row.device_id, user, row.root_hash, at]);
+    sql.run(`UPDATE work_items SET space_id=coalesce(space_id,(SELECT space_id FROM space_workspaces WHERE workspace_id=?))
+      WHERE id=?`, [row.workspace_id, item.id]);
   }
   if (action === 'release' || action === 'cancel') {
     sql.run(`UPDATE work_item_locations SET released_at=? WHERE work_item_id=? AND released_at IS NULL`, [at, item.id]);
