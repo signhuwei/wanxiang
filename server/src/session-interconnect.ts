@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { ulid } from 'ulid';
-import { ApiError, field } from './api';
+import { ApiError, field, invalid, operation } from './api';
+import { pagination, tenantActor } from './management';
 import { iso } from './credentials';
 import { deviceActor } from './device-actor';
 import { authorizeManagedSession, managedCommand } from './edge-managed-session';
@@ -23,17 +24,22 @@ function state(session: Session) {
   return session.ended_at ? 'ended' : 'running';
 }
 
+function audit(sql: Transaction, actor: string, action: string, target: string, detail: object, at: number) {
+  sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
+    ['aud_' + ulid(), actor, action, target, JSON.stringify(detail), iso(at)]);
+}
+
 /**
  * A session is readable when it belongs to the member, or its owner shares sessions and the
  * caller is a named recipient (same rule as /v1/observe/sessions/:id).
  */
-function visible(sql: Transaction, viewer: string, session: Session) {
+function visible(sql: Pick<Transaction, 'get' | 'all'>, viewer: string, session: Session) {
   if (session.user_id === viewer) return true;
   return sessionPermissions(sql, session.user_id).share
     && !!sql.get('SELECT 1 FROM session_shares WHERE session_id=? AND recipient=?', [session.id, viewer]);
 }
 
-function find(sql: Transaction, viewer: string, id: string) {
+function find(sql: Pick<Transaction, 'get' | 'all'>, viewer: string, id: string) {
   const session = sql.get<Session>(`SELECT ${columns} FROM agent_sessions s WHERE s.id=? AND s.content_purged_at IS NULL`, [id]);
   if (!session || !visible(sql, viewer, session)) throw new ApiError('not_found');
   return session;
@@ -149,5 +155,61 @@ export function sessionInterconnectRoutes(app: Hono, store: Store, opts: Managem
       return c.json({ message: { id: message, to_session: id, content, mentions: mentioned, created_at: stamp },
         target: { session_id: id, state: state(target), ended_at: target.ended_at } }, 201);
     });
+  });
+
+  app.get('/v1/sessions/:id/messages', async c => {
+    const at = opts.now();
+    const { db, userId } = tenantActor(store, c, at);
+    const id = field(c.req.param('id'), 'id');
+    const p = pagination(c);
+    const result = await db.write(sql => {
+      const target = sql.get<Session>(`SELECT ${columns} FROM agent_sessions s WHERE s.id=? AND s.content_purged_at IS NULL`, [id]);
+      if (!target) throw new ApiError('not_found');
+      const member = target.user_id === userId || !!sql.get(`SELECT 1 FROM caves c
+        JOIN cave_members m ON m.cave_id=c.id AND m.user_id=? AND m.status IN ('creator','member')
+        WHERE c.source_session_id=?`, [userId, id]);
+      if (!member) throw new ApiError('not_found');
+      const { n } = sql.get<{ n: number }>('SELECT count(*) AS n FROM session_messages WHERE to_session=?', [id])!;
+      const items = sql.all<Inbox>(`SELECT id,from_session,from_user,content,mentions_json,read_at,created_at
+        FROM session_messages WHERE to_session=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, [id, p.limit, p.offset])
+        .map(({ mentions_json, ...row }) => ({ ...row, mentions: JSON.parse(mentions_json) as string[] }));
+      audit(sql, userId, 'session.messages.read', id, { offset: p.offset, count: items.length }, at);
+      return p.page(items, n);
+    });
+    c.header('Cache-Control', 'no-store');
+    return c.json(result);
+  });
+
+  app.post('/v1/sessions/:id/messages', async c => {
+    const body = await c.req.json().catch(() => { throw new ApiError('invalid'); });
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ApiError('invalid');
+    const row = body as Record<string, unknown>;
+    if (Object.keys(row).some(key => !['content', 'mentions'].includes(key))) throw new ApiError('invalid');
+    const content = field(row.content, 'content', 4096);
+    if (row.mentions !== undefined && (!Array.isArray(row.mentions) || row.mentions.length > 8)) throw new ApiError('invalid');
+    const id = field(c.req.param('id'), 'id');
+    const mentions = (row.mentions ?? []).map(value => field(value, 'mentions')) as string[];
+    const at = opts.now();
+    const { db, userId } = tenantActor(store, c, at);
+    const target = db.get<Session>(`SELECT ${columns} FROM agent_sessions s WHERE s.id=? AND s.content_purged_at IS NULL`, [id]);
+    if (!target) throw new ApiError('not_found');
+    if (target.user_id !== userId) throw new ApiError('forbidden');
+    for (const mention of mentions) {
+      const mentioned = db.get<Session>(`SELECT ${columns} FROM agent_sessions s WHERE s.id=? AND s.content_purged_at IS NULL`, [mention]);
+      if (!mentioned || !visible(db, userId, mentioned)) throw new ApiError('not_found');
+    }
+    const op = operation(c, opts.codeSecret, at, `session-message:${userId}:${id}`, { content, mentions });
+    if (!op.key) invalid('Idempotency-Key');
+    const response = await db.write(sql => {
+      const replay = op.read(sql);
+      if (replay) return replay;
+      const stamp = iso(at);
+      const message = 'msg_' + ulid();
+      sql.run(`INSERT INTO session_messages(id,from_session,from_user,to_session,content,mentions_json,created_at)
+        VALUES(?,?,?,?,?,?,?)`, [message, id, userId, id, content, JSON.stringify(mentions), stamp]);
+      return op.complete(sql, { status: 201, payload: { message: { id: message, to_session: id,
+        content, mentions, created_at: stamp }, target: { session_id: id, state: state(target), ended_at: target.ended_at } } });
+    });
+    return response;
   });
 }

@@ -10,6 +10,7 @@ test('a managed session lists, reads and messages sessions without claiming a ru
   try {
     const owner = await f.member('owner', f.tenantId);
     const stranger = await f.member('stranger', f.tenantId);
+    const outsider = await f.member('outsider', f.tenantId);
     const { platformToken } = await f.enable();
     const p = cavePublisher(f.url, f.tenantId, platformToken);
     const skill = await p.publish(lntnWorkflowTool, lntnWorkflowArtifact);
@@ -31,11 +32,22 @@ test('a managed session lists, reads and messages sessions without claiming a ru
         at: new Date().toISOString(), payload: {} }] });
       expect(await edge.nextOf('events_ack')).toMatchObject({ ack_seq: 4 });
 
+      await f.store.tenant(f.tenantId).write(sql => {
+        sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at,source_session_id,source_seq,excerpt)
+          VALUES('cav_session_messages',?,'Session messages','discussion',1,?,?,?,?,?)`,
+          [owner.id, new Date().toISOString(), new Date().toISOString(), other, 1, 'session messages']);
+        sql.run(`INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES
+          ('cav_session_messages',?,'creator',?,?),('cav_session_messages',?,'member',?,?)`,
+          [owner.id, new Date().toISOString(), new Date().toISOString(), stranger.id,
+            new Date().toISOString(), new Date().toISOString()]);
+      });
       const query = `session_id=${caller}&release_id=${skill.id}`;
       const read = (id: string, token = device.device_token, release = skill.id) =>
         f.call(`edge/sessions/${id}?session_id=${caller}&release_id=${release}`, 200, token);
       const act = (path: string, status: number, body: object, token = device.device_token) =>
         f.call('edge/sessions' + path, status, token, body);
+      const web = (path: string, status: number, token: string, body?: object, key?: string | null) =>
+        f.call(path, status, token, body, key);
       const list = await f.call(`edge/sessions?${query}`, 200, device.device_token);
       expect(list.items.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining([caller, other, ended]));
       const states = Object.fromEntries(list.items.map((item: { id: string; state: string }) => [item.id, item.state]));
@@ -65,6 +77,29 @@ test('a managed session lists, reads and messages sessions without claiming a ru
       const mentioned = await act(`/${other}/messages`, 201, { session_id: caller, release_id: skill.id,
         content: '同步给这个会话', mentions: [ended] });
       expect(mentioned.message.mentions).toEqual([ended]);
+
+      // Web Bearer can page the owner inbox, and an active cave member can read it.
+      const webOwnerMessages = await web(`sessions/${other}/messages?limit=1`, 200, owner.token, undefined, null);
+      expect(webOwnerMessages.items).toHaveLength(1);
+      expect(webOwnerMessages.items[0]).toMatchObject({ id: mentioned.message.id, mentions: [ended] });
+      const webMemberMessages = await web(`sessions/${other}/messages`, 200, stranger.token, undefined, null);
+      expect(webMemberMessages.items).toHaveLength(3);
+      const nextPage = await web(`sessions/${other}/messages?limit=1&cursor=${webOwnerMessages.next_cursor}`,
+        200, owner.token, undefined, null);
+      expect(nextPage.items).toHaveLength(1);
+      expect(nextPage.items[0].id).not.toBe(webOwnerMessages.items[0].id);
+      await web(`sessions/${other}/messages`, 404, outsider.token, undefined, null);
+      const key = 'web-session-message';
+      await web(`sessions/${other}/messages`, 422, owner.token, { content: 'missing key' }, null);
+      const webSent = await web(`sessions/${other}/messages`, 201, owner.token,
+        { content: '来自网页的消息', mentions: [] }, key);
+      const webReplay = await web(`sessions/${other}/messages`, 201, owner.token,
+        { content: '来自网页的消息', mentions: [] }, key);
+      expect(webReplay).toEqual(webSent);
+      await web(`sessions/${other}/messages`, 409, owner.token,
+        { content: '不同参数', mentions: [] }, key);
+      await web(`sessions/${other}/messages`, 403, stranger.token,
+        { content: '成员不能写入', mentions: [] }, 'member-write');
 
       // Another member's device cannot read or message these sessions.
       const foreign = await f.call('devices', 201, stranger.token, { name: 'other-host', os: 'darwin', arch: 'arm64' });
