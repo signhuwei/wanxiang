@@ -1,0 +1,20 @@
+[package]
+name = "onex-route-rotation-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "onex-route-rotation-fixture"
+path = "route-rotation.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+onexd = { path = "../../../onexd" }
+reqwest = { version = "0.12", features = ["json"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
