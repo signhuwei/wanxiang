@@ -8,7 +8,7 @@ const recipient = 'age1' + 'a'.repeat(58);
 const promoted = 'sha256:' + 'b'.repeat(64);
 const bootstrapImage = 'onex-server-docker:' + 'c'.repeat(40);
 
-function runBootstrap(initializerOutput: string, options?: { missingImage?: boolean; interrupted?: boolean }) {
+function runBootstrap(initializerOutput: string, options?: { missingImage?: boolean; interrupted?: boolean; context?: string }) {
   const directory = mkdtempSync(join(tmpdir(), 'onex-bootstrap-test-'));
   try {
     const bin = join(directory, 'bin');
@@ -21,6 +21,10 @@ function runBootstrap(initializerOutput: string, options?: { missingImage?: bool
     writeFileSync(join(directory, 'images.sha256'), createHash('sha256').update('fixture').digest('hex'));
     writeFileSync(join(directory, 'release.pub'), '-----BEGIN PUBLIC KEY-----\nfixture\n-----END PUBLIC KEY-----\n');
     writeFileSync(join(bin, 'docker'), `#!/bin/bash
+if [[ -n $MOCK_CONTEXT ]]; then
+  [[ $1 == --context && $2 == "$MOCK_CONTEXT" ]] || exit 1
+  shift 2
+fi
 case "$1 $2" in
   'image load') exit 0 ;;
   'image inspect')
@@ -51,10 +55,11 @@ case "$1 $2" in
 esac
 `, { mode: 0o700 });
     const { ONEX_SERVER_IMAGE: _image, ...env } = process.env;
-    const result = Bun.spawnSync(['bash', 'bootstrap.sh', 'release.pub'], {
+    const contextArgs = options?.context ? ['--docker-context', options.context] : [];
+    const result = Bun.spawnSync(['bash', 'bootstrap.sh', ...contextArgs, 'release.pub'], {
       cwd: directory, env: { ...env, PATH: `${bin}:${env.PATH}`, MOCK_INITIALIZED: initializerOutput,
         MOCK_MISSING_IMAGE: options?.missingImage ? '1' : '0', MOCK_INTERRUPTED: options?.interrupted ? '1' : '0',
-        MOCK_PROMOTED: promoted, MOCK_LOG: log },
+        MOCK_PROMOTED: promoted, MOCK_LOG: log, MOCK_CONTEXT: options?.context ?? '' },
       stdout: 'pipe', stderr: 'pipe',
     });
     return {
@@ -69,6 +74,12 @@ esac
 test('bootstrap starts the bundled image for a new deployment and the persisted image after promotion', () => {
   expect(runBootstrap(recipient)).toMatchObject({ status: 0, stdout: `${recipient}\n`, startedImage: bootstrapImage });
   expect(runBootstrap(`${recipient}\n${promoted}`)).toMatchObject({ status: 0, stdout: `${recipient}\n`, startedImage: promoted });
+});
+
+test('bootstrap uses the requested context for image load, initializer, image inspection and Compose up', () => {
+  expect(runBootstrap(`${recipient}\n${promoted}`, { context: 'colima-onex' })).toMatchObject({
+    status: 0, stdout: `${recipient}\n`, startedImage: promoted,
+  });
 });
 
 test('bootstrap stops before Compose up if the promoted image is missing or the initializer output is invalid', () => {

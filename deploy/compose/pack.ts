@@ -128,7 +128,14 @@ async function packBootstrap(commit: string, directory: string, staging: string)
   const archive = join(staging, 'images.tar.gz');
   await saveImages([server, worker, valkey, rustfs], archive);
   writeFileSync(join(staging, 'images.sha256'), `${(await digest(archive)).sha256}\n`);
-  for (const file of ['compose.yaml', 'bootstrap.sh']) {
+  const bootstrapFiles = ['compose.yaml', 'bootstrap.sh'];
+  if (existsSync(join(directory, composePath, 'minigz.sh'))) {
+    bootstrapFiles.push('minigz.sh', 'com.onec.onex-colima.plist');
+  }
+  if (existsSync(join(directory, composePath, 'com.onec.onec-colima.plist'))) {
+    bootstrapFiles.push('com.onec.onec-colima.plist');
+  }
+  for (const file of bootstrapFiles) {
     copyFileSync(join(directory, composePath, file), join(staging, file));
   }
   writeFileSync(join(staging, 'deployment.env'), [

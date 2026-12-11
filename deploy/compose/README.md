@@ -2,6 +2,8 @@
 
 在受控构建机从 Git 提交构建 `linux/arm64` 镜像。Server 镜像包含 Bun、服务端、WebUI、SQL 迁移和依赖。Compose 负责 Server、Valkey、RustFS 和独立的发布执行器。Docker 命名卷保存业务数据和加密发布包。在 Mac mini 的 `colima-onex` 环境中，这些卷的虚拟磁盘位于 `/Volumes/onex_data01/colima/lima`。
 
+`minigz` 上的启动、首装、恢复与日常运维使用 [minigz 运维手册](minigz.md) 中的固定入口。
+
 ## 1. 首装
 
 构建机需要 `deploy/bun-version` 指定的 Bun、Docker Buildx、`gzip` 和 `age`。以下命令在已提交的 checkout 运行。保管现有 Ed25519 发布签名私钥，首次只向目标机提供对应公钥。
@@ -11,12 +13,11 @@ export ONEX_PUBLIC_ORIGIN=https://x.onec-ai.com
 bun --no-env-file deploy/compose/pack.ts bootstrap /secure/output HEAD
 ```
 
-将输出的 `bootstrap-<commit>/` 目录作为一个归档通过 SSH 传到目标机并解包。目录包含 `deployment.env`、Compose 描述、首装脚本、四个本地镜像的归档和 SHA-256。用目标 Docker context 运行以下命令。
+将输出的 `bootstrap-<commit>/` 目录作为一个归档通过 SSH 传到目标机并解包。目录包含 `deployment.env`、Compose 描述、首装脚本、minigz 运维入口和 launchd 定义、四个本地镜像的归档和 SHA-256。在 `minigz` 上使用 `minigz.sh bootstrap`。其他环境可用下面的方式显式指定 Docker context。
 
 ```sh
 cd /path/to/bootstrap-commit
-docker context show
-bash bootstrap.sh /secure/server-release.pub
+bash bootstrap.sh --docker-context CONTEXT /secure/server-release.pub
 ```
 
 脚本在目标机生成业务运行密钥和 `age` 身份，并输出该环境的 `age` 公钥。保存这个公钥用于后续打包。重复执行首装脚本使用已有服务容器和密钥。实验环境可以在调用前指定独立项目名与监听地址，例如 `ONEX_PROJECT_NAME=onex-drill ONEX_HOST_BIND=127.0.0.1 bash bootstrap.sh /secure/server-release.pub`。
@@ -39,11 +40,13 @@ Mac mini 的 `onex` Colima profile 使用 `onex_data01` 上的稀疏数据盘，
 进一步扩容前，确认当前 profile 只运行可短暂停机的服务，且没有进行中的发布任务。停机后备份数据盘，使用同一 profile 增大数据盘，将 `ONEX_DATA_DISK_GIB` 设为目标 GiB。启动后核对镜像版本、命名卷和健康接口。
 
 ```sh
-colima stop --profile onex
-# 在此处备份停止后的数据盘。
-colima start --profile onex --disk "$ONEX_DATA_DISK_GIB"
-colima ssh --profile onex -- df -h /var/lib/docker
-docker --context colima-onex ps
+# 先按 minigz 运维手册从 launchd 卸载 OneX 启动任务。
+/bin/bash /usr/local/libexec/onex-minigz/minigz.sh stop
+# 此处备份停止后的数据盘。
+/bin/bash /usr/local/libexec/onex-minigz/minigz.sh start --disk "$ONEX_DATA_DISK_GIB"
+/bin/bash /usr/local/libexec/onex-minigz/minigz.sh ssh df -h /var/lib/docker
+/bin/bash /usr/local/libexec/onex-minigz/minigz.sh status
+# 验收后重新加载 OneX 启动任务。
 ```
 
 统计查询在 `server-data` 卷的 `/data/server/statistics` 下生成独立的 DuckDB 临时目录。每个统计进程最多使用 8 GiB 临时磁盘，进程退出后由 Server 清理。
