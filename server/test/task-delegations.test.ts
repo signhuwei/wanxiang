@@ -39,13 +39,26 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     const platform=await request('/auth/login',undefined,{target,code:loginCode,kind:'web'});
     await seedWorkModel(app.store,'mod_a');
     await enableLntnPackage(app,tenantId,platform.data.token,{'access.models':['mod_a'],'lease.budget':1000});
-    const assigned = await request('/member-tasks',issuer.token,{title:'检查三份凭据',assignee_id:worker.id,description:'返回合计'});
+    const caveId = 'cav_usage_attribution'
+    await db.write(sql => {
+      const stamp = new Date().toISOString()
+      sql.run(`INSERT INTO caves(id,creator_id,title,template,template_version,occurred_at,created_at)
+        VALUES(?,?,?,'review',1,?,?)`, [caveId, issuer.id, 'Usage attribution', stamp, stamp])
+      sql.run(`INSERT INTO cave_members(cave_id,user_id,status,invited_at,joined_at) VALUES
+        (?,?, 'creator',?,?),(?,?, 'member',?,?)`,
+        [caveId, issuer.id, stamp, stamp, caveId, worker.id, stamp, stamp])
+    });
+    const assigned = await request('/member-tasks',issuer.token,
+      {title:'检查三份凭据',assignee_id:worker.id,description:'返回合计',cave_id:caveId});
     expect(assigned.status).toBe(201);
     // The work item shares the migrated task id; the delegation carries it from
-    // the launch receipt so usage is attributed to the work item (§2.6).
-    await db.write(sql => sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,title,body,status,created_at,updated_at)
-      VALUES(?,?,'member',?,'检查三份凭据','返回合计','running',?,?)`,
-      [assigned.data.id,issuer.id,worker.id,new Date().toISOString(),new Date().toISOString()]));
+    // the launch receipt so usage is attributed to both the work item and its cave.
+    await db.write(sql => {
+      const stamp = new Date().toISOString()
+      sql.run(`INSERT INTO work_items(id,owner_id,executor_kind,executor_id,cave_id,title,body,status,created_at,updated_at)
+        VALUES(?,?,'member',?,?,?,'返回合计','running',?,?)`,
+        [assigned.data.id, issuer.id, worker.id, caveId, '检查三份凭据', stamp, stamp])
+    });
     const task = '/member-tasks/'+assigned.data.id;
     const claimed = await request(task+'/claim',worker.token,{revision:1});
     const grants = task+'/delegations';
@@ -60,6 +73,15 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     const edge = '/edge/task-delegations/'+id;
     const session_id=crypto.randomUUID(), native_session_id=crypto.randomUUID();
     const root_hash=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+    const workspaceId = 'wsp_usage_attribution';
+    await db.write(sql => {
+      sql.run('INSERT INTO workspaces(id,device_id,user_id,canonical_root_hash) VALUES(?,?,?,?)',
+        [workspaceId, device.device_id, worker.id, root_hash]);
+      sql.run('INSERT INTO workspace_locations(device_id,user_id,root_hash,workspace_id) VALUES(?,?,?,?)',
+        [device.device_id, worker.id, root_hash, workspaceId]);
+      sql.run('INSERT INTO cave_workspace_bindings(cave_id,user_id,workspace_id,device_id,created_at) VALUES(?,?,?,?,?)',
+        [caveId, worker.id, workspaceId, device.device_id, new Date().toISOString()]);
+    });
     // A cave-less delegation still runs in a workspace; the root hash is what
     // makes its usage attributable (contracts/work-item.md §2.6).
     expect((await request(edge+'/bind',device.device_token,{session_id,agent:'codex'})).status).toBe(403);
@@ -67,7 +89,10 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     const bound = await request(edge+'/bind',device.device_token,
       {session_id,agent:'codex',root_hash,work_item_id:assigned.data.id});
     expect(bound.data).toMatchObject({id,device_id:device.device_id,title:assigned.data.title,description:'返回合计',session_id,
-      work_item_id:assigned.data.id});
+      work_item_id:assigned.data.id, workspace_id:workspaceId, cave: { id: caveId }});
+    expect(db.get(`SELECT d.work_item_id,i.cave_id FROM task_delegations d
+      JOIN work_items i ON i.id=d.work_item_id WHERE d.id=?`,[id]))
+      .toEqual({work_item_id:assigned.data.id,cave_id:caveId});
     expect((await request(edge+'/bind',wrong.device_token,{session_id,agent:'codex',root_hash})).status).toBe(403);
     ws=connectDeviceSocket(app.server.url.href.replace(/^http:/,'ws:')+'v1/edge/ws',device.device_token);
     await ws.hello({capabilities:[]});
@@ -103,7 +128,7 @@ test('one device binds an authorized task, concurrent requests reserve once, dur
     ws.send({type:'usage',id:'complete',batch:[usage]});
     expect(await ws.nextOf('events_ack')).toMatchObject({ack_seq:1});
     expect(db.get('SELECT work_item_id,cave_id FROM usage WHERE request_id=?',[first]))
-      .toEqual({work_item_id:assigned.data.id,cave_id:null});
+      .toEqual({work_item_id:assigned.data.id,cave_id:caveId});
     ws.send({type:'usage',id:'unknown',batch:[{...usage,seq:2,request_id:'req_unknown',complete:false,cost_milli:3,status:'client_cancelled'}]});
     expect(await ws.nextOf('events_ack')).toMatchObject({ack_seq:2});
     ws.send({type:'usage',id:'replay',batch:[usage]});
