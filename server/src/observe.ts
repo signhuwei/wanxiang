@@ -9,6 +9,7 @@ import { monthUsageByUser } from './billing';
 import { getBusActor } from './bus-v1-routes';
 import { readContract } from './capability-data';
 import { iso, monthBounds } from './credentials';
+import { sessionLifecycleSql } from './session-lifecycle';
 import type { IngestSummary } from './ingest';
 import { enumField, int, pagination, tenantActor } from './management';
 import { hasWorkspaceTarget, unassigned, workspaceAssignmentRoutes, workspaceId, workspaceName, type WorkspaceChange } from './observe-workspaces';
@@ -71,8 +72,8 @@ function sessionFilter(c: Context, permissionScope: Scope, query: string) {
   if (agent !== undefined) add('s.agent = ?', enumField(agent, 'agent', observedAgents));
   const status = c.req.query('status');
   if (status !== undefined) {
-    const active = enumField(status, 'status', ['active', 'ended']) === 'active';
-    clauses.push(active ? 'AND s.ended_at IS NULL' : 'AND s.ended_at IS NOT NULL');
+    const value = enumField(status, 'status', ['active', 'stop_requested', 'disconnect_pending_verification', 'ended'] as const);
+    add(`${sessionLifecycleSql} = ?`, value);
   }
   const from = c.req.query('started_from'), to = c.req.query('started_to');
   const start = from === undefined ? null : utcTime(from, 'started_from');
@@ -260,9 +261,10 @@ export function observationRoutes(app: Hono, store: Store, now: () => number, se
     const params = space === undefined ? filter.params : [...filter.params, field(space, 'space_id')];
     const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM agent_sessions s ${where}`, params)!;
     const rows = db.all<{ user_id: string; has_target: number } & Record<string, unknown>>(`WITH page AS (SELECT s.id, s.device_id, s.user_id, s.agent, s.agent_version,
-      s.model, s.started_at, s.ended_at, s.event_count, s.content_purged_at, s.revision,
+      s.model, s.started_at, s.ended_at, s.stop_requested_at, s.end_reason, s.end_outcome,
+      s.event_count, s.content_purged_at, s.revision,
       coalesce(s.workspace_id, ?) AS workspace_id, s.space_id,
-      CASE WHEN s.ended_at IS NULL THEN 'active' ELSE 'ended' END AS status,
+      ${sessionLifecycleSql} AS status,
       coalesce(s.last_event_at, s.started_at) AS last_active_at,
       CASE WHEN s.user_id = ? THEN ${hasWorkspaceTarget} ELSE 0 END AS has_target FROM agent_sessions s ${where}
       ORDER BY s.started_at DESC, s.id LIMIT ? OFFSET ?)

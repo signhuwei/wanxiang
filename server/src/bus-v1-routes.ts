@@ -4,6 +4,7 @@ import { ApiError, field, invalid, json, operation } from './api';
 import { bearer, hash, iso } from './credentials';
 import { enumField, pagination, tenantActor, type ManagementOptions } from './management';
 import { workspaceId } from './observe-workspaces';
+import { sessionStatus } from './session-lifecycle';
 import type { Store } from './store';
 
 // Keep browser sessions working and resolve device credentials the same way as /v1/edge/ws.
@@ -140,37 +141,40 @@ export function busV1Routes(app: Hono, store: Store, opts: ManagementOptions) {
     return result;
   });
 
-  async function stopSession(c: Context, body: Record<string, unknown>) {
+  async function requestSessionStop(c: Context) {
     const active = await actor(c);
     const id = field(c.req.param('id'), 'id');
-    const op = operation(c, opts.codeSecret, opts.now(), active.userId, { id, status: 'ended', ...body });
+    // Keep the original fingerprint so retries from a deployment transition still replay safely.
+    const op = operation(c, opts.codeSecret, opts.now(), active.userId, { id, status: 'ended' });
     return active.db.write(sql => {
-      const at = opts.now();
-      const session = sql.get<{ id: string; user_id: string; device_id: string; ended_at: string | null; revision: number }>(
-        `SELECT id,user_id,device_id,ended_at,revision FROM agent_sessions
-         WHERE id=? AND user_id=? AND (? IS NULL OR device_id=?)`, [id, active.userId, active.deviceId, active.deviceId]);
+      const session = sql.get<{ ended_at: string | null; stop_requested_at: string | null; end_reason: string | null;
+        end_outcome: string | null; termination_unverified_seq: number | null; revision: number }>(
+        `SELECT ended_at,stop_requested_at,end_reason,end_outcome,termination_unverified_seq,revision FROM agent_sessions s
+         WHERE s.id=? AND s.user_id=? AND (? IS NULL OR s.device_id=?)`, [id, active.userId, active.deviceId, active.deviceId]);
       if (!session) throw new ApiError('not_found');
       const replay = op.read(sql);
       if (replay) return replay;
-      const ended_at = session.ended_at ?? iso(at);
-      const changed = session.ended_at === null
-        ? sql.run(`UPDATE agent_sessions SET ended_at=?,revision=revision+1 WHERE id=? AND ended_at IS NULL`, [ended_at, id]).changes
-        : 0;
-      if (changed) {
+      const { ended_at } = session;
+      let { stop_requested_at, revision } = session;
+      if (ended_at === null && stop_requested_at === null) {
+        stop_requested_at = iso(opts.now());
+        revision += 1;
+        sql.run('UPDATE agent_sessions SET stop_requested_at=?,revision=? WHERE id=?', [stop_requested_at, revision, id]);
         sql.run('INSERT INTO audit(id,actor,action,target,detail_json,at) VALUES(?,?,?,?,?,?)',
-          ['aud_' + ulid(), active.userId, 'session.stop', id, JSON.stringify({ ended_at }), ended_at]);
+          ['aud_' + ulid(), active.userId, 'session.stop', id, JSON.stringify({ status: 'stop_requested', stop_requested_at }), stop_requested_at]);
       }
-      return op.complete(sql, { status: 200, payload: { id, status: 'ended', ended_at,
-        revision: session.revision + (changed ? 1 : 0), already_ended: !changed } });
+      return op.complete(sql, { status: 200, payload: { id, status: sessionStatus({ ...session, stop_requested_at }),
+        end_outcome: session.end_outcome,
+        stop_requested_at, ended_at, end_reason: session.end_reason, revision, already_ended: ended_at !== null } });
     });
   }
 
-  app.post('/v1/edge/sessions/:id/stop', c => stopSession(c, {}));
+  app.post('/v1/edge/sessions/:id/stop', requestSessionStop);
   app.put('/v1/edge/sessions/:id/status', async c => {
     const body = await json(c);
     if (Object.keys(body).some(key => key !== 'status')) invalid('body');
     enumField(body.status, 'status', ['ended'] as const);
-    return stopSession(c, body);
+    return requestSessionStop(c);
   });
 
   app.get('/v1/runs', async c => {
